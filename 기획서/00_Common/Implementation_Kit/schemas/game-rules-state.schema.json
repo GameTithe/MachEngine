@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maha-engine.invalid/schemas/game-rules-state.schema.json",
+  "title": "Prototype GameRules persistent/reload state",
+  "type": "object",
+  "properties": {
+    "result": {
+      "enum": [
+        "playing",
+        "victory",
+        "defeat"
+      ]
+    }
+  },
+  "required": [
+    "result"
+  ],
+  "additionalProperties": false
+}

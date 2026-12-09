@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "project_id": "11111111-1111-4111-8111-111111111111",
+  "scene_id": "22222222-2222-4222-8222-222222222222",
+  "entity_id": "44444444-4444-4444-8444-444444444444",
+  "module_key": "enemy",
+  "state_schema_version": 1,
+  "saved_at_tick": 0,
+  "state": {
+    "health": 100,
+    "phase": "idle",
+    "phase_tick": 0,
+    "attack_serial": 0,
+    "hit_entity_ids": [],
+    "target_entity_id": "33333333-3333-4333-8333-333333333333"
+  }
+}

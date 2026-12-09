@@ -1,0 +1,19 @@
+{
+  "protocol_version": "0.1",
+  "request_id": "88888888-8888-4888-8888-888888888888",
+  "project_id": "11111111-1111-4111-8111-111111111111",
+  "expected_revision": 0,
+  "command": "scene.apply",
+  "args": {
+    "scene_id": "22222222-2222-4222-8222-222222222222",
+    "operations": [
+      {
+        "op": "component.property.set",
+        "entity_id": "33333333-3333-4333-8333-333333333333",
+        "component": "ScriptBehaviour",
+        "property_path": "params.move_speed",
+        "value": 6
+      }
+    ]
+  }
+}

@@ -1,0 +1,135 @@
+{
+  "schema_version": "1.0",
+  "status": "planned",
+  "artifact_kind": "stage_acceptance_subset_view",
+  "created_date": "2026-12-09",
+  "fixtures_file": "../00_Common/Implementation_Kit/tests/fixtures.json",
+  "scope": "기존 5단계의 수용 검사 부분집합. 실행 결과가 아니다.",
+  "evidence_rule": "실제 runner·build·환경·artifact가 없으면 planned 또는 blocked로 남긴다. expected 문장을 근거로 passed를 만들지 않는다.",
+  "stage": 5,
+  "source_file": "../00_Common/Implementation_Kit/tests/scenarios.json",
+  "case_count": 4,
+  "cases": [
+    {
+      "id": "T-SAVE-01",
+      "status": "planned",
+      "stage": 5,
+      "title": "지원 저장 migration과 미래 버전 거부",
+      "kind": "contract",
+      "fixture": "save_corpus",
+      "setup": [
+        "실제 저장 계약으로 corpus를 생성하고 원본 hash를 기록한다."
+      ],
+      "actions": [
+        "현재·지원 구버전·future_schema99 저장을 차례로 읽는다."
+      ],
+      "expected": [
+        "지원 구버전은 명시한 migration 후 같은 의미의 HP·진행·ID를 복원한다.",
+        "알 수 없는 미래 버전은 명시적으로 거부하고 원본을 변경하지 않는다.",
+        "C++ 포인터·Luau 함수·VM메모리 dump를 저장 데이터로 쓰지 않는다."
+      ],
+      "evidence": [
+        "save corpus hashes",
+        "migration trace",
+        "loaded semantic values",
+        "future-version diagnostic"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-SAVE-02",
+      "status": "planned",
+      "stage": 5,
+      "title": "저장 중단과 손상 파일 복구",
+      "kind": "contract",
+      "fixture": "save_corpus",
+      "setup": [
+        "직전 정상 저장과 backup을 보존한다."
+      ],
+      "actions": [
+        "임시파일 쓰기·flush·교체 경계에서 종료/오류를 주입.",
+        "truncated/invalid checksum 저장을 읽는다."
+      ],
+      "expected": [
+        "완전한 새 저장 또는 직전 정상 저장으로 복구한다.",
+        "손상 파일은 성공으로 읽지 않고 보존·진단한다.",
+        "설정 저장 실패가 진행 저장을 함께 파괴하지 않는다."
+      ],
+      "evidence": [
+        "오류 주입 위치",
+        "원본/후보/backup hash",
+        "복구 결과"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-RELEASE-01",
+      "status": "planned",
+      "stage": 5,
+      "title": "독립 Release 패키지와 누출 검사",
+      "kind": "gpu",
+      "fixture": [
+        "clean_windows",
+        "release_game"
+      ],
+      "setup": [
+        "candidate build와 필요한 OS/driver/redistributable 목록을 고정한다."
+      ],
+      "actions": [
+        "Node.js·compiler·Luau CLI·API 키 없는 환경에서 설치·실행.",
+        "패키지 manifest와 파일을 검사한다."
+      ],
+      "expected": [
+        "메뉴·전투·저장·재실행이 동작하며 제작 LLM에 연결할 필요가 없다.",
+        "C++ runtime·Luau VM·호환bytecode·cooked assets가 포함/설치된다.",
+        "편집기·분석기·API키·원본대화·개발용 AppID 파일은 배포하지 않는다."
+      ],
+      "evidence": [
+        "package manifest",
+        "환경 inventory",
+        "file audit",
+        "게임 실행 캡처"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "실제 지원 GPU·driver에서 실행해야 한다. headless 성공이나 WARP만으로 hardware GPU 통과를 대체하지 않는다."
+      ]
+    },
+    {
+      "id": "T-GAME-01",
+      "status": "planned",
+      "stage": 5,
+      "title": "확정한 게임 전체 흐름 수용 검사",
+      "kind": "manual",
+      "fixture": "release_game",
+      "setup": [
+        "실제 출시 범위·필수 콘텐츠·저장·지원 입력·최소기기 프로필을 명시한다."
+      ],
+      "actions": [
+        "새 시작부터 종료까지 플레이하고 중간 저장·로드·설정변경을 수행."
+      ],
+      "expected": [
+        "정의한 필수 흐름을 완료하고 진행 차단·진행 소실 이슈0이다.",
+        "테스트 전장 완료를 최종 게임 완료로 대신하지 않는다.",
+        "성능은 확정한 release threshold와 측정 결과로 판단한다."
+      ],
+      "evidence": [
+        "playthrough checklist",
+        "save checkpoints",
+        "bug disposition",
+        "candidate build ID"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    }
+  ]
+}

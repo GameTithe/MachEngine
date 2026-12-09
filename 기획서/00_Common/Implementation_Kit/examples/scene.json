@@ -1,0 +1,342 @@
+{
+  "schema_version": 1,
+  "scene_id": "22222222-2222-4222-8222-222222222222",
+  "project_id": "11111111-1111-4111-8111-111111111111",
+  "project_revision": 0,
+  "entities": {
+    "33333333-3333-4333-8333-333333333333": {
+      "name": "Player",
+      "parent_id": null,
+      "tags": [
+        "player"
+      ],
+      "components": {
+        "Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation_xyzw": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "MeshRenderer": {
+          "mesh_asset_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "material_asset_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "visible": true,
+          "local_visual_offset": [
+            0,
+            0,
+            0.9
+          ]
+        },
+        "CharacterMotor": {
+          "max_slope_radians": 0.7853981633974483,
+          "step_height": 0.3,
+          "ground_snap_distance": 0.2
+        },
+        "Collider": {
+          "shape": "capsule",
+          "layer": "Character",
+          "local_offset": [
+            0,
+            0,
+            0.9
+          ],
+          "is_trigger": false,
+          "radius": 0.35,
+          "total_height": 1.8
+        },
+        "ScriptBehaviour": {
+          "module_asset_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          "module_key": "player",
+          "params_schema": "schemas/player-params.schema.json",
+          "params": {
+            "max_health": 100,
+            "move_speed": 5,
+            "dash_speed": 20,
+            "dash_duration_ticks": 12,
+            "dash_cooldown_ticks": 42,
+            "dash_invulnerable_ticks": 6,
+            "attack_startup_ticks": 9,
+            "attack_active_ticks": 6,
+            "attack_recovery_ticks": 15,
+            "attack_damage": 25,
+            "attack_radius": 0.9,
+            "attack_forward_offset": 1.0
+          },
+          "state_schema": "schemas/player-state.schema.json",
+          "state_schema_version": 1
+        }
+      }
+    },
+    "44444444-4444-4444-8444-444444444444": {
+      "name": "Enemy",
+      "parent_id": null,
+      "tags": [
+        "enemy"
+      ],
+      "components": {
+        "Transform": {
+          "position": [
+            5,
+            0,
+            0
+          ],
+          "rotation_xyzw": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "MeshRenderer": {
+          "mesh_asset_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "material_asset_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "visible": true,
+          "local_visual_offset": [
+            0,
+            0,
+            0.9
+          ]
+        },
+        "CharacterMotor": {
+          "max_slope_radians": 0.7853981633974483,
+          "step_height": 0.3,
+          "ground_snap_distance": 0.2
+        },
+        "Collider": {
+          "shape": "capsule",
+          "layer": "Character",
+          "local_offset": [
+            0,
+            0,
+            0.9
+          ],
+          "is_trigger": false,
+          "radius": 0.35,
+          "total_height": 1.8
+        },
+        "ScriptBehaviour": {
+          "module_asset_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+          "module_key": "enemy",
+          "params_schema": "schemas/enemy-params.schema.json",
+          "params": {
+            "max_health": 100,
+            "move_speed": 2.5,
+            "attack_damage": 10,
+            "attack_startup_ticks": 30,
+            "attack_active_ticks": 6,
+            "attack_recovery_ticks": 54,
+            "aggro_range": 10,
+            "disengage_range": 12,
+            "attack_range": 1.7,
+            "attack_radius": 0.8,
+            "attack_forward_offset": 0.9,
+            "target_entity_id": "33333333-3333-4333-8333-333333333333"
+          },
+          "state_schema": "schemas/enemy-state.schema.json",
+          "state_schema_version": 1
+        }
+      }
+    },
+    "55555555-5555-4555-8555-555555555555": {
+      "name": "Floor",
+      "parent_id": null,
+      "tags": [
+        "environment"
+      ],
+      "components": {
+        "Transform": {
+          "position": [
+            0,
+            0,
+            -0.25
+          ],
+          "rotation_xyzw": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "MeshRenderer": {
+          "mesh_asset_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "material_asset_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "visible": true,
+          "local_visual_offset": [
+            0,
+            0,
+            0
+          ]
+        },
+        "Collider": {
+          "shape": "box",
+          "layer": "WorldStatic",
+          "local_offset": [
+            0,
+            0,
+            0
+          ],
+          "is_trigger": false,
+          "half_extents": [
+            10,
+            10,
+            0.25
+          ]
+        }
+      }
+    },
+    "66666666-6666-4666-8666-666666666666": {
+      "name": "DashWall",
+      "parent_id": null,
+      "tags": [
+        "environment"
+      ],
+      "components": {
+        "Transform": {
+          "position": [
+            8,
+            0,
+            1
+          ],
+          "rotation_xyzw": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "MeshRenderer": {
+          "mesh_asset_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "material_asset_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "visible": true,
+          "local_visual_offset": [
+            0,
+            0,
+            0
+          ]
+        },
+        "Collider": {
+          "shape": "box",
+          "layer": "WorldStatic",
+          "local_offset": [
+            0,
+            0,
+            0
+          ],
+          "is_trigger": false,
+          "half_extents": [
+            0.05,
+            4,
+            1
+          ]
+        }
+      }
+    },
+    "77777777-7777-4777-8777-777777777777": {
+      "name": "Camera",
+      "parent_id": null,
+      "tags": [
+        "camera"
+      ],
+      "components": {
+        "Transform": {
+          "position": [
+            -6,
+            -6,
+            8
+          ],
+          "rotation_xyzw": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Camera": {
+          "mode": "topdown",
+          "target_entity_id": "33333333-3333-4333-8333-333333333333",
+          "fov_y_radians": 1.0471975511965976,
+          "near_plane": 0.05,
+          "far_plane": 500,
+          "offset": [
+            -6,
+            -6,
+            8
+          ],
+          "collision_radius": 0.2
+        }
+      }
+    },
+    "90909090-9090-4090-8090-909090909090": {
+      "name": "GameRules",
+      "parent_id": null,
+      "tags": [
+        "game_rules"
+      ],
+      "components": {
+        "Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation_xyzw": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "ScriptBehaviour": {
+          "module_asset_id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+          "module_key": "game_rules",
+          "params_schema": "schemas/game-rules-params.schema.json",
+          "params": {
+            "player_entity_id": "33333333-3333-4333-8333-333333333333",
+            "enemy_entity_ids": [
+              "44444444-4444-4444-8444-444444444444"
+            ]
+          },
+          "state_schema": "schemas/game-rules-state.schema.json",
+          "state_schema_version": 1
+        }
+      }
+    }
+  }
+}

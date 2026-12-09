@@ -1,0 +1,395 @@
+{
+  "schema_version": "1.0",
+  "status": "planned",
+  "artifact_kind": "stage_acceptance_subset_view",
+  "created_date": "2026-12-09",
+  "fixtures_file": "../00_Common/Implementation_Kit/tests/fixtures.json",
+  "scope": "기존 2단계의 수용 검사 부분집합. 실행 결과가 아니다.",
+  "evidence_rule": "실제 runner·build·환경·artifact가 없으면 planned 또는 blocked로 남긴다. expected 문장을 근거로 passed를 만들지 않는다.",
+  "stage": 2,
+  "source_file": "../00_Common/Implementation_Kit/tests/scenarios.json",
+  "case_count": 12,
+  "cases": [
+    {
+      "id": "T-COLLISION-01",
+      "status": "planned",
+      "stage": 2,
+      "title": "고속 대시의 얇은 벽 관통 방지",
+      "kind": "headless",
+      "fixture": "thin_wall",
+      "setup": [
+        "feet[-2,0,0], radius0.35m, 벽 앞면x=-0.025m."
+      ],
+      "actions": [
+        "+X 방향20m/s 대시를12 tick 실행한다."
+      ],
+      "expected": [
+        "벽이 없을 때 목표 이동량은4m다.",
+        "벽이 있으면 최종 feet.x<=-0.355m이며 반대편으로 넘어가지 않는다.",
+        "NaN·무한 반복·지속적인 penetration이 없다."
+      ],
+      "evidence": [
+        "tick별 feet position",
+        "sweep hit trace",
+        "contact normal"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-COLLISION-02",
+      "status": "planned",
+      "stage": 2,
+      "title": "계단과 경사 허용 경계",
+      "kind": "headless",
+      "fixture": [
+        "stairs",
+        "slopes"
+      ],
+      "setup": [
+        "fixture 전용 step0.30m·max slope45도를 적용한다."
+      ],
+      "actions": [
+        "0.25m/0.45m 계단 lane, 30도/55도 경사 lane을 각각 이동한다."
+      ],
+      "expected": [
+        "0.25m 계단과30도 경사는 이동한다.",
+        "0.45m 계단과55도 경사는 허용 경사/step으로 오판하지 않는다.",
+        "검사 끝에 fixture override를 실제 게임 기본값으로 자동 저장하지 않는다."
+      ],
+      "evidence": [
+        "경로와 grounded trace",
+        "접촉 normal",
+        "각 lane 판정"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-COMBAT-01",
+      "status": "planned",
+      "stage": 2,
+      "title": "공격의 반개구간과 tick 경계",
+      "kind": "headless",
+      "fixture": "two_targets",
+      "setup": [
+        "적 AI와 피격 경직을 끄고 플레이어가tick0에 공격한다.",
+        "각 경계 검사마다 새 공격과 초기 상태를 사용한다."
+      ],
+      "actions": [
+        "상대 tick8,9,14,15에 각각 단일 hit를 주입/질의한다.",
+        "tick29와30에 다음 공격 시작 가능 여부를 확인한다."
+      ],
+      "expected": [
+        "새 공격을 시작한 tick의 phase_tick은0이며 그 tick에 다시 증가하지 않는다. 이전부터 있던 counter만 on_fixed_update 시작에1회 진행한다.",
+        "phase=attack의 phase_tick0..29에서 Windup=[0,9),Active=[9,15),Recovery=[15,30)이다.",
+        "tick8/15 피해0, tick9/14 피해25다.",
+        "tick29 재공격 거부, tick30은 새 공격을 시작할 수 있다."
+      ],
+      "evidence": [
+        "attack instance trace",
+        "상대 tick",
+        "HP 기대/실제값"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-COMBAT-02",
+      "status": "planned",
+      "stage": 2,
+      "title": "다중 hurtbox·다중 대상의 중복 피해 방지",
+      "kind": "headless",
+      "fixture": "two_targets",
+      "setup": [
+        "적A만 영역에 두고 HP100·hurtbox2개를 사용한다."
+      ],
+      "actions": [
+        "동일 attack instance를6 active tick 동안 겹친다.",
+        "초기화한 뒤 적A/B 모두 영역에 두고 같은 검사를 반복한다.",
+        "두 대상에 새 attack instance로 다시 공격한다."
+      ],
+      "expected": [
+        "단일 대상 조건에서 A HP75, 피해1회다.",
+        "다중 대상 조건에서 A/B 각각 HP75, 각1회 피해다.",
+        "새 attack instance는 다시 피해를 주어 A/B HP50이 된다.",
+        "Luau Combat.resolveBatch의 dedup key는 attack ID와 전체 target handle이다."
+      ],
+      "evidence": [
+        "raw hits",
+        "target별 dedup decisions",
+        "attack IDs",
+        "damage events",
+        "각 HP trace"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-COMBAT-04",
+      "status": "planned",
+      "stage": 2,
+      "title": "대시 무적 구간과 쿨다운",
+      "kind": "headless",
+      "fixture": "arena",
+      "setup": [
+        "각 경계 검사마다 HP100과 새 대시를 시작한다."
+      ],
+      "actions": [
+        "대시 시작tick0 기준 tick0,5,6,11,12에 각각 피해10을 시도.",
+        "tick41/42에 대시 입력을 다시 보낸다."
+      ],
+      "expected": [
+        "대시를 새로 시작한 tick은 phase_tick0·invulnerable_remaining6·dash_cooldown_remaining42이며 같은 tick에 다시 감소시키지 않는다.",
+        "무적[0,6)이므로 tick0/5 HP100, tick6/11/12 HP90이다.",
+        "이동 대시 구간은[0,12)다.",
+        "다른 행동 제한이 없을 때 tick41 재대시 거부, tick42 허용이다."
+      ],
+      "evidence": [
+        "relative tick",
+        "invulnerability flag",
+        "HP",
+        "cooldown trace"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-COMBAT-05",
+      "status": "planned",
+      "stage": 2,
+      "title": "동일 tick 상호 치명타 trade",
+      "kind": "headless",
+      "fixture": "two_targets",
+      "setup": [
+        "플레이어와 적A HP100, 이번 검사에서 양측 피해100으로 override.",
+        "둘 다 hit batch 시작에 Alive·비무적·공격Active다."
+      ],
+      "actions": [
+        "같은 tick의 on_post_physics에서 양측 hit를 생성하고 frozen event batch로 dispatch한다.",
+        "GameRules는 on_event에서 후보만 모으고 on_end_tick의 Combat.resolveBatch로 양측 결과를 commit한다.",
+        "dispatch 중 진단 이벤트를 추가 emit하고 다음 tick까지 실행한다.",
+        "hit 입력 순서를 뒤집어 새 초기 상태에서 반복한다."
+      ],
+      "expected": [
+        "on_end_tick의 성공한 callback commit 후 양쪽 HP0·Dead다. on_event의 후보 수집만으로 HP를 차감하지 않는다.",
+        "먼저 처리된 사망이 같은 batch에서 확정된 상대 hit를 취소하지 않는다.",
+        "player Dead 우선 규칙으로 같은 commit의 game result는 defeat다. player가 생존하고 모든 enemy가 Dead인 별도 조건에서는 victory, 나머지는 playing이다.",
+        "entity.died는 객체당1회 emit되고 다음 tick dispatch에서 각1회 전달된다. dispatch 중 발행한 진단 이벤트도 다음 tick에만 전달된다.",
+        "입력 열거 순서를 바꿔도 피해·사망·game result가 같다."
+      ],
+      "evidence": [
+        "callback phase/tick trace",
+        "batch 시작 상태",
+        "확정 hit batch",
+        "대상별 피해 합계",
+        "state commit/game result와 event dispatch tick"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-COMBAT-06",
+      "status": "planned",
+      "stage": 2,
+      "title": "죽은 객체·stale handle의 후속 피해 거부",
+      "kind": "headless",
+      "fixture": "two_targets",
+      "setup": [
+        "적A HP25, 한 hit damage25를 확정한다."
+      ],
+      "actions": [
+        "같은 batch에 같은 dedup key를 중복 제출.",
+        "다음 tick에 Dead source/target의 새 hit를 제출.",
+        "A 제거 후 index를 재사용하고 옛 generation hit를 제출.",
+        "world를 다시 생성하고 옛 world_epoch의 hit를 제출."
+      ],
+      "expected": [
+        "HP는0으로 clamp되고 Dead는 해당 on_end_tick에 commit된다. entity.died는 다음 tick에1회 전달된다.",
+        "중복 key, Dead 객체의 새 hit, stale generation/world_epoch hit는 거부된다.",
+        "새 generation 또는 world_epoch의 객체 HP는 변하지 않는다."
+      ],
+      "evidence": [
+        "rejection reasons",
+        "handle epoch/generations",
+        "HP/Dead commit/death event trace"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-ENEMY-01",
+      "status": "planned",
+      "stage": 2,
+      "title": "적의 추적·공격·회복 상태",
+      "kind": "headless",
+      "fixture": "arena",
+      "setup": [
+        "적을 감지 범위 안의 플레이어를 향하도록 배치한다.",
+        "검사 중 플레이어는 생존하고 움직이지 않는다."
+      ],
+      "actions": [
+        "Idle→Chase 진입 후 공격 거리까지 접근.",
+        "공격 시작을상대tick0으로 기록한다."
+      ],
+      "expected": [
+        "공격 시작 tick은 phase=attack·phase_tick0이며 준비0..29/판정30..35다.",
+        "상대 tick36부터 phase=recover·phase_tick0..53을54tick 진행한다. 즉 Windup[0,30),Active[30,36),Recovery[36,90)이다.",
+        "한 공격이 줄 수 있는 기본 피해는10이다.",
+        "회복 종료 전에 다음 공격을 중복 시작하지 않는다."
+      ],
+      "evidence": [
+        "상태 전이",
+        "거리",
+        "attack ID",
+        "damage event"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-RESTART-01",
+      "status": "planned",
+      "stage": 2,
+      "title": "승패와 재시작20회",
+      "kind": "headless",
+      "fixture": "arena",
+      "setup": [
+        "초기 HP·스폰·script instance·callback 기준 수를 기록한다."
+      ],
+      "actions": [
+        "Victory/Defeat/Playing 중 재시작을 번갈아20회 수행한다."
+      ],
+      "expected": [
+        "매회 HP100·초기 스폰·초기 타이머로 복원된다.",
+        "이전 scene callback·timer·coroutine은 남지 않는다.",
+        "생존 scene의 등록 수는 기준과 같고 scene 파괴 후 잔존 등록0이다."
+      ],
+      "evidence": [
+        "restart counter",
+        "scene generation",
+        "subscription/timer counts",
+        "HP/position"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-CAMERA-01",
+      "status": "planned",
+      "stage": 2,
+      "title": "탑다운 조준과 3인칭 가림",
+      "kind": "gpu",
+      "fixture": "camera_corridor",
+      "setup": [
+        "두 camera mode를 별도 실행 설정으로 준비한다."
+      ],
+      "actions": [
+        "3인칭으로 코너·낮은 천장·좁은 복도 경로 이동.",
+        "탑다운에서 유효/무효 지면 ray를 입력."
+      ],
+      "expected": [
+        "3인칭 카메라 sphere/near plane이 벽 내부에 지속적으로 놓이지 않는다.",
+        "충돌 해제 후 목표 위치로 복귀하며 캐릭터 충돌 위치는 바뀌지 않는다.",
+        "탑다운 ray가 무효면 마지막 유효 조준을 유지한다."
+      ],
+      "evidence": [
+        "카메라 sweep trace",
+        "두 시점 동영상/캡처",
+        "aim vector trace"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "실제 지원 GPU·driver에서 실행해야 한다. headless 성공이나 WARP만으로 hardware GPU 통과를 대체하지 않는다."
+      ]
+    },
+    {
+      "id": "T-INPUT-01",
+      "status": "planned",
+      "stage": 2,
+      "title": "focus와 UI 입력 소유권",
+      "kind": "manual",
+      "fixture": "arena",
+      "setup": [
+        "키보드·마우스와 UI focus 상태를 표시한다."
+      ],
+      "actions": [
+        "Move/Attack을 누른 채 Alt-Tab 후 복귀.",
+        "UI 위에서 클릭하고 게임 화면으로 돌아온다."
+      ],
+      "expected": [
+        "focus 상실 때 눌린 상태를 비우고 pause 정책이 적용된다.",
+        "복귀 후 이동·공격이 고착되지 않는다.",
+        "UI 클릭이 게임 공격으로 중복 전달되지 않는다."
+      ],
+      "evidence": [
+        "action/input trace",
+        "focus transitions",
+        "관찰 기록"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-ANIM-01",
+      "status": "planned",
+      "stage": 2,
+      "title": "스키닝 기준 pose와 전투 구간",
+      "kind": "gpu",
+      "fixture": "animation_reference",
+      "setup": [
+        "실제 reference GLB·hash와 독립 기준 marker 좌표가 있어야 한다."
+      ],
+      "actions": [
+        "bind pose와 알려진 단일 bone clip을 재생.",
+        "실제 캐릭터의 idle/move/attack/hit clip을 상태에 연결한다."
+      ],
+      "expected": [
+        "marker 위치가 기준 허용오차 내에 있고 좌표계/행렬 변환이 맞는다.",
+        "게임 판정 tick은 animation 이벤트 누락이나 render fps에 좌우되지 않는다.",
+        "자산이 없으면 blocked로 보고하며 그림만으로 통과하지 않는다."
+      ],
+      "evidence": [
+        "reference asset/hash",
+        "marker comparison",
+        "bone matrices",
+        "전투 동영상"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "실제 지원 GPU·driver에서 실행해야 한다. headless 성공이나 WARP만으로 hardware GPU 통과를 대체하지 않는다."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maha-engine.invalid/schemas/manifest.schema.json",
+  "title": "Maha package or contract manifest v1",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "manifest_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "project_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "project_revision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "profile": {
+      "enum": [
+        "dev",
+        "shipping",
+        "contract_fixture"
+      ]
+    },
+    "validation_status": {
+      "enum": [
+        "not_built",
+        "validated"
+      ]
+    },
+    "engine_build_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "engine_api_version": {
+      "const": "0.1"
+    },
+    "luau_vm_revision": {
+      "type": "string",
+      "minLength": 1
+    },
+    "luau_compiler_revision": {
+      "type": "string",
+      "minLength": 1
+    },
+    "script_state_schema_version": {
+      "const": 1
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(?![/\\\\])(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))(?!.*:).+$"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "kind": {
+            "enum": [
+              "player",
+              "runtime",
+              "bytecode",
+              "asset",
+              "config",
+              "license",
+              "contract"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "sha256",
+          "size_bytes",
+          "kind"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "manifest_id",
+    "project_id",
+    "project_revision",
+    "profile",
+    "validation_status",
+    "engine_build_id",
+    "engine_api_version",
+    "luau_vm_revision",
+    "luau_compiler_revision",
+    "script_state_schema_version",
+    "files"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "profile": {
+            "enum": [
+              "dev",
+              "shipping"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "validation_status": {
+            "const": "validated"
+          },
+          "files": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ]
+}

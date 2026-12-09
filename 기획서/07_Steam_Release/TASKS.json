@@ -1,0 +1,142 @@
+{
+  "spec_version": "1.0",
+  "basis_roadmap_version": "4.1",
+  "implementation_status": "not_implemented_by_this_deliverable",
+  "artifact_kind": "stage_subset_view",
+  "stage": 6,
+  "source_file": "../00_Common/Implementation_Kit/BACKLOG.json",
+  "cross_stage_dependencies": [
+    {
+      "task_id": "S6-01",
+      "depends_on": [
+        "S2-10"
+      ]
+    },
+    {
+      "task_id": "S6-02",
+      "depends_on": [
+        "S5-05"
+      ]
+    },
+    {
+      "task_id": "S6-03",
+      "depends_on": [
+        "S5-07"
+      ]
+    }
+  ],
+  "task_count": 6,
+  "tasks": [
+    {
+      "id": "S6-01",
+      "stage": 6,
+      "title": "Steam 준비 병행",
+      "depends_on": [
+        "S2-10"
+      ],
+      "area": "release",
+      "inputs": "사용자 계정·AppID·가격/상점 의사",
+      "implementation": "2~3단계부터 등록·상점 자료·대기조건을 준비하고 계정 권한·실제 출시 가능일을 기록한다.",
+      "deliverables": [
+        "release checklist",
+        "store draft metadata"
+      ],
+      "acceptance": "AppID는 실제 값 사용. 상점/게임 기능 일치. 계정·가격 등 사용자가 결정할 항목 표시.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S6-02",
+      "stage": 6,
+      "title": "depot와 업로드 미리보기",
+      "depends_on": [
+        "S6-01",
+        "S5-05"
+      ],
+      "area": "release",
+      "inputs": "shipping manifest와 실제 AppID/DepotID",
+      "implementation": "SteamPipe file mapping·launch options·redistributables를 구성하고 Preview 결과를 검사한다.",
+      "deliverables": [
+        "VDF config",
+        "preview manifest",
+        "excluded-file report"
+      ],
+      "acceptance": "잘못 포함된 개발 파일0. 올릴 package hash와 mapping을 검토 가능.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S6-03",
+      "stage": 6,
+      "title": "beta 업로드와 설치 검사",
+      "depends_on": [
+        "S6-02",
+        "S5-07"
+      ],
+      "area": "release",
+      "inputs": "동결 RC와 접근 제한 설정",
+      "implementation": "검사할 beta branch에 업로드하고 실제 Steam 설치본을 실행한다. build ID와 설치 파일을 연결한다.",
+      "deliverables": [
+        "Steam build ID",
+        "beta install evidence"
+      ],
+      "acceptance": "전투·입력·화면·오디오·저장·재실행 통과. beta 이름만으로 비공개라고 가정하지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S6-04",
+      "stage": 6,
+      "title": "상점·설문·빌드 검토",
+      "depends_on": [
+        "S6-03"
+      ],
+      "area": "release",
+      "inputs": "실제 배포 콘텐츠와 기능",
+      "implementation": "상점 검토를 먼저 제출하고 beta 통과 RC를 검토용 default에 배치한 뒤 build 검토를 제출한다. Content Survey와 수정 요구·대기조건을 확인한다.",
+      "deliverables": [
+        "review statuses",
+        "content/provenance record"
+      ],
+      "acceptance": "AI 사용 여부를 실제 player-consumed 콘텐츠·실시간 기능 기준으로 확인. 검토 완료와 공개는 별도 상태.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S6-05",
+      "stage": 6,
+      "title": "출시 후보 전환과 공개",
+      "depends_on": [
+        "S6-04"
+      ],
+      "area": "release",
+      "inputs": "사용자의 대상·버전·채널·공개시점 의사",
+      "implementation": "검토된 default build를 재확인하고 필요한 최종 전환 후 현행 Steam 최초 공개 절차를 수행한다. 필요 시 별도 계정 수동 단계만 요청한다.",
+      "deliverables": [
+        "release receipt",
+        "default build mapping"
+      ],
+      "acceptance": "SetLive를 default 자동 공개로 오인하지 않음. 대상 버전·시점에 대한 기존 사용자 의사를 확인해 수행.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S6-06",
+      "stage": 6,
+      "title": "G6 공개 상태 확인",
+      "depends_on": [
+        "S6-05"
+      ],
+      "area": "test",
+      "inputs": "공개된 상점과 Steam 설치본",
+      "implementation": "상점 공개·플레이 가능·실제 설치 build를 확인하고 업데이트 지원 경로를 정리한다.",
+      "deliverables": [
+        "public release evidence",
+        "G6.json"
+      ],
+      "acceptance": "업로드만으로 완료 처리하지 않음. 공개 설치본과 검수한 build ID가 일치.",
+      "status": "planned",
+      "completion_evidence": []
+    }
+  ]
+}

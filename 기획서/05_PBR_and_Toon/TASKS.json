@@ -1,0 +1,130 @@
+{
+  "spec_version": "1.0",
+  "basis_roadmap_version": "4.1",
+  "implementation_status": "not_implemented_by_this_deliverable",
+  "artifact_kind": "stage_subset_view",
+  "stage": 4,
+  "source_file": "../00_Common/Implementation_Kit/BACKLOG.json",
+  "cross_stage_dependencies": [
+    {
+      "task_id": "S4-01",
+      "depends_on": [
+        "S3-07"
+      ]
+    }
+  ],
+  "task_count": 6,
+  "tasks": [
+    {
+      "id": "S4-01",
+      "stage": 4,
+      "title": "공통 HDR와 재질 기반",
+      "depends_on": [
+        "S3-07"
+      ],
+      "area": "render",
+      "inputs": "공통 RenderSnapshot·material 계약",
+      "implementation": "RGBA16F HDR, light/material 입력, tone mapping과 linear SDR UI 합성, 최종 sRGB 출력을 구현한다.",
+      "deliverables": [
+        "render passes",
+        "material schema",
+        "color fixtures"
+      ],
+      "acceptance": "출력 gamma 중복0, baseColor와 data texture 색 공간 구분, exposure 고정 비교 가능.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S4-02",
+      "stage": 4,
+      "title": "PBR 조명과 환경광",
+      "depends_on": [
+        "S4-01"
+      ],
+      "area": "render",
+      "inputs": "metallic-roughness 재질 계약",
+      "implementation": "GGX/Smith/Schlick 계열 direct BRDF 후 IBL·prefilter·BRDF LUT를 추가한다. 재질 chart로 각 파라미터를 검증한다.",
+      "deliverables": [
+        "PBR shaders",
+        "IBL cook",
+        "material charts"
+      ],
+      "acceptance": "금속/비금속·거칠기 범위·normal map 방향·energy 과증폭·NaN 검사 통과.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S4-03",
+      "stage": 4,
+      "title": "방향광 그림자",
+      "depends_on": [
+        "S4-01"
+      ],
+      "area": "render",
+      "inputs": "shadow pass와 현재 전장 크기",
+      "implementation": "방향광 shadow map·PCF와 bias를 구현한다. 전장 범위가 요구할 때 cascade를 추가한다.",
+      "deliverables": [
+        "shadow shaders",
+        "shadow settings"
+      ],
+      "acceptance": "이동·경사·얇은 물체에서 acne/peter-panning과 범위 밖 동작 확인.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S4-04",
+      "stage": 4,
+      "title": "툰과 선택 윤곽선",
+      "depends_on": [
+        "S4-03"
+      ],
+      "area": "render",
+      "inputs": "공통 geometry/light/shadow",
+      "implementation": "명암 ramp·shadow tint·specular shape와 선택 depth/normal 윤곽선을 구현한다.",
+      "deliverables": [
+        "toon shaders",
+        "outline mask/settings"
+      ],
+      "acceptance": "탑다운/근접시점과 움직임에서 선 두께·떨림·실루엣·그림자 가독성 검사.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S4-05",
+      "stage": 4,
+      "title": "동일 장면 화풍 비교",
+      "depends_on": [
+        "S4-02",
+        "S4-04"
+      ],
+      "area": "game",
+      "inputs": "돌·금속·피부·천·실내외 비교장면",
+      "implementation": "같은 게임 규칙·카메라·노출에서 PBR/툰을 비교하고 화풍별 자산 조정은 별도 기록한다.",
+      "deliverables": [
+        "style captures",
+        "comparison scene/profile"
+      ],
+      "acceptance": "정지·이동·전투 캡처가 같은 revision/조건을 가리킴. 한 설정으로 모든 아트를 변환한다고 약속하지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S4-06",
+      "stage": 4,
+      "title": "G4 화풍과 기준 기기 선택",
+      "depends_on": [
+        "S4-05"
+      ],
+      "area": "integration",
+      "inputs": "비교 결과와 실제 측정",
+      "implementation": "주력 화풍과 기준 PC, 적 수·해상도·카메라 경로, 성능 gate를 사용자와 확정해 기록한다.",
+      "deliverables": [
+        "docs/decisions/art_and_performance",
+        "G4.json"
+      ],
+      "acceptance": "한 화풍을 우선 완성할 수 있음. 목표와 실측을 구분하고 최소 사양을 실측 없이 발표하지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    }
+  ]
+}

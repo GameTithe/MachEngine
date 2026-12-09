@@ -1,0 +1,191 @@
+{
+  "spec_version": "1.0",
+  "basis_roadmap_version": "4.1",
+  "implementation_status": "not_implemented_by_this_deliverable",
+  "artifact_kind": "stage_subset_view",
+  "stage": 1,
+  "source_file": "../00_Common/Implementation_Kit/BACKLOG.json",
+  "cross_stage_dependencies": [
+    {
+      "task_id": "S1-01",
+      "depends_on": [
+        "S0-07"
+      ]
+    },
+    {
+      "task_id": "S1-03",
+      "depends_on": [
+        "S0-07"
+      ]
+    },
+    {
+      "task_id": "S1-04",
+      "depends_on": [
+        "S0-06"
+      ]
+    },
+    {
+      "task_id": "S1-06",
+      "depends_on": [
+        "S0-04"
+      ]
+    }
+  ],
+  "task_count": 8,
+  "tasks": [
+    {
+      "id": "S1-01",
+      "stage": 1,
+      "title": "창·입력·고정 시간",
+      "depends_on": [
+        "S0-07"
+      ],
+      "area": "platform",
+      "inputs": "Windows input와 tick 계약",
+      "implementation": "Win32 창, focus/minimize/resize 이벤트와 action 입력을 구현한다. 60Hz tick accumulator를 만들고 input edge를 tick별 보존한다.",
+      "deliverables": [
+        "engine/platform",
+        "engine/runtime/time"
+      ],
+      "acceptance": "시작·종료·Alt-Tab·키 해제·0 크기 최소화에 정상 응답. 입력 edge 중복 소비 없음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S1-02",
+      "stage": 1,
+      "title": "DX12 기본 수명과 출력",
+      "depends_on": [
+        "S1-01"
+      ],
+      "area": "render",
+      "inputs": "GPU·색 공간·frame 계약",
+      "implementation": "device/direct queue/swapchain, frame context 2개, fence·barrier·descriptor·deferred release를 구현한다.",
+      "deliverables": [
+        "engine/render/d3d12",
+        "reports/gpu_smoke"
+      ],
+      "acceptance": "1000프레임·반복 resize에서 DX12 ERROR/CORRUPTION 0. 사용 중 allocator/descriptor 재사용 없음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S1-03",
+      "stage": 1,
+      "title": "World와 장면 형식",
+      "depends_on": [
+        "S0-07"
+      ],
+      "area": "world",
+      "inputs": "project/scene schema",
+      "implementation": "UUID-keyed authoring entities, sparse component registry, hierarchy, AssetId와 runtime handles를 구현한다. PlayWorld는 원본 복사본이다.",
+      "deliverables": [
+        "engine/world",
+        "engine/assets",
+        "sample project"
+      ],
+      "acceptance": "load-save-load 의미 동일, 중복 ID·parent cycle·깨진 참조·stale handle 거부.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S1-04",
+      "stage": 1,
+      "title": "의미 있는 편집 명령",
+      "depends_on": [
+        "S1-03",
+        "S0-06"
+      ],
+      "area": "tools",
+      "inputs": "scene.apply operations",
+      "implementation": "객체 생성·삭제·transform·속성·parent 명령을 검증 후 원자 commit한다. 실패 후보와 원본을 분리한다.",
+      "deliverables": [
+        "engine/commands/scene",
+        "transaction tests"
+      ],
+      "acceptance": "정상 편집은 revision 1회 증가. 실패는 원본 hash 유지. 복구도 새 revision을 부여.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S1-05",
+      "stage": 1,
+      "title": "메시·카메라·최소 자산",
+      "depends_on": [
+        "S1-02",
+        "S1-03"
+      ],
+      "area": "render",
+      "inputs": "좌표와 asset subset 계약",
+      "implementation": "grid/cube/capsule, depth와 카메라를 그리고 제한된 정적 glTF/GLB를 읽는다. 축·winding·UV·linear color fixture를 만든다.",
+      "deliverables": [
+        "primitive assets",
+        "engine/render",
+        "minimal importer"
+      ],
+      "acceptance": "앞/뒤면·깊이·부모 변환·기준 UV가 기대대로 보임. 미지원 필수 확장을 조용히 무시하지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S1-06",
+      "stage": 1,
+      "title": "첫 Luau 행동",
+      "depends_on": [
+        "S1-01",
+        "S1-03",
+        "S0-04"
+      ],
+      "area": "script",
+      "inputs": "초기 game API 계약",
+      "implementation": "입력·위치·기초 이동 요청과 parameters 읽기를 연결한다. typed Context와 script lifecycle로 첫 캐릭터를 움직인다.",
+      "deliverables": [
+        "game_api bindings",
+        "scripts/Player.luau"
+      ],
+      "acceptance": "Luau 이동이 실제 위치·화면에 반영. 잘못된 API는 실행 전에 거부. 코드 수정 후 restart 적용.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S1-07",
+      "stage": 1,
+      "title": "Player 제어와 관측",
+      "depends_on": [
+        "S1-04",
+        "S1-05",
+        "S1-06"
+      ],
+      "area": "runtime",
+      "inputs": "session·snapshot·capture 계약",
+      "implementation": "DevHost와 Player의 로컬 IPC, play/stop/snapshot/capture, headless 검사 경로를 만든다. scene source와 play state를 분리한다.",
+      "deliverables": [
+        "apps/player",
+        "apps/devhost",
+        "captures",
+        "session log"
+      ],
+      "acceptance": "capture가 실제 PNG와 hash를 반환. Player 종료에도 AgentHost 기록 유지. 실행 상태가 원본에 자동 저장되지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S1-08",
+      "stage": 1,
+      "title": "G1 첫 플레이 패키지",
+      "depends_on": [
+        "S1-07"
+      ],
+      "area": "integration",
+      "inputs": "첫 프로젝트와 빌드 결과",
+      "implementation": "속도 변경·장애물 배치를 요청하고 검사·재실행한다. 첫 standalone Windows 패키지를 clean 환경에서 확인한다.",
+      "deliverables": [
+        "packages/first_play",
+        "reports/gates/G1.json"
+      ],
+      "acceptance": "사용자 소스 수정 0, 변경 저장 유지, 별도 Luau/제작 API 키 없이 실행.",
+      "status": "planned",
+      "completion_evidence": []
+    }
+  ]
+}

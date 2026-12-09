@@ -1,0 +1,886 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maha-engine.invalid/schemas/scene.schema.json",
+  "title": "Maha scene authoring data v1",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "scene_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "project_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "project_revision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "entities": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/Entity"
+      },
+      "minProperties": 0
+    }
+  },
+  "required": [
+    "schema_version",
+    "scene_id",
+    "project_id",
+    "project_revision",
+    "entities"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "Uuid": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "Revision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "Vec2": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "Vec3": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "QuaternionXYZW": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "Transform": {
+      "type": "object",
+      "properties": {
+        "position": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "rotation_xyzw": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "scale": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "minItems": 3,
+          "maxItems": 3
+        }
+      },
+      "required": [
+        "position",
+        "rotation_xyzw",
+        "scale"
+      ],
+      "additionalProperties": false
+    },
+    "Entity": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "parent_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "components": {
+          "type": "object",
+          "properties": {
+            "Transform": {
+              "type": "object",
+              "properties": {
+                "position": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "rotation_xyzw": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 4,
+                  "maxItems": 4
+                },
+                "scale": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                }
+              },
+              "required": [
+                "position",
+                "rotation_xyzw",
+                "scale"
+              ],
+              "additionalProperties": false
+            },
+            "MeshRenderer": {
+              "type": "object",
+              "properties": {
+                "mesh_asset_id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                },
+                "material_asset_id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                },
+                "visible": {
+                  "type": "boolean"
+                },
+                "local_visual_offset": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                }
+              },
+              "required": [
+                "mesh_asset_id",
+                "material_asset_id",
+                "visible",
+                "local_visual_offset"
+              ],
+              "additionalProperties": false
+            },
+            "Camera": {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "topdown",
+                    "third_person"
+                  ]
+                },
+                "target_entity_id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                },
+                "fov_y_radians": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "exclusiveMaximum": 3.141592653589793
+                },
+                "near_plane": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "far_plane": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "offset": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "collision_radius": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                }
+              },
+              "required": [
+                "mode",
+                "target_entity_id",
+                "fov_y_radians",
+                "near_plane",
+                "far_plane",
+                "offset",
+                "collision_radius"
+              ],
+              "additionalProperties": false
+            },
+            "CharacterMotor": {
+              "type": "object",
+              "properties": {
+                "max_slope_radians": {
+                  "type": "number",
+                  "minimum": 0,
+                  "exclusiveMaximum": 1.5707963267948966
+                },
+                "step_height": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "ground_snap_distance": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "max_slope_radians",
+                "step_height",
+                "ground_snap_distance"
+              ],
+              "additionalProperties": false
+            },
+            "Collider": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "layer": {
+                      "enum": [
+                        "WorldStatic",
+                        "WorldDynamic",
+                        "Character",
+                        "Hurtbox",
+                        "Trigger"
+                      ]
+                    },
+                    "local_offset": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "is_trigger": {
+                      "type": "boolean"
+                    },
+                    "shape": {
+                      "const": "box"
+                    },
+                    "half_extents": {
+                      "type": "array",
+                      "items": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    }
+                  },
+                  "required": [
+                    "layer",
+                    "local_offset",
+                    "is_trigger",
+                    "shape",
+                    "half_extents"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "layer": {
+                      "enum": [
+                        "WorldStatic",
+                        "WorldDynamic",
+                        "Character",
+                        "Hurtbox",
+                        "Trigger"
+                      ]
+                    },
+                    "local_offset": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "is_trigger": {
+                      "type": "boolean"
+                    },
+                    "shape": {
+                      "const": "sphere"
+                    },
+                    "radius": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    }
+                  },
+                  "required": [
+                    "layer",
+                    "local_offset",
+                    "is_trigger",
+                    "shape",
+                    "radius"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "layer": {
+                      "enum": [
+                        "WorldStatic",
+                        "WorldDynamic",
+                        "Character",
+                        "Hurtbox",
+                        "Trigger"
+                      ]
+                    },
+                    "local_offset": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "is_trigger": {
+                      "type": "boolean"
+                    },
+                    "shape": {
+                      "const": "capsule"
+                    },
+                    "radius": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "total_height": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    }
+                  },
+                  "required": [
+                    "layer",
+                    "local_offset",
+                    "is_trigger",
+                    "shape",
+                    "radius",
+                    "total_height"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "Animator": {
+              "type": "object",
+              "properties": {
+                "skeleton_asset_id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                },
+                "clips": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                  },
+                  "minProperties": 1
+                },
+                "initial_clip": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "root_motion": {
+                  "const": false
+                }
+              },
+              "required": [
+                "skeleton_asset_id",
+                "clips",
+                "initial_clip",
+                "root_motion"
+              ],
+              "additionalProperties": false
+            },
+            "ScriptBehaviour": {
+              "type": "object",
+              "properties": {
+                "module_asset_id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                },
+                "module_key": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "params_schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^(?![/\\\\])(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))(?!.*:).+$"
+                },
+                "params": {
+                  "type": "object"
+                },
+                "state_schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^(?![/\\\\])(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))(?!.*:).+$"
+                },
+                "state_schema_version": {
+                  "const": 1
+                }
+              },
+              "required": [
+                "module_asset_id",
+                "module_key",
+                "params_schema",
+                "params",
+                "state_schema",
+                "state_schema_version"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "Transform"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "parent_id",
+        "tags",
+        "components"
+      ],
+      "additionalProperties": false
+    },
+    "Components": {
+      "type": "object",
+      "properties": {
+        "Transform": {
+          "type": "object",
+          "properties": {
+            "position": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "rotation_xyzw": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 4,
+              "maxItems": 4
+            },
+            "scale": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "minItems": 3,
+              "maxItems": 3
+            }
+          },
+          "required": [
+            "position",
+            "rotation_xyzw",
+            "scale"
+          ],
+          "additionalProperties": false
+        },
+        "MeshRenderer": {
+          "type": "object",
+          "properties": {
+            "mesh_asset_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "material_asset_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "visible": {
+              "type": "boolean"
+            },
+            "local_visual_offset": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            }
+          },
+          "required": [
+            "mesh_asset_id",
+            "material_asset_id",
+            "visible",
+            "local_visual_offset"
+          ],
+          "additionalProperties": false
+        },
+        "Camera": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "enum": [
+                "topdown",
+                "third_person"
+              ]
+            },
+            "target_entity_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "fov_y_radians": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "exclusiveMaximum": 3.141592653589793
+            },
+            "near_plane": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "far_plane": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "offset": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "collision_radius": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          },
+          "required": [
+            "mode",
+            "target_entity_id",
+            "fov_y_radians",
+            "near_plane",
+            "far_plane",
+            "offset",
+            "collision_radius"
+          ],
+          "additionalProperties": false
+        },
+        "CharacterMotor": {
+          "type": "object",
+          "properties": {
+            "max_slope_radians": {
+              "type": "number",
+              "minimum": 0,
+              "exclusiveMaximum": 1.5707963267948966
+            },
+            "step_height": {
+              "type": "number",
+              "minimum": 0
+            },
+            "ground_snap_distance": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "max_slope_radians",
+            "step_height",
+            "ground_snap_distance"
+          ],
+          "additionalProperties": false
+        },
+        "Collider": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "layer": {
+                  "enum": [
+                    "WorldStatic",
+                    "WorldDynamic",
+                    "Character",
+                    "Hurtbox",
+                    "Trigger"
+                  ]
+                },
+                "local_offset": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "is_trigger": {
+                  "type": "boolean"
+                },
+                "shape": {
+                  "const": "box"
+                },
+                "half_extents": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                }
+              },
+              "required": [
+                "layer",
+                "local_offset",
+                "is_trigger",
+                "shape",
+                "half_extents"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "layer": {
+                  "enum": [
+                    "WorldStatic",
+                    "WorldDynamic",
+                    "Character",
+                    "Hurtbox",
+                    "Trigger"
+                  ]
+                },
+                "local_offset": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "is_trigger": {
+                  "type": "boolean"
+                },
+                "shape": {
+                  "const": "sphere"
+                },
+                "radius": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                }
+              },
+              "required": [
+                "layer",
+                "local_offset",
+                "is_trigger",
+                "shape",
+                "radius"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "layer": {
+                  "enum": [
+                    "WorldStatic",
+                    "WorldDynamic",
+                    "Character",
+                    "Hurtbox",
+                    "Trigger"
+                  ]
+                },
+                "local_offset": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "is_trigger": {
+                  "type": "boolean"
+                },
+                "shape": {
+                  "const": "capsule"
+                },
+                "radius": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "total_height": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                }
+              },
+              "required": [
+                "layer",
+                "local_offset",
+                "is_trigger",
+                "shape",
+                "radius",
+                "total_height"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "Animator": {
+          "type": "object",
+          "properties": {
+            "skeleton_asset_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "clips": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              "minProperties": 1
+            },
+            "initial_clip": {
+              "type": "string",
+              "minLength": 1
+            },
+            "root_motion": {
+              "const": false
+            }
+          },
+          "required": [
+            "skeleton_asset_id",
+            "clips",
+            "initial_clip",
+            "root_motion"
+          ],
+          "additionalProperties": false
+        },
+        "ScriptBehaviour": {
+          "type": "object",
+          "properties": {
+            "module_asset_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "module_key": {
+              "type": "string",
+              "minLength": 1
+            },
+            "params_schema": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^(?![/\\\\])(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))(?!.*:).+$"
+            },
+            "params": {
+              "type": "object"
+            },
+            "state_schema": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^(?![/\\\\])(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))(?!.*:).+$"
+            },
+            "state_schema_version": {
+              "const": 1
+            }
+          },
+          "required": [
+            "module_asset_id",
+            "module_key",
+            "params_schema",
+            "params",
+            "state_schema",
+            "state_schema_version"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "Transform"
+      ],
+      "additionalProperties": false
+    },
+    "CollisionMask": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "WorldStatic",
+          "WorldDynamic",
+          "Character",
+          "Hurtbox",
+          "Trigger"
+        ]
+      },
+      "uniqueItems": true,
+      "minItems": 1
+    }
+  }
+}

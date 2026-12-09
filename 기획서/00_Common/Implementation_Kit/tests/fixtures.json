@@ -1,0 +1,378 @@
+{
+  "schema_version": "1.0",
+  "status": "planned",
+  "artifact_kind": "declarative_test_fixtures",
+  "not_included": [
+    "engine implementation",
+    "test runner",
+    "GLB binary assets",
+    "Steam credentials",
+    "actual pass/fail evidence"
+  ],
+  "common_contract": {
+    "coordinate_system": {
+      "handedness": "left",
+      "forward": "+X",
+      "right": "+Y",
+      "up": "+Z",
+      "distance_unit": "meter",
+      "entity_position": "character feet position"
+    },
+    "fixed_tick_hz": 60,
+    "interval_policy": "모든 tick 구간은 [start, end)이며 start 포함, end 제외. 입력은 지정 tick 시작에 적용한다.",
+    "counter_update_policy": "이전 tick부터 존재한 행동 age/remaining counter는 on_fixed_update 시작에 한 번 진행한다. 이번 tick 새로 시작하는 행동은 age=0, remaining=duration으로 설정하고 그 tick에 다시 증가/감소하지 않는다. player/enemy는 post/event/end callback에서 공격 phase·무적·HP 등 hit eligibility를 변경하지 않는다. 현재 tick의 HP/Dead/result commit은 GameRules.on_end_tick의 단일 writer가 소유한다.",
+    "player": {
+      "hp": 100,
+      "walk_speed_mps": 5.0,
+      "dash_speed_mps": 20.0,
+      "dash_duration_ticks": 12,
+      "dash_nominal_distance_m": 4.0,
+      "dash_cooldown_ticks": 42,
+      "dash_invulnerability_relative_ticks": [
+        0,
+        6
+      ],
+      "attack_windup_ticks": 9,
+      "attack_active_ticks": 6,
+      "attack_recovery_ticks": 15,
+      "attack_damage": 25
+    },
+    "enemy": {
+      "hp": 100,
+      "move_speed_mps": 2.5,
+      "attack_damage": 10,
+      "attack_windup_ticks": 30,
+      "attack_active_ticks": 6,
+      "attack_recovery_ticks": 54
+    },
+    "runtime_tick_order": [
+      "on_fixed_update",
+      "physics",
+      "on_post_physics: hit candidates",
+      "frozen event dispatch: GameRules collects",
+      "on_end_tick: Luau Combat.resolveBatch atomically commits",
+      "animation"
+    ],
+    "combat_batch_policy": "고정한 hit batch 시작 상태의 생존·무적 상태와 중복 키로 피해 자격을 판단한다. GameRules.on_event는 후보만 수집하고 GameRules.on_end_tick의 Luau Combat.resolveBatch가 대상별 피해를 누적해 HP=max(0,HP-damage)와 Dead/결과 상태를 하나의 callback buffer에 기록한다. 성공한 callback은 현재 tick 끝에 원자적으로 commit한다. 같은 batch의 확정 hit는 처리 순서 때문에 취소하지 않아 trade를 허용한다. C++는 공간 질의·generic callback/event queue를 제공하며 게임의 피해 규칙을 하드코딩하지 않는다.",
+    "event_emission_policy": "고정 batch의 dispatch 중 또는 그 후 on_end_tick에서 emit한 새 사건은 다음 tick으로 넘긴다. Dead 상태는 현재 on_end_tick에 commit하고 entity.died 알림은 다음 tick에 객체당 1회 전달한다.",
+    "game_result_policy": "같은 on_end_tick의 최종 HP/Dead 상태로 판정한다. player가 Dead이면 defeat를 우선하고, 그렇지 않고 모든 enemy가 Dead이면 victory, 나머지는 playing이다. 양쪽 치명타 trade의 결과는 defeat다.",
+    "dedup_key": [
+      "attack_instance_id",
+      "target_entity_handle.world_epoch",
+      "target_entity_handle.index",
+      "target_entity_handle.generation"
+    ],
+    "project_revision_policy": "project_revision은 성공한 변경 commit에서만 증가한다. session tick, 이동, 전투, 캡처는 project_revision을 증가시키지 않는다.",
+    "prototype_script_apply_policy": "0~2단계는 새 코드 검사 후 객체/장면/Player 재시작으로 적용한다. 실행 상태 보존은 3단계에서 별도로 검사한다.",
+    "fixture_values_policy": "이 수치는 테스트 fixture의 시작 값이며 최종 게임 밸런스·콘텐츠 분량·멀티플레이 지원 여부를 확정하지 않는다."
+  },
+  "fixtures": {
+    "empty_project": {
+      "kind": "project",
+      "description": "최소 유효 project manifest와 빈 scene. 외부 자산 없음."
+    },
+    "flat_lane": {
+      "kind": "scene",
+      "bounds_m": [
+        -15,
+        -15,
+        15,
+        15
+      ],
+      "floor_z_m": 0,
+      "player_spawn_m": [
+        -10,
+        0,
+        0
+      ],
+      "enemy_ai_enabled": false,
+      "description": "장애물 없는 30m×30m 평면. +X 방향 이동 거리 검사."
+    },
+    "thin_wall": {
+      "kind": "scene",
+      "bounds_m": [
+        -15,
+        -15,
+        15,
+        15
+      ],
+      "floor_z_m": 0,
+      "player_spawn_m": [
+        -2,
+        0,
+        0
+      ],
+      "wall": {
+        "center_m": [
+          0,
+          0,
+          1.5
+        ],
+        "half_extents_m": [
+          0.025,
+          5,
+          1.5
+        ]
+      },
+      "fixture_character_override": {
+        "radius_m": 0.35,
+        "height_m": 1.8
+      },
+      "contact_tolerance_m": 0.02,
+      "description": "두께 0.05m 벽. 충돌하지 않으면 대시가 x=-2에서 x=+2까지 이동하는 조건."
+    },
+    "stairs": {
+      "kind": "scene",
+      "fixture_character_override": {
+        "radius_m": 0.35,
+        "height_m": 1.8,
+        "step_height_m": 0.3
+      },
+      "lanes": [
+        {
+          "y_m": -2,
+          "step_rise_m": 0.25,
+          "step_run_m": 0.6,
+          "count": 3,
+          "expected": "climb"
+        },
+        {
+          "y_m": 2,
+          "step_rise_m": 0.45,
+          "step_run_m": 0.6,
+          "count": 1,
+          "expected": "blocked"
+        }
+      ],
+      "description": "허용 계단과 초과 계단을 별도 lane에 둔다. override는 테스트 전용이다."
+    },
+    "slopes": {
+      "kind": "scene",
+      "fixture_character_override": {
+        "max_slope_degrees": 45
+      },
+      "lanes": [
+        {
+          "y_m": -2,
+          "slope_degrees": 30,
+          "length_m": 4,
+          "expected": "walkable"
+        },
+        {
+          "y_m": 2,
+          "slope_degrees": 55,
+          "length_m": 4,
+          "expected": "not_walkable"
+        }
+      ],
+      "description": "경사 시작/끝에서 순간적인 위치 튐과 ground 상태를 기록한다."
+    },
+    "two_targets": {
+      "kind": "scene",
+      "player_spawn_m": [
+        0,
+        0,
+        0
+      ],
+      "enemy_spawns_m": [
+        [
+          1.2,
+          -0.4,
+          0
+        ],
+        [
+          1.2,
+          0.4,
+          0
+        ]
+      ],
+      "enemy_ai_enabled": false,
+      "hurtbox_count_per_enemy": 2,
+      "attack_override": {
+        "query_center_m": [
+          1.2,
+          0,
+          0.9
+        ],
+        "query_radius_m": 1.0
+      },
+      "description": "두 적 모두 한 공격 영역에 포함되고 각 적은 2개의 hurtbox를 가진다."
+    },
+    "arena": {
+      "kind": "scene",
+      "bounds_m": [
+        -15,
+        -15,
+        15,
+        15
+      ],
+      "floor_z_m": 0,
+      "player_spawn_m": [
+        -8,
+        0,
+        0
+      ],
+      "enemy_spawns_m": [
+        [
+          8,
+          0,
+          0
+        ]
+      ],
+      "seed": 73021,
+      "enemy_ai_enabled": true,
+      "description": "로컬 1인·적1종·공격1종 프로토타입 전장. 최종 게임 장르가 아님."
+    },
+    "camera_corridor": {
+      "kind": "scene",
+      "corridor_width_m": 1.2,
+      "wall_height_m": 3.0,
+      "ceiling_height_m": 2.5,
+      "path_m": [
+        [
+          -4,
+          0,
+          0
+        ],
+        [
+          4,
+          0,
+          0
+        ],
+        [
+          4,
+          4,
+          0
+        ]
+      ],
+      "camera_fixture_override": {
+        "collision_sphere_radius_m": 0.15,
+        "ideal_distance_m": 4.0,
+        "minimum_distance_m": 0.25
+      },
+      "description": "직각 코너와 낮은 천장. sphere cast와 near-plane clipping을 화면으로 확인한다."
+    },
+    "animation_reference": {
+      "kind": "asset_recipe",
+      "asset_included": false,
+      "future_project_asset": "assets/test/animation_reference.glb",
+      "description": "구현 시 독립적으로 검증 가능한 2-bone reference GLB를 먼저 생성한다. bind pose, 단일 bone 이동/회전, 알려진 marker vertex의 기준 좌표를 별도 기록한다. 실제 asset과 기준값 없이는 본 검사를 통과 처리하지 않는다.",
+      "required_records": [
+        "source_sha256",
+        "imported_asset_revision",
+        "bone_hierarchy",
+        "inverse_bind_matrices",
+        "marker_vertex_expected_positions"
+      ]
+    },
+    "missing_asset": {
+      "kind": "project",
+      "description": "scene의 asset ID 하나가 registry에 없도록 만든 복사본. 정상 원본과 별도로 유지한다."
+    },
+    "reload_session": {
+      "kind": "session",
+      "inherits": "arena",
+      "state_override": {
+        "player_hp": 75,
+        "dash_cooldown_remaining_ticks": 18,
+        "session_tick": 120
+      },
+      "expected_event_subscriptions": 1,
+      "description": "일시정지한 동일 tick에서 교체하여 시뮬레이션 진행과 reload 효과를 분리한다."
+    },
+    "style_chart": {
+      "kind": "scene",
+      "inherits": "arena",
+      "material_samples": [
+        "diffuse_white",
+        "diffuse_black",
+        "metal_roughness_0.1",
+        "metal_roughness_0.5",
+        "metal_roughness_1.0"
+      ],
+      "description": "한 scene·카메라·빛·노출·game state를 고정한 PBR/툰 비교 장면. 서로 다른 화풍의 픽셀 일치를 요구하지 않는다."
+    },
+    "benchmark": {
+      "kind": "benchmark",
+      "inherits": "arena",
+      "seed": 73021,
+      "warmup_seconds": 20,
+      "measurement_seconds": 180,
+      "runs": 3,
+      "resolution_pixels": [
+        1920,
+        1080
+      ],
+      "required_pins": [
+        "engine_build",
+        "game_revision",
+        "asset_revision",
+        "Luau_version",
+        "OS",
+        "CPU",
+        "GPU",
+        "driver",
+        "power_mode",
+        "render_style",
+        "enemy_count",
+        "resolution",
+        "VSync",
+        "frame_cap"
+      ],
+      "description": "벤치마크 조건 예시이며 60fps 달성·최소 사양을 주장하지 않는다."
+    },
+    "save_corpus": {
+      "kind": "save_recipe",
+      "files_included": false,
+      "samples": [
+        "valid_current",
+        "supported_previous",
+        "future_schema_99",
+        "truncated_payload",
+        "invalid_checksum"
+      ],
+      "description": "root의 저장 계약에 맞춰 구현 단계에서 실제 파일을 만든다. 원본 fixture는 읽기 전용으로 유지한다."
+    },
+    "clean_windows": {
+      "kind": "environment",
+      "description": "Visual Studio, C++ compiler, Node.js, Luau CLI, 제작 API 키가 없는 깨끗한 Windows 설치 또는 이미지. 실제 GPU 검사는 지원 GPU/driver가 있는 환경에서 수행한다.",
+      "required_inventory": [
+        "Windows_version",
+        "GPU_adapter",
+        "GPU_driver",
+        "installed_required_redistributables"
+      ]
+    },
+    "release_game": {
+      "kind": "release_selection",
+      "description": "5단계에 확정한 실제 게임의 release-scope manifest와 candidate build로 해석한다. 프로토타입 전장 통과만으로 전체 게임 검사를 대신하지 않는다.",
+      "required_inputs": [
+        "release_scope_manifest",
+        "candidate_build_id",
+        "supported_save_versions",
+        "minimum_hardware_profile"
+      ]
+    },
+    "steam_test_app": {
+      "kind": "external_app_selection",
+      "description": "사용자가 관리하는 실제 대상 AppID, depot, 명시적으로 설정한 비공개 beta, 검증한 candidate build를 사용한다. 이 문서는 AppID·계정·비밀번호를 포함하지 않는다.",
+      "required_inputs": [
+        "appid",
+        "depot_ids",
+        "beta_branch",
+        "beta_access_policy",
+        "candidate_build_id"
+      ]
+    },
+    "upgrade_corpus": {
+      "kind": "project_recipe",
+      "description": "이전 정상 engine/API/Luau lock, 원본 프로젝트, 해당 버전에서 만든 저장, 새 후보를 각각 보존한다.",
+      "required_inputs": [
+        "previous_lock",
+        "candidate_lock",
+        "previous_project_snapshot",
+        "supported_save_corpus"
+      ]
+    }
+  }
+}

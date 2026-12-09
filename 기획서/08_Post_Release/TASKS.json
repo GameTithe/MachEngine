@@ -1,0 +1,99 @@
+{
+  "spec_version": "1.0",
+  "basis_roadmap_version": "4.1",
+  "implementation_status": "not_implemented_by_this_deliverable",
+  "artifact_kind": "stage_subset_view",
+  "stage": 7,
+  "source_file": "../00_Common/Implementation_Kit/BACKLOG.json",
+  "cross_stage_dependencies": [
+    {
+      "task_id": "S7-01",
+      "depends_on": [
+        "S5-07"
+      ]
+    },
+    {
+      "task_id": "S7-02",
+      "depends_on": [
+        "S6-06"
+      ]
+    }
+  ],
+  "task_count": 4,
+  "tasks": [
+    {
+      "id": "S7-01",
+      "stage": 7,
+      "title": "출시 버전 보존",
+      "depends_on": [
+        "S5-07"
+      ],
+      "area": "build",
+      "inputs": "RC의 전체 입력과 지원 저장 범위",
+      "implementation": "프로젝트별 engine/API/Luau/toolchain pin과 save·회귀 corpus를 보존하고 지원 정책을 기록한다.",
+      "deliverables": [
+        "project version lock",
+        "compatibility matrix"
+      ],
+      "acceptance": "개발 PC 새 환경에서 출시 프로젝트를 다시 빌드·검사 가능.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S7-02",
+      "stage": 7,
+      "title": "첫 기능 업데이트",
+      "depends_on": [
+        "S6-06",
+        "S7-01"
+      ],
+      "area": "integration",
+      "inputs": "새 무기·적·기능 요청",
+      "implementation": "분리된 엔진/게임 작업 공간에서 기능을 추가하고 출시 게임과 새 기능을 함께 검사한다.",
+      "deliverables": [
+        "update candidate",
+        "regression report"
+      ],
+      "acceptance": "기존 전투·카메라·자산·지원 저장 유지. 필요한 C++ 기능 추가도 같은 결과로 검증.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S7-03",
+      "stage": 7,
+      "title": "업데이트와 저장 복구",
+      "depends_on": [
+        "S7-02"
+      ],
+      "area": "persistence",
+      "inputs": "구형·신형 build와 save corpus",
+      "implementation": "신형 저장을 구형 build가 읽지 못하는 경우를 검사하고 호환 snapshot 기반의 개발 복구·배포 복구 절차를 만든다.",
+      "deliverables": [
+        "update/rollback plan",
+        "migration reports"
+      ],
+      "acceptance": "사용자 진행을 무조건 구버전으로 덮어쓰지 않음. 미래 save 버전은 원본 유지하며 명시 오류.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S7-04",
+      "stage": 7,
+      "title": "G7 지속 개발 검수",
+      "depends_on": [
+        "S7-03"
+      ],
+      "area": "integration",
+      "inputs": "업데이트 후보와 새 프로젝트",
+      "implementation": "첫 게임 업데이트 후 같은 엔진으로 두 번째 프로젝트를 생성하고 첫 게임 재빌드를 확인한다.",
+      "deliverables": [
+        "released update",
+        "second-project smoke",
+        "G7.json"
+      ],
+      "acceptance": "사용자는 소스 편집 없이 요구·플레이·업데이트 결정. 기존 출시 프로젝트 유지.",
+      "status": "planned",
+      "completion_evidence": []
+    }
+  ]
+}

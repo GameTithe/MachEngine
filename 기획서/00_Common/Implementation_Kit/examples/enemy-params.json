@@ -1,0 +1,14 @@
+{
+  "max_health": 100,
+  "move_speed": 2.5,
+  "attack_damage": 10,
+  "attack_startup_ticks": 30,
+  "attack_active_ticks": 6,
+  "attack_recovery_ticks": 54,
+  "aggro_range": 10,
+  "disengage_range": 12,
+  "attack_range": 1.7,
+  "attack_radius": 0.8,
+  "attack_forward_offset": 0.9,
+  "target_entity_id": "33333333-3333-4333-8333-333333333333"
+}

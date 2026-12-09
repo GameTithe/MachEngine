@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maha-engine.invalid/schemas/enemy-state.schema.json",
+  "title": "Prototype enemy persistent/reload state",
+  "type": "object",
+  "properties": {
+    "health": {
+      "type": "number",
+      "minimum": 0
+    },
+    "phase": {
+      "enum": [
+        "idle",
+        "chase",
+        "attack",
+        "recover",
+        "hitstun",
+        "dead"
+      ]
+    },
+    "phase_tick": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "attack_serial": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "hit_entity_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+      },
+      "uniqueItems": true
+    },
+    "target_entity_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "health",
+    "phase",
+    "phase_tick",
+    "attack_serial",
+    "hit_entity_ids",
+    "target_entity_id"
+  ],
+  "additionalProperties": false
+}

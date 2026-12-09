@@ -1,0 +1,1250 @@
+{
+  "schema_version": "1.0",
+  "status": "planned",
+  "artifact_kind": "implementation_acceptance_spec",
+  "created_date": "2026-12-09",
+  "fixtures_file": "fixtures.json",
+  "scope": "마하엔진 0~7단계 구현 수용검사. 실행 프로그램이나 실행 결과가 아니다.",
+  "evidence_rule": "실제 runner·build·환경·artifact가 없으면 planned 또는 blocked로 남긴다. expected 문장을 근거로 passed를 만들지 않는다.",
+  "case_count": 40,
+  "cases": [
+    {
+      "id": "T-ENV-01",
+      "status": "planned",
+      "stage": 0,
+      "title": "환경 진단과 누락 도구 안내",
+      "kind": "contract",
+      "fixture": "empty_project",
+      "setup": [
+        "Windows 개발 환경의 도구 탐지 결과를 수집한다."
+      ],
+      "actions": [
+        "정상 환경에서 doctor 실행.",
+        "SDK 또는 Luau 도구가 누락된 격리 환경에서 반복."
+      ],
+      "expected": [
+        "OS·architecture·compiler·SDK·CMake·Luau 실제 버전을 출력한다.",
+        "누락 항목은 명시한 오류와 설치 안내를 반환하며 성공으로 표시하지 않는다.",
+        "사용자에게 소스 편집을 요구하지 않는다."
+      ],
+      "evidence": [
+        "doctor JSON",
+        "도구 inventory",
+        "exit code"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-BUILD-01",
+      "status": "planned",
+      "stage": 0,
+      "title": "고정 도구로 새 작업 폴더 빌드",
+      "kind": "contract",
+      "fixture": "empty_project",
+      "setup": [
+        "소스 revision과 dependency lock을 고정하고 빈 build 폴더를 준비한다."
+      ],
+      "actions": [
+        "문서의 preset으로 configure/build.",
+        "별도 빈 폴더에서 같은 입력으로 재빌드."
+      ],
+      "expected": [
+        "두 빌드의 target과 기능 검사가 성공한다.",
+        "engine/API/Luau·compiler·SDK 버전이 manifest에 기록된다.",
+        "완전히 같은 binary hash를 재현성 조건으로 단정하지 않는다."
+      ],
+      "evidence": [
+        "build log",
+        "두 build manifest",
+        "실행 exit code"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-SCRIPT-01",
+      "status": "planned",
+      "stage": 0,
+      "title": "Luau strict 오류와 AI 수정",
+      "kind": "contract",
+      "fixture": "empty_project",
+      "setup": [
+        "등록된 최소 typed API를 호출하는 script와 정상본을 준비한다."
+      ],
+      "actions": [
+        "숫자 인자를 받는 함수에 문자열을 넣은 후보를 검사.",
+        "진단을 AI에 전달해 후보 수정 후 재검사."
+      ],
+      "expected": [
+        "파일·행·진단 코드가 반환되고 오류 후보는 적용되지 않는다.",
+        "검사를 끄거나 any로 우회해 통과시키지 않는다.",
+        "수정본의 검사와 최소 실행이 성공하며 수동 코드 편집은0회다."
+      ],
+      "evidence": [
+        "분석기 진단",
+        "수정 diff",
+        "원본/후보 revision",
+        "실행 결과"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-CMD-01",
+      "status": "planned",
+      "stage": 0,
+      "title": "동일 request_id의 중복 실행 방지",
+      "kind": "contract",
+      "fixture": "empty_project",
+      "setup": [
+        "원본 revision R과 유효한 단일 변경 요청 A를 준비한다."
+      ],
+      "actions": [
+        "A를 commit한다.",
+        "응답 유실 상황을 만들고 같은 ID·payload·expected revision으로 A를 재전송.",
+        "같은 ID에 다른 payload를 전송."
+      ],
+      "expected": [
+        "A의 변경과 원본 revision 증가가 정확히1회다.",
+        "재전송은 기존 job 또는 결과를 반환하며 R+1을 이유로 새 stale 오류를 만들지 않는다.",
+        "같은 ID의 다른 payload는 충돌로 거부한다."
+      ],
+      "evidence": [
+        "request/payload hash",
+        "job ID",
+        "commit log",
+        "before/after revision"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-CMD-02",
+      "status": "planned",
+      "stage": 0,
+      "title": "stale project revision의 원자 거부",
+      "kind": "contract",
+      "fixture": "empty_project",
+      "setup": [
+        "서로 다른 request ID A/B가 같은 project_revision R을 기준으로 파일 후보 변경을 준비한다."
+      ],
+      "actions": [
+        "A commit 후 B를 제출.",
+        "원본 파일 hash·revision과 두 요청 결과를 비교한다."
+      ],
+      "expected": [
+        "B는 원본 revision 충돌로 전체 거부되며 부분 변경이 없다.",
+        "A의 성공한 commit만 project_revision을 R+1로 증가시킨다.",
+        "이 단계는 Player 없이 파일 후보와 journal로 실행한다."
+      ],
+      "evidence": [
+        "command responses",
+        "project_revision trace",
+        "original/candidate hashes"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-RECOVERY-01",
+      "status": "planned",
+      "stage": 0,
+      "title": "작업 중단 후 재개",
+      "kind": "contract",
+      "fixture": "empty_project",
+      "setup": [
+        "파일 변경·검사·commit 경계를 기록하는 작업을 시작한다."
+      ],
+      "actions": [
+        "commit 전후 각각 실행기를 강제 종료한 복사본을 만든다.",
+        "checkpoint에서 재개한다."
+      ],
+      "expected": [
+        "미완료 후보는 정상 원본을 덮어쓰지 않는다.",
+        "이미 commit된 요청은 중복 실행하지 않는다.",
+        "완료·실패·불확실 상태와 다음 조치가 구분된다."
+      ],
+      "evidence": [
+        "journal",
+        "checkpoint",
+        "request history",
+        "원본 hash"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-AGENT-01",
+      "status": "planned",
+      "stage": 0,
+      "title": "실제 모델 연결과 API 실패 진단",
+      "kind": "contract",
+      "fixture": "empty_project",
+      "setup": [
+        "사용자가 설정한 provider·model·호출 한도와 보안 저장소를 사용한다."
+      ],
+      "actions": [
+        "실제 API로 최소 도구 호출1회를 완료.",
+        "어댑터 경계에서 timeout·rate limit 응답을 주입한다."
+      ],
+      "expected": [
+        "사용한 model ID·도구 호출·소비량을 기록한다.",
+        "실패가 성공으로 표시되지 않고 한도 안에서 재개/중단한다.",
+        "키·인증헤더가 로그·diff·산출물에 나타나지 않는다."
+      ],
+      "evidence": [
+        "redacted provider log",
+        "usage ledger",
+        "도구 결과",
+        "실패 상태"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-WORLD-01",
+      "status": "planned",
+      "stage": 1,
+      "title": "좌표·handle 수명·원본과 실행 상태 분리",
+      "kind": "contract",
+      "fixture": "flat_lane",
+      "setup": [
+        "+X/+Y/+Z marker와 서로 다른 ID의 객체를 배치한다.",
+        "authoring project_revision R과 원본 hash를 기록하고 PlayWorld 복사본을 실행한다."
+      ],
+      "actions": [
+        "직렬화·재로드한다.",
+        "내부 World 검사 harness에서 객체를 제거하고 같은 index 슬롯을 재사용한다. 공개 Luau spawn API를 요구하지 않는다.",
+        "Player 세션의 tick·위치를 진행하고 snapshot과 실제 GPU capture를 생성한다."
+      ],
+      "expected": [
+        "단위m, +X전방·+Y오른쪽·+Z위와 feet 위치가 유지된다.",
+        "persistent ID와 임시 handle을 혼동하지 않는다.",
+        "옛 generation handle로 새 객체를 변경할 수 없다.",
+        "실행 tick·위치·snapshot·capture가 authoring project_revision R이나 원본 hash를 변경하지 않는다.",
+        "snapshot·capture는 실제 session_id·tick·loaded_project_revision에 연결된다."
+      ],
+      "evidence": [
+        "scene snapshot",
+        "transform table",
+        "invalid handle diagnostic",
+        "project/runtime revision trace",
+        "actual capture PNG/hash"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다.",
+        "실제 지원 GPU·driver에서 실행해야 한다. headless 성공이나 WARP만으로 hardware GPU 통과를 대체하지 않는다."
+      ]
+    },
+    {
+      "id": "T-MOVE-01",
+      "status": "planned",
+      "stage": 1,
+      "title": "고정 tick 이동 거리",
+      "kind": "headless",
+      "fixture": "flat_lane",
+      "setup": [
+        "플레이어를[-10,0,0]에 두고 walk5m/s를 사용한다."
+      ],
+      "actions": [
+        "+X Move를120 tick 유지한다.",
+        "렌더링을30/60/144Hz로 달리한 실행에서 동일 입력 tick을 반복한다."
+      ],
+      "expected": [
+        "평지 최종 feet 위치는[0,0,0]에서0.02m 이내다.",
+        "이동량은 렌더 frame 수가 아닌 simulation tick으로 결정된다."
+      ],
+      "evidence": [
+        "입력 tick 기록",
+        "최종 position",
+        "tick count"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-RENDER-01",
+      "status": "planned",
+      "stage": 1,
+      "title": "창·깊이·resize·minimize",
+      "kind": "gpu",
+      "fixture": "arena",
+      "setup": [
+        "겹친 도형과 카메라를 실제 DX12 경로로 실행한다."
+      ],
+      "actions": [
+        "창 크기를 여러 비율로20회 변경.",
+        "최소화·복원·Alt-Tab을 수행."
+      ],
+      "expected": [
+        "깊이 가림과 종횡비가 올바르고0-size resize를 잘못 실행하지 않는다.",
+        "복원 뒤 화면 출력이 재개되며 device error를 숨기지 않는다."
+      ],
+      "evidence": [
+        "화면 캡처",
+        "resize log",
+        "D3D12 validation log"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "실제 지원 GPU·driver에서 실행해야 한다. headless 성공이나 WARP만으로 hardware GPU 통과를 대체하지 않는다."
+      ]
+    },
+    {
+      "id": "T-RENDER-02",
+      "status": "planned",
+      "stage": 1,
+      "title": "GPU 자원 수명과 frame context",
+      "kind": "gpu",
+      "fixture": "arena",
+      "setup": [
+        "validation을 켜고 GPU 부하를 높인 개발 build를 사용한다."
+      ],
+      "actions": [
+        "자산 교체·장면 재실행·resize를 반복한다."
+      ],
+      "expected": [
+        "GPU가 사용하는 allocator·descriptor·upload 영역을 조기 재사용하지 않는다.",
+        "관련 validation error0, 제출 fence와 회수 시점을 기록한다.",
+        "성능 수치는 validation을 끈 별도 실행에서 측정한다."
+      ],
+      "evidence": [
+        "validation log",
+        "fence/frame trace",
+        "resource lifetime trace"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "실제 지원 GPU·driver에서 실행해야 한다. headless 성공이나 WARP만으로 hardware GPU 통과를 대체하지 않는다."
+      ]
+    },
+    {
+      "id": "T-SCRIPT-02",
+      "status": "planned",
+      "stage": 1,
+      "title": "Luau 변경을 검사 후 재시작 적용",
+      "kind": "contract",
+      "fixture": "flat_lane",
+      "setup": [
+        "정상 C++ binary hash와 game script revision을 기록한다."
+      ],
+      "actions": [
+        "AI 요청으로 지원된 이동 규칙이나 수치를 변경.",
+        "검사 후 scene/Player를 재시작한다."
+      ],
+      "expected": [
+        "새 동작이 실행되고 C++ 엔진 재빌드가 필요하지 않다.",
+        "0~2단계에서 실행 상태 보존을 통과 조건으로 요구하지 않는다.",
+        "부적합 후보는 이전 정상본으로 실행한다."
+      ],
+      "evidence": [
+        "binary hash",
+        "script diff",
+        "검사 결과",
+        "동작 trace"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-ASSET-01",
+      "status": "planned",
+      "stage": 1,
+      "title": "누락 자산의 명시적 실패",
+      "kind": "contract",
+      "fixture": "missing_asset",
+      "setup": [
+        "원본 정상 프로젝트와 missing asset 복사본을 분리한다."
+      ],
+      "actions": [
+        "복사본을 load/validate/run한다."
+      ],
+      "expected": [
+        "누락 ID·참조 파일·원인이 반환된다.",
+        "빈 화면을 정상 성공으로 보고하지 않는다.",
+        "정상 원본과 cache가 손상되지 않는다."
+      ],
+      "evidence": [
+        "asset diagnostics",
+        "원본 hash",
+        "실행 상태"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-PACK-01",
+      "status": "planned",
+      "stage": 1,
+      "title": "초기 Windows 패키지 실행",
+      "kind": "gpu",
+      "fixture": "clean_windows",
+      "setup": [
+        "초기 scene과 Luau 산출물이 포함된 패키지를 만든다."
+      ],
+      "actions": [
+        "개발 도구·별도 Luau·제작 API 키 없는 환경에 복사해 실행한다."
+      ],
+      "expected": [
+        "기본 scene과 이동이 동작한다.",
+        "필수 OS/driver/redistributable 누락은 구체적으로 보고한다.",
+        "개발 환경의 절대 경로를 요구하지 않는다."
+      ],
+      "evidence": [
+        "패키지 manifest",
+        "환경 inventory",
+        "시작/이동 캡처"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "실제 지원 GPU·driver에서 실행해야 한다. headless 성공이나 WARP만으로 hardware GPU 통과를 대체하지 않는다."
+      ]
+    },
+    {
+      "id": "T-COLLISION-01",
+      "status": "planned",
+      "stage": 2,
+      "title": "고속 대시의 얇은 벽 관통 방지",
+      "kind": "headless",
+      "fixture": "thin_wall",
+      "setup": [
+        "feet[-2,0,0], radius0.35m, 벽 앞면x=-0.025m."
+      ],
+      "actions": [
+        "+X 방향20m/s 대시를12 tick 실행한다."
+      ],
+      "expected": [
+        "벽이 없을 때 목표 이동량은4m다.",
+        "벽이 있으면 최종 feet.x<=-0.355m이며 반대편으로 넘어가지 않는다.",
+        "NaN·무한 반복·지속적인 penetration이 없다."
+      ],
+      "evidence": [
+        "tick별 feet position",
+        "sweep hit trace",
+        "contact normal"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-COLLISION-02",
+      "status": "planned",
+      "stage": 2,
+      "title": "계단과 경사 허용 경계",
+      "kind": "headless",
+      "fixture": [
+        "stairs",
+        "slopes"
+      ],
+      "setup": [
+        "fixture 전용 step0.30m·max slope45도를 적용한다."
+      ],
+      "actions": [
+        "0.25m/0.45m 계단 lane, 30도/55도 경사 lane을 각각 이동한다."
+      ],
+      "expected": [
+        "0.25m 계단과30도 경사는 이동한다.",
+        "0.45m 계단과55도 경사는 허용 경사/step으로 오판하지 않는다.",
+        "검사 끝에 fixture override를 실제 게임 기본값으로 자동 저장하지 않는다."
+      ],
+      "evidence": [
+        "경로와 grounded trace",
+        "접촉 normal",
+        "각 lane 판정"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-COMBAT-01",
+      "status": "planned",
+      "stage": 2,
+      "title": "공격의 반개구간과 tick 경계",
+      "kind": "headless",
+      "fixture": "two_targets",
+      "setup": [
+        "적 AI와 피격 경직을 끄고 플레이어가tick0에 공격한다.",
+        "각 경계 검사마다 새 공격과 초기 상태를 사용한다."
+      ],
+      "actions": [
+        "상대 tick8,9,14,15에 각각 단일 hit를 주입/질의한다.",
+        "tick29와30에 다음 공격 시작 가능 여부를 확인한다."
+      ],
+      "expected": [
+        "새 공격을 시작한 tick의 phase_tick은0이며 그 tick에 다시 증가하지 않는다. 이전부터 있던 counter만 on_fixed_update 시작에1회 진행한다.",
+        "phase=attack의 phase_tick0..29에서 Windup=[0,9),Active=[9,15),Recovery=[15,30)이다.",
+        "tick8/15 피해0, tick9/14 피해25다.",
+        "tick29 재공격 거부, tick30은 새 공격을 시작할 수 있다."
+      ],
+      "evidence": [
+        "attack instance trace",
+        "상대 tick",
+        "HP 기대/실제값"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-COMBAT-02",
+      "status": "planned",
+      "stage": 2,
+      "title": "다중 hurtbox·다중 대상의 중복 피해 방지",
+      "kind": "headless",
+      "fixture": "two_targets",
+      "setup": [
+        "적A만 영역에 두고 HP100·hurtbox2개를 사용한다."
+      ],
+      "actions": [
+        "동일 attack instance를6 active tick 동안 겹친다.",
+        "초기화한 뒤 적A/B 모두 영역에 두고 같은 검사를 반복한다.",
+        "두 대상에 새 attack instance로 다시 공격한다."
+      ],
+      "expected": [
+        "단일 대상 조건에서 A HP75, 피해1회다.",
+        "다중 대상 조건에서 A/B 각각 HP75, 각1회 피해다.",
+        "새 attack instance는 다시 피해를 주어 A/B HP50이 된다.",
+        "Luau Combat.resolveBatch의 dedup key는 attack ID와 전체 target handle이다."
+      ],
+      "evidence": [
+        "raw hits",
+        "target별 dedup decisions",
+        "attack IDs",
+        "damage events",
+        "각 HP trace"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-COMBAT-04",
+      "status": "planned",
+      "stage": 2,
+      "title": "대시 무적 구간과 쿨다운",
+      "kind": "headless",
+      "fixture": "arena",
+      "setup": [
+        "각 경계 검사마다 HP100과 새 대시를 시작한다."
+      ],
+      "actions": [
+        "대시 시작tick0 기준 tick0,5,6,11,12에 각각 피해10을 시도.",
+        "tick41/42에 대시 입력을 다시 보낸다."
+      ],
+      "expected": [
+        "대시를 새로 시작한 tick은 phase_tick0·invulnerable_remaining6·dash_cooldown_remaining42이며 같은 tick에 다시 감소시키지 않는다.",
+        "무적[0,6)이므로 tick0/5 HP100, tick6/11/12 HP90이다.",
+        "이동 대시 구간은[0,12)다.",
+        "다른 행동 제한이 없을 때 tick41 재대시 거부, tick42 허용이다."
+      ],
+      "evidence": [
+        "relative tick",
+        "invulnerability flag",
+        "HP",
+        "cooldown trace"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-COMBAT-05",
+      "status": "planned",
+      "stage": 2,
+      "title": "동일 tick 상호 치명타 trade",
+      "kind": "headless",
+      "fixture": "two_targets",
+      "setup": [
+        "플레이어와 적A HP100, 이번 검사에서 양측 피해100으로 override.",
+        "둘 다 hit batch 시작에 Alive·비무적·공격Active다."
+      ],
+      "actions": [
+        "같은 tick의 on_post_physics에서 양측 hit를 생성하고 frozen event batch로 dispatch한다.",
+        "GameRules는 on_event에서 후보만 모으고 on_end_tick의 Combat.resolveBatch로 양측 결과를 commit한다.",
+        "dispatch 중 진단 이벤트를 추가 emit하고 다음 tick까지 실행한다.",
+        "hit 입력 순서를 뒤집어 새 초기 상태에서 반복한다."
+      ],
+      "expected": [
+        "on_end_tick의 성공한 callback commit 후 양쪽 HP0·Dead다. on_event의 후보 수집만으로 HP를 차감하지 않는다.",
+        "먼저 처리된 사망이 같은 batch에서 확정된 상대 hit를 취소하지 않는다.",
+        "player Dead 우선 규칙으로 같은 commit의 game result는 defeat다. player가 생존하고 모든 enemy가 Dead인 별도 조건에서는 victory, 나머지는 playing이다.",
+        "entity.died는 객체당1회 emit되고 다음 tick dispatch에서 각1회 전달된다. dispatch 중 발행한 진단 이벤트도 다음 tick에만 전달된다.",
+        "입력 열거 순서를 바꿔도 피해·사망·game result가 같다."
+      ],
+      "evidence": [
+        "callback phase/tick trace",
+        "batch 시작 상태",
+        "확정 hit batch",
+        "대상별 피해 합계",
+        "state commit/game result와 event dispatch tick"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-COMBAT-06",
+      "status": "planned",
+      "stage": 2,
+      "title": "죽은 객체·stale handle의 후속 피해 거부",
+      "kind": "headless",
+      "fixture": "two_targets",
+      "setup": [
+        "적A HP25, 한 hit damage25를 확정한다."
+      ],
+      "actions": [
+        "같은 batch에 같은 dedup key를 중복 제출.",
+        "다음 tick에 Dead source/target의 새 hit를 제출.",
+        "A 제거 후 index를 재사용하고 옛 generation hit를 제출.",
+        "world를 다시 생성하고 옛 world_epoch의 hit를 제출."
+      ],
+      "expected": [
+        "HP는0으로 clamp되고 Dead는 해당 on_end_tick에 commit된다. entity.died는 다음 tick에1회 전달된다.",
+        "중복 key, Dead 객체의 새 hit, stale generation/world_epoch hit는 거부된다.",
+        "새 generation 또는 world_epoch의 객체 HP는 변하지 않는다."
+      ],
+      "evidence": [
+        "rejection reasons",
+        "handle epoch/generations",
+        "HP/Dead commit/death event trace"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-ENEMY-01",
+      "status": "planned",
+      "stage": 2,
+      "title": "적의 추적·공격·회복 상태",
+      "kind": "headless",
+      "fixture": "arena",
+      "setup": [
+        "적을 감지 범위 안의 플레이어를 향하도록 배치한다.",
+        "검사 중 플레이어는 생존하고 움직이지 않는다."
+      ],
+      "actions": [
+        "Idle→Chase 진입 후 공격 거리까지 접근.",
+        "공격 시작을상대tick0으로 기록한다."
+      ],
+      "expected": [
+        "공격 시작 tick은 phase=attack·phase_tick0이며 준비0..29/판정30..35다.",
+        "상대 tick36부터 phase=recover·phase_tick0..53을54tick 진행한다. 즉 Windup[0,30),Active[30,36),Recovery[36,90)이다.",
+        "한 공격이 줄 수 있는 기본 피해는10이다.",
+        "회복 종료 전에 다음 공격을 중복 시작하지 않는다."
+      ],
+      "evidence": [
+        "상태 전이",
+        "거리",
+        "attack ID",
+        "damage event"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-RESTART-01",
+      "status": "planned",
+      "stage": 2,
+      "title": "승패와 재시작20회",
+      "kind": "headless",
+      "fixture": "arena",
+      "setup": [
+        "초기 HP·스폰·script instance·callback 기준 수를 기록한다."
+      ],
+      "actions": [
+        "Victory/Defeat/Playing 중 재시작을 번갈아20회 수행한다."
+      ],
+      "expected": [
+        "매회 HP100·초기 스폰·초기 타이머로 복원된다.",
+        "이전 scene callback·timer·coroutine은 남지 않는다.",
+        "생존 scene의 등록 수는 기준과 같고 scene 파괴 후 잔존 등록0이다."
+      ],
+      "evidence": [
+        "restart counter",
+        "scene generation",
+        "subscription/timer counts",
+        "HP/position"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-CAMERA-01",
+      "status": "planned",
+      "stage": 2,
+      "title": "탑다운 조준과 3인칭 가림",
+      "kind": "gpu",
+      "fixture": "camera_corridor",
+      "setup": [
+        "두 camera mode를 별도 실행 설정으로 준비한다."
+      ],
+      "actions": [
+        "3인칭으로 코너·낮은 천장·좁은 복도 경로 이동.",
+        "탑다운에서 유효/무효 지면 ray를 입력."
+      ],
+      "expected": [
+        "3인칭 카메라 sphere/near plane이 벽 내부에 지속적으로 놓이지 않는다.",
+        "충돌 해제 후 목표 위치로 복귀하며 캐릭터 충돌 위치는 바뀌지 않는다.",
+        "탑다운 ray가 무효면 마지막 유효 조준을 유지한다."
+      ],
+      "evidence": [
+        "카메라 sweep trace",
+        "두 시점 동영상/캡처",
+        "aim vector trace"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "실제 지원 GPU·driver에서 실행해야 한다. headless 성공이나 WARP만으로 hardware GPU 통과를 대체하지 않는다."
+      ]
+    },
+    {
+      "id": "T-INPUT-01",
+      "status": "planned",
+      "stage": 2,
+      "title": "focus와 UI 입력 소유권",
+      "kind": "manual",
+      "fixture": "arena",
+      "setup": [
+        "키보드·마우스와 UI focus 상태를 표시한다."
+      ],
+      "actions": [
+        "Move/Attack을 누른 채 Alt-Tab 후 복귀.",
+        "UI 위에서 클릭하고 게임 화면으로 돌아온다."
+      ],
+      "expected": [
+        "focus 상실 때 눌린 상태를 비우고 pause 정책이 적용된다.",
+        "복귀 후 이동·공격이 고착되지 않는다.",
+        "UI 클릭이 게임 공격으로 중복 전달되지 않는다."
+      ],
+      "evidence": [
+        "action/input trace",
+        "focus transitions",
+        "관찰 기록"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-ANIM-01",
+      "status": "planned",
+      "stage": 2,
+      "title": "스키닝 기준 pose와 전투 구간",
+      "kind": "gpu",
+      "fixture": "animation_reference",
+      "setup": [
+        "실제 reference GLB·hash와 독립 기준 marker 좌표가 있어야 한다."
+      ],
+      "actions": [
+        "bind pose와 알려진 단일 bone clip을 재생.",
+        "실제 캐릭터의 idle/move/attack/hit clip을 상태에 연결한다."
+      ],
+      "expected": [
+        "marker 위치가 기준 허용오차 내에 있고 좌표계/행렬 변환이 맞는다.",
+        "게임 판정 tick은 animation 이벤트 누락이나 render fps에 좌우되지 않는다.",
+        "자산이 없으면 blocked로 보고하며 그림만으로 통과하지 않는다."
+      ],
+      "evidence": [
+        "reference asset/hash",
+        "marker comparison",
+        "bone matrices",
+        "전투 동영상"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "실제 지원 GPU·driver에서 실행해야 한다. headless 성공이나 WARP만으로 hardware GPU 통과를 대체하지 않는다."
+      ]
+    },
+    {
+      "id": "T-EDIT-01",
+      "status": "planned",
+      "stage": 3,
+      "title": "에디터·CLI 공통 상태와 undo",
+      "kind": "contract",
+      "fixture": "arena",
+      "setup": [
+        "같은 source revision을 에디터와 CLI로 조회한다."
+      ],
+      "actions": [
+        "각 인터페이스에서 지원된 transform·속성 변경을 수행.",
+        "저장·재로드·undo/redo를 실행한다."
+      ],
+      "expected": [
+        "양쪽이 같은 command service·schema·revision을 사용한다.",
+        "undo는 해당 변경의 역효과를 검증한 새 commit으로 기록한다.",
+        "runtime tick과 원본 revision이 섞이지 않는다."
+      ],
+      "evidence": [
+        "command journal",
+        "before/after scene",
+        "revision trace"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-RELOAD-01",
+      "status": "planned",
+      "stage": 3,
+      "title": "상태 보존 reload20회와 callback 정리",
+      "kind": "headless",
+      "fixture": "reload_session",
+      "setup": [
+        "tick120에서 pause, HP75·cooldown18·event subscription1을 기록한다.",
+        "검사 중 공격·피해·새 행동 입력을 비활성화한다."
+      ],
+      "actions": [
+        "pause를 유지하며 호환된 Luau 행동 변경을20회 검사·교체하고 매회 상태·구독·old scope 수를 읽는다.",
+        "마지막 교체 뒤 테스트 harness로 진단 이벤트를1회 enqueue하고1tick만 진행한다.",
+        "이벤트와 state를 확인한 뒤 scene을 파괴한다."
+      ],
+      "expected": [
+        "pause 상태의20회 교체 모두 HP75·cooldown18을 보존한다.",
+        "매 교체 직후 활성 등록 수1·old callback/timer/coroutine 잔존 수0이다.",
+        "마지막1tick 진행 뒤 진단 handler는1회 실행되고 HP75·cooldown17이다. pause 중 이벤트 처리를 기대하지 않는다.",
+        "scene 파괴 후 활성 등록0이다.",
+        "메모리 allocator cache가 즉시0바이트가 된다는 조건은 두지 않는다."
+      ],
+      "evidence": [
+        "reload generations",
+        "state snapshots",
+        "event enqueue/dispatch tick",
+        "event counts",
+        "active/stale registrations"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-RELOAD-02",
+      "status": "planned",
+      "stage": 3,
+      "title": "오류 후보와 비호환 상태 구조",
+      "kind": "contract",
+      "fixture": "reload_session",
+      "setup": [
+        "정상 game revision과 보존 상태를 기록한다."
+      ],
+      "actions": [
+        "타입 오류 후보를 제출.",
+        "그다음 migration 없는 비호환 상태 schema 후보를 제출."
+      ],
+      "expected": [
+        "타입 오류 후보는 적용되지 않고 정상 실행을 유지한다.",
+        "비호환 상태를 임의로 버리지 않고 restart-required로 보고한다.",
+        "정의한 재시작 절차 후에만 새 상태로 전환한다."
+      ],
+      "evidence": [
+        "diagnostics",
+        "candidate/applied revisions",
+        "state migration decision",
+        "restart evidence"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-AI-01",
+      "status": "planned",
+      "stage": 3,
+      "title": "연속 자연어 수정10건",
+      "kind": "manual",
+      "fixture": "arena",
+      "setup": [
+        "요청10개와 각 기대 결과를 실행 전에 고정하고 호출 한도를 설정한다."
+      ],
+      "actions": [
+        "속도·대시·공격범위·적준비시간·배치·카메라·재질·HUD·자산참조·기반기능 확장 요청을 순차 수행."
+      ],
+      "expected": [
+        "각 요청별 변경·검사·플레이 증거가 있고 사용자 수동 코드 편집0회다.",
+        "복구만 성공한 요청은 구현 성공으로 세지 않는다.",
+        "모델과 비용·재시도·사용자 검토 시간을 기록하며 미측정 성공률을 주장하지 않는다."
+      ],
+      "evidence": [
+        "10 request records",
+        "diffs",
+        "acceptance evidence",
+        "manual-edit counter",
+        "usage ledger"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "LLM 출력은 동일 prompt에도 달라질 수 있어 결과 기반으로 평가한다."
+      ]
+    },
+    {
+      "id": "T-STYLE-01",
+      "status": "planned",
+      "stage": 4,
+      "title": "같은 게임의 PBR·툰 비교",
+      "kind": "gpu",
+      "fixture": "style_chart",
+      "setup": [
+        "카메라·빛·노출·game state·자산을 고정한다."
+      ],
+      "actions": [
+        "PBR와 툰을 같은 전투 경로에서 각각 캡처.",
+        "재질 roughness·toon ramp·윤곽선 설정을 변경한다."
+      ],
+      "expected": [
+        "gameplay 결과는 유지되고 설정의 시각적 변화가 실제 화면에 나타난다.",
+        "색 공간·그림자·윤곽선의 오류를 별도 체크한다.",
+        "두 화풍의 픽셀 일치나 언리얼/젤다 전체 품질 동등성을 요구하지 않는다."
+      ],
+      "evidence": [
+        "조건 manifest",
+        "동일 경로 캡처",
+        "재질 값",
+        "관찰 이슈"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "실제 지원 GPU·driver에서 실행해야 한다. headless 성공이나 WARP만으로 hardware GPU 통과를 대체하지 않는다."
+      ]
+    },
+    {
+      "id": "T-PERF-01",
+      "status": "planned",
+      "stage": 4,
+      "title": "고정 조건의 성능 기준선",
+      "kind": "gpu",
+      "fixture": "benchmark",
+      "setup": [
+        "fixture의 전체 build·장치·driver·style 조건을 고정한다.",
+        "validation off인 Release 측정과 validation on 기능 검사를 분리한다."
+      ],
+      "actions": [
+        "20초 warmup 뒤180초 측정, 같은 조건으로3회 수행한다."
+      ],
+      "expected": [
+        "CPU/GPU/Luau/GC timing, p50/p95/p99, 50ms초과 hitch수, RAM/VRAM·로딩을 기록한다.",
+        "측정 결과와 목표를 구분하고 FPS 달성 여부를 실행 전에 단정하지 않는다.",
+        "조건을 바꾼 결과를 같은 기준선 개선치로 섞지 않는다."
+      ],
+      "evidence": [
+        "benchmark manifest",
+        "원시 frame times",
+        "3회 summary",
+        "profiling capture"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "실제 지원 GPU·driver에서 실행해야 한다. headless 성공이나 WARP만으로 hardware GPU 통과를 대체하지 않는다."
+      ]
+    },
+    {
+      "id": "T-SAVE-01",
+      "status": "planned",
+      "stage": 5,
+      "title": "지원 저장 migration과 미래 버전 거부",
+      "kind": "contract",
+      "fixture": "save_corpus",
+      "setup": [
+        "실제 저장 계약으로 corpus를 생성하고 원본 hash를 기록한다."
+      ],
+      "actions": [
+        "현재·지원 구버전·future_schema99 저장을 차례로 읽는다."
+      ],
+      "expected": [
+        "지원 구버전은 명시한 migration 후 같은 의미의 HP·진행·ID를 복원한다.",
+        "알 수 없는 미래 버전은 명시적으로 거부하고 원본을 변경하지 않는다.",
+        "C++ 포인터·Luau 함수·VM메모리 dump를 저장 데이터로 쓰지 않는다."
+      ],
+      "evidence": [
+        "save corpus hashes",
+        "migration trace",
+        "loaded semantic values",
+        "future-version diagnostic"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-SAVE-02",
+      "status": "planned",
+      "stage": 5,
+      "title": "저장 중단과 손상 파일 복구",
+      "kind": "contract",
+      "fixture": "save_corpus",
+      "setup": [
+        "직전 정상 저장과 backup을 보존한다."
+      ],
+      "actions": [
+        "임시파일 쓰기·flush·교체 경계에서 종료/오류를 주입.",
+        "truncated/invalid checksum 저장을 읽는다."
+      ],
+      "expected": [
+        "완전한 새 저장 또는 직전 정상 저장으로 복구한다.",
+        "손상 파일은 성공으로 읽지 않고 보존·진단한다.",
+        "설정 저장 실패가 진행 저장을 함께 파괴하지 않는다."
+      ],
+      "evidence": [
+        "오류 주입 위치",
+        "원본/후보/backup hash",
+        "복구 결과"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-RELEASE-01",
+      "status": "planned",
+      "stage": 5,
+      "title": "독립 Release 패키지와 누출 검사",
+      "kind": "gpu",
+      "fixture": [
+        "clean_windows",
+        "release_game"
+      ],
+      "setup": [
+        "candidate build와 필요한 OS/driver/redistributable 목록을 고정한다."
+      ],
+      "actions": [
+        "Node.js·compiler·Luau CLI·API 키 없는 환경에서 설치·실행.",
+        "패키지 manifest와 파일을 검사한다."
+      ],
+      "expected": [
+        "메뉴·전투·저장·재실행이 동작하며 제작 LLM에 연결할 필요가 없다.",
+        "C++ runtime·Luau VM·호환bytecode·cooked assets가 포함/설치된다.",
+        "편집기·분석기·API키·원본대화·개발용 AppID 파일은 배포하지 않는다."
+      ],
+      "evidence": [
+        "package manifest",
+        "환경 inventory",
+        "file audit",
+        "게임 실행 캡처"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "실제 지원 GPU·driver에서 실행해야 한다. headless 성공이나 WARP만으로 hardware GPU 통과를 대체하지 않는다."
+      ]
+    },
+    {
+      "id": "T-GAME-01",
+      "status": "planned",
+      "stage": 5,
+      "title": "확정한 게임 전체 흐름 수용 검사",
+      "kind": "manual",
+      "fixture": "release_game",
+      "setup": [
+        "실제 출시 범위·필수 콘텐츠·저장·지원 입력·최소기기 프로필을 명시한다."
+      ],
+      "actions": [
+        "새 시작부터 종료까지 플레이하고 중간 저장·로드·설정변경을 수행."
+      ],
+      "expected": [
+        "정의한 필수 흐름을 완료하고 진행 차단·진행 소실 이슈0이다.",
+        "테스트 전장 완료를 최종 게임 완료로 대신하지 않는다.",
+        "성능은 확정한 release threshold와 측정 결과로 판단한다."
+      ],
+      "evidence": [
+        "playthrough checklist",
+        "save checkpoints",
+        "bug disposition",
+        "candidate build ID"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-STEAM-01",
+      "status": "planned",
+      "stage": 6,
+      "title": "Steam preview·비공개 beta 설치",
+      "kind": "steam",
+      "fixture": "steam_test_app",
+      "setup": [
+        "승인된 AppID·depot·명시적인 beta 접근 설정을 준비한다."
+      ],
+      "actions": [
+        "SteamPipe preview에서 mapping을 확인.",
+        "candidate를 지정 beta에 업로드하고 Steam으로 새로 설치."
+      ],
+      "expected": [
+        "배포 파일 목록이 candidate manifest와 일치한다.",
+        "beta 이름만으로 비공개라고 가정하지 않으며 설정한 접근 정책을 검증한다.",
+        "설치한 build ID로 전투·저장·재실행 검사를 수행한다."
+      ],
+      "evidence": [
+        "preview manifest",
+        "upload build ID",
+        "branch access record",
+        "installed build ID",
+        "smoke results"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "실제 AppID·접근 권한·Steam 상태가 필요하다. 업로드·공개 작업은 승인된 대상과 범위에서 수행한다."
+      ]
+    },
+    {
+      "id": "T-STEAM-02",
+      "status": "planned",
+      "stage": 6,
+      "title": "default 전환과 공개 상태 분리",
+      "kind": "steam",
+      "fixture": "steam_test_app",
+      "setup": [
+        "첫 출시 전 앱의 검사한 candidate가 beta에 있고 현재 공개 상태를 기록한다.",
+        "상점 검토를 먼저 제출한 상태와 build 검토의 default 조건을 확인한다."
+      ],
+      "actions": [
+        "승인 범위에서 App Admin의 default 전환 절차를 수행한다.",
+        "build 검토 전에 default가 검사한 RC를 가리키는지 확인한다."
+      ],
+      "expected": [
+        "SteamPipe SetLive만으로 default 전환했다고 보고하지 않는다.",
+        "default에 설정한 build ID가 검사한 candidate와 같고 이 build가 검토 대상이다.",
+        "첫 출시 전 default 설정·검토 승인·실제 공개를 서로 다른 상태로 기록한다.",
+        "이미 출시된 앱의 default 변경은 고객 업데이트에 영향을 주므로 이 초기 출시 fixture와 구분한다."
+      ],
+      "evidence": [
+        "before/after branch build IDs",
+        "App Admin result",
+        "review build mapping",
+        "release state"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "실제 AppID·접근 권한·Steam 상태가 필요하다. 업로드·공개 작업은 승인된 대상과 범위에서 수행한다."
+      ]
+    },
+    {
+      "id": "T-STEAM-03",
+      "status": "planned",
+      "stage": 6,
+      "title": "실제 출시 조건과 공개 후 설치",
+      "kind": "steam",
+      "fixture": "steam_test_app",
+      "setup": [
+        "상점·빌드 검토와 Content Survey, Coming Soon·앱별 대기조건을 현재 dashboard로 확인한다.",
+        "대상 게임·버전·시점에 대한 실제 출시 의사가 있어야 한다."
+      ],
+      "actions": [
+        "승인된 공개 절차를 수행하고 public 상태를 확인.",
+        "고객용 설치 경로로 설치·실행한다."
+      ],
+      "expected": [
+        "업로드나 review-ready 상태를 출시 완료로 오인하지 않는다.",
+        "스토어 공개·구매/설치 가능 상태와 실제 게임 build를 확인한다.",
+        "AI 제작 콘텐츠/실시간 생성 유무를 실제 배포물에 맞춰 조사했는지 기록한다."
+      ],
+      "evidence": [
+        "release readiness record",
+        "출시 대상/의사 기록",
+        "public store state",
+        "customer install smoke"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "실제 AppID·접근 권한·Steam 상태가 필요하다. 업로드·공개 작업은 승인된 대상과 범위에서 수행한다."
+      ]
+    },
+    {
+      "id": "T-UPGRADE-01",
+      "status": "planned",
+      "stage": 7,
+      "title": "이전 프로젝트·저장 호환과 복구",
+      "kind": "contract",
+      "fixture": "upgrade_corpus",
+      "setup": [
+        "이전 정상 lock과 저장 snapshot을 보존하고 후보는 복사본에서 개발한다."
+      ],
+      "actions": [
+        "새 기능을 적용해 기존 전투·camera·asset·save corpus를 실행.",
+        "실패 후보를 이전 정상 프로젝트와 lock으로 되돌린다."
+      ],
+      "expected": [
+        "지원 대상 이전 프로젝트를 다시 빌드하고 저장을 복원한다.",
+        "신형 저장을 구형 build가 읽는다고 가정하지 않는다.",
+        "복구에는 해당 build와 호환되는 저장 snapshot을 사용한다.",
+        "새 프로젝트를 생성해도 출시한 프로젝트의 lock은 바뀌지 않는다."
+      ],
+      "evidence": [
+        "old/new locks",
+        "corpus results",
+        "rollback log",
+        "프로젝트별 revision"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    }
+  ]
+}

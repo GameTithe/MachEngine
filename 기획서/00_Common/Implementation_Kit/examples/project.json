@@ -1,0 +1,319 @@
+{
+  "schema_version": 1,
+  "project_id": "11111111-1111-4111-8111-111111111111",
+  "project_revision": 0,
+  "name": "MahaFirstAction",
+  "engine_api_version": "0.1",
+  "default_scene_id": "22222222-2222-4222-8222-222222222222",
+  "world": {
+    "distance_unit": "meter",
+    "time_unit": "second",
+    "angle_unit": "radian",
+    "axes": "X-forward_Y-right_Z-up_LH",
+    "vector_convention": "row-vector",
+    "matrix_storage": "row-major",
+    "fixed_tick_hz": 60
+  },
+  "scenes": {
+    "22222222-2222-4222-8222-222222222222": "examples/scene.json"
+  },
+  "assets": {
+    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa": {
+      "kind": "mesh",
+      "source": "builtin://debug/collider-visual",
+      "builtin": true
+    },
+    "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb": {
+      "kind": "material",
+      "source": "builtin://material/debug-lit",
+      "builtin": true
+    },
+    "cccccccc-cccc-4ccc-8ccc-cccccccccccc": {
+      "kind": "script",
+      "source": "scripts/player.luau",
+      "builtin": false
+    },
+    "dddddddd-dddd-4ddd-8ddd-dddddddddddd": {
+      "kind": "script",
+      "source": "scripts/enemy.luau",
+      "builtin": false
+    },
+    "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee": {
+      "kind": "script",
+      "source": "scripts/game_rules.luau",
+      "builtin": false
+    }
+  },
+  "input_actions": {
+    "move": {
+      "kind": "axis2",
+      "bindings": [
+        "W:+X",
+        "S:-X",
+        "D:+Y",
+        "A:-Y"
+      ],
+      "units": "normalized_2d"
+    },
+    "attack": {
+      "kind": "button",
+      "bindings": [
+        "MouseLeft"
+      ],
+      "units": "boolean"
+    },
+    "dash": {
+      "kind": "button",
+      "bindings": [
+        "Space"
+      ],
+      "units": "boolean"
+    },
+    "restart": {
+      "kind": "button",
+      "bindings": [
+        "R"
+      ],
+      "units": "boolean"
+    },
+    "look": {
+      "kind": "delta2",
+      "bindings": [
+        "MouseDelta"
+      ],
+      "units": "radians_per_tick",
+      "sensitivity_rad_per_count": 0.0025
+    },
+    "pause": {
+      "kind": "button",
+      "bindings": [
+        "Escape"
+      ],
+      "units": "boolean"
+    }
+  },
+  "script_modules": {
+    "player": {
+      "asset_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      "params_schema": "schemas/player-params.schema.json",
+      "state_schema": "schemas/player-state.schema.json",
+      "state_permissions": [
+        {
+          "access": "read",
+          "target": "self",
+          "module_key": "player",
+          "fields": [
+            "*"
+          ],
+          "hooks": [
+            "on_start",
+            "on_fixed_update",
+            "on_post_physics",
+            "on_event",
+            "on_end_tick",
+            "on_stop",
+            "timer_callback"
+          ]
+        },
+        {
+          "access": "write",
+          "target": "self",
+          "module_key": "player",
+          "fields": [
+            "*"
+          ],
+          "hooks": [
+            "on_start"
+          ]
+        },
+        {
+          "access": "write",
+          "target": "self",
+          "module_key": "player",
+          "fields": [
+            "phase",
+            "phase_tick",
+            "attack_serial",
+            "hit_entity_ids",
+            "dash_cooldown_remaining",
+            "invulnerable_remaining",
+            "facing_direction"
+          ],
+          "hooks": [
+            "on_fixed_update"
+          ]
+        },
+        {
+          "access": "write",
+          "target": "self",
+          "module_key": "player",
+          "fields": [
+            "hit_entity_ids"
+          ],
+          "hooks": [
+            "on_post_physics"
+          ]
+        }
+      ]
+    },
+    "enemy": {
+      "asset_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "params_schema": "schemas/enemy-params.schema.json",
+      "state_schema": "schemas/enemy-state.schema.json",
+      "state_permissions": [
+        {
+          "access": "read",
+          "target": "self",
+          "module_key": "enemy",
+          "fields": [
+            "*"
+          ],
+          "hooks": [
+            "on_start",
+            "on_fixed_update",
+            "on_post_physics",
+            "on_event",
+            "on_end_tick",
+            "on_stop",
+            "timer_callback"
+          ]
+        },
+        {
+          "access": "write",
+          "target": "self",
+          "module_key": "enemy",
+          "fields": [
+            "*"
+          ],
+          "hooks": [
+            "on_start"
+          ]
+        },
+        {
+          "access": "write",
+          "target": "self",
+          "module_key": "enemy",
+          "fields": [
+            "phase",
+            "phase_tick",
+            "attack_serial",
+            "hit_entity_ids",
+            "target_entity_id"
+          ],
+          "hooks": [
+            "on_fixed_update"
+          ]
+        },
+        {
+          "access": "write",
+          "target": "self",
+          "module_key": "enemy",
+          "fields": [
+            "hit_entity_ids"
+          ],
+          "hooks": [
+            "on_post_physics"
+          ]
+        }
+      ]
+    },
+    "game_rules": {
+      "asset_id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      "params_schema": "schemas/game-rules-params.schema.json",
+      "state_schema": "schemas/game-rules-state.schema.json",
+      "state_permissions": [
+        {
+          "access": "read",
+          "target": "self",
+          "module_key": "game_rules",
+          "fields": [
+            "*"
+          ],
+          "hooks": [
+            "on_start",
+            "on_fixed_update",
+            "on_post_physics",
+            "on_event",
+            "on_end_tick",
+            "on_stop",
+            "timer_callback"
+          ]
+        },
+        {
+          "access": "write",
+          "target": "self",
+          "module_key": "game_rules",
+          "fields": [
+            "result"
+          ],
+          "hooks": [
+            "on_start",
+            "on_end_tick"
+          ]
+        },
+        {
+          "access": "read",
+          "target": "module",
+          "module_key": "player",
+          "fields": [
+            "*"
+          ],
+          "hooks": [
+            "on_start",
+            "on_fixed_update",
+            "on_post_physics",
+            "on_event",
+            "on_end_tick",
+            "timer_callback"
+          ]
+        },
+        {
+          "access": "read",
+          "target": "module",
+          "module_key": "enemy",
+          "fields": [
+            "*"
+          ],
+          "hooks": [
+            "on_start",
+            "on_fixed_update",
+            "on_post_physics",
+            "on_event",
+            "on_end_tick",
+            "timer_callback"
+          ]
+        },
+        {
+          "access": "write",
+          "target": "module",
+          "module_key": "player",
+          "fields": [
+            "health",
+            "phase",
+            "phase_tick"
+          ],
+          "hooks": [
+            "on_end_tick"
+          ]
+        },
+        {
+          "access": "write",
+          "target": "module",
+          "module_key": "enemy",
+          "fields": [
+            "health",
+            "phase",
+            "phase_tick"
+          ],
+          "hooks": [
+            "on_end_tick"
+          ]
+        }
+      ]
+    }
+  },
+  "build_profiles": [
+    "dev",
+    "shipping"
+  ]
+}

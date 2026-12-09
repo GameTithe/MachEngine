@@ -1,0 +1,1050 @@
+{
+  "spec_version": "1.0",
+  "basis_roadmap_version": "4.1",
+  "implementation_status": "not_implemented_by_this_deliverable",
+  "task_count": 55,
+  "tasks": [
+    {
+      "id": "S0-01",
+      "stage": 0,
+      "title": "도구체인과 저장소",
+      "depends_on": [],
+      "area": "tools",
+      "inputs": "저장소와 Windows 개발 PC",
+      "implementation": "MSVC·SDK·CMake·DXC·Node·Luau 버전을 탐지하고 C++23 smoke compile. CMake presets와 실제 버전·해시를 기록한다.",
+      "deliverables": [
+        "CMakePresets.json",
+        "toolchain.lock.json",
+        "reports/doctor.json"
+      ],
+      "acceptance": "새 작업 공간에서 같은 preset으로 configure/build 가능. 누락 도구는 설치 경로와 E_ENV 진단으로 식별.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S0-02",
+      "stage": 0,
+      "title": "Core와 수학 계약",
+      "depends_on": [
+        "S0-01"
+      ],
+      "area": "core",
+      "inputs": "좌표·단위·ID·진단 계약",
+      "implementation": "Result/Diagnostic, UUID, generational handle, Vec/Quat/Mat와 좌표 변환을 구현한다. 행벡터 규칙과 메모리 배치를 별도로 고정한다.",
+      "deliverables": [
+        "engine/core",
+        "tests/unit/core_math"
+      ],
+      "acceptance": "축·부모 변환·basis 왕복·invalid handle·NaN 거부 검사 통과.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S0-03",
+      "stage": 0,
+      "title": "명령 봉투와 기본 CLI",
+      "depends_on": [
+        "S0-02"
+      ],
+      "area": "tools",
+      "inputs": "command/reply schema",
+      "implementation": "UTF-8 JSON stdout와 stderr 로그를 분리한다. doctor/capabilities와 공통 오류·종료 코드, request_id를 연결한다.",
+      "deliverables": [
+        "apps/cli",
+        "engine/commands",
+        "reports/command_contract.json"
+      ],
+      "acceptance": "정상·잘못된 요청·미지원 명령을 동일한 schema와 안정된 오류 코드로 반환.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S0-04",
+      "stage": 0,
+      "title": "Luau 실행과 타입 검사 연결",
+      "depends_on": [
+        "S0-02"
+      ],
+      "area": "script",
+      "inputs": "고정 Luau source와 game_api.json",
+      "implementation": "VM·컴파일러·분석기를 연결하고 native 함수 1개를 호출한다. module resolver와 엔진 타입 환경을 분석기에 등록한다.",
+      "deliverables": [
+        "engine/script",
+        "tools/scriptcheck",
+        "reports/luau_smoke.json"
+      ],
+      "acceptance": "native 함수 정상 호출, 존재하지 않는 API·잘못된 인자 타입·문법 오류의 파일/행 진단.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S0-05",
+      "stage": 0,
+      "title": "프런티어 API 실행기",
+      "depends_on": [
+        "S0-03"
+      ],
+      "area": "agent",
+      "inputs": "사용 가능한 API 인증·모델 ID",
+      "implementation": "TypeScript strict AgentHost, provider adapter, 파일·빌드·실행 도구와 비용 기록을 만든다. 인수 배열로 프로세스를 실행하고 수정 작업 공간을 분리한다.",
+      "deliverables": [
+        "tools/agent",
+        "run journal",
+        "redacted usage report"
+      ],
+      "acceptance": "실제 API로 고의 오류를 수정하고 빌드. 모델 호출 실패·취소를 완료 성공과 구분. 사용자 소스 편집 0회.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S0-06",
+      "stage": 0,
+      "title": "체크포인트와 중단 복구",
+      "depends_on": [
+        "S0-03"
+      ],
+      "area": "tools",
+      "inputs": "revision·request_id 계약",
+      "implementation": "프로젝트 단일 writer, 후보 snapshot, active manifest와 journal을 구현한다. 같은 request_id 재전송을 중복 실행하지 않는다.",
+      "deliverables": [
+        "engine/commands/transactions",
+        "checkpoint store"
+      ],
+      "acceptance": "revision 충돌 거부, 동일 요청 재전송 결과 일치, commit 중 강제 종료 후 마지막 완료 상태 복원.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S0-07",
+      "stage": 0,
+      "title": "G0 개발 작업실 검수",
+      "depends_on": [
+        "S0-04",
+        "S0-05",
+        "S0-06"
+      ],
+      "area": "integration",
+      "inputs": "환경·Luau·AgentHost 결과",
+      "implementation": "고의 C++ 오류와 Luau 오류, API 중단과 실행기 재시작 시나리오를 끝까지 수행한다.",
+      "deliverables": [
+        "reports/gates/G0.json",
+        "source revision"
+      ],
+      "acceptance": "실제 API 수정 루프·재개 증거와 환경 잠금이 존재. 빌드하지 않은 결과를 pass로 표기하지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S1-01",
+      "stage": 1,
+      "title": "창·입력·고정 시간",
+      "depends_on": [
+        "S0-07"
+      ],
+      "area": "platform",
+      "inputs": "Windows input와 tick 계약",
+      "implementation": "Win32 창, focus/minimize/resize 이벤트와 action 입력을 구현한다. 60Hz tick accumulator를 만들고 input edge를 tick별 보존한다.",
+      "deliverables": [
+        "engine/platform",
+        "engine/runtime/time"
+      ],
+      "acceptance": "시작·종료·Alt-Tab·키 해제·0 크기 최소화에 정상 응답. 입력 edge 중복 소비 없음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S1-02",
+      "stage": 1,
+      "title": "DX12 기본 수명과 출력",
+      "depends_on": [
+        "S1-01"
+      ],
+      "area": "render",
+      "inputs": "GPU·색 공간·frame 계약",
+      "implementation": "device/direct queue/swapchain, frame context 2개, fence·barrier·descriptor·deferred release를 구현한다.",
+      "deliverables": [
+        "engine/render/d3d12",
+        "reports/gpu_smoke"
+      ],
+      "acceptance": "1000프레임·반복 resize에서 DX12 ERROR/CORRUPTION 0. 사용 중 allocator/descriptor 재사용 없음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S1-03",
+      "stage": 1,
+      "title": "World와 장면 형식",
+      "depends_on": [
+        "S0-07"
+      ],
+      "area": "world",
+      "inputs": "project/scene schema",
+      "implementation": "UUID-keyed authoring entities, sparse component registry, hierarchy, AssetId와 runtime handles를 구현한다. PlayWorld는 원본 복사본이다.",
+      "deliverables": [
+        "engine/world",
+        "engine/assets",
+        "sample project"
+      ],
+      "acceptance": "load-save-load 의미 동일, 중복 ID·parent cycle·깨진 참조·stale handle 거부.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S1-04",
+      "stage": 1,
+      "title": "의미 있는 편집 명령",
+      "depends_on": [
+        "S1-03",
+        "S0-06"
+      ],
+      "area": "tools",
+      "inputs": "scene.apply operations",
+      "implementation": "객체 생성·삭제·transform·속성·parent 명령을 검증 후 원자 commit한다. 실패 후보와 원본을 분리한다.",
+      "deliverables": [
+        "engine/commands/scene",
+        "transaction tests"
+      ],
+      "acceptance": "정상 편집은 revision 1회 증가. 실패는 원본 hash 유지. 복구도 새 revision을 부여.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S1-05",
+      "stage": 1,
+      "title": "메시·카메라·최소 자산",
+      "depends_on": [
+        "S1-02",
+        "S1-03"
+      ],
+      "area": "render",
+      "inputs": "좌표와 asset subset 계약",
+      "implementation": "grid/cube/capsule, depth와 카메라를 그리고 제한된 정적 glTF/GLB를 읽는다. 축·winding·UV·linear color fixture를 만든다.",
+      "deliverables": [
+        "primitive assets",
+        "engine/render",
+        "minimal importer"
+      ],
+      "acceptance": "앞/뒤면·깊이·부모 변환·기준 UV가 기대대로 보임. 미지원 필수 확장을 조용히 무시하지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S1-06",
+      "stage": 1,
+      "title": "첫 Luau 행동",
+      "depends_on": [
+        "S1-01",
+        "S1-03",
+        "S0-04"
+      ],
+      "area": "script",
+      "inputs": "초기 game API 계약",
+      "implementation": "입력·위치·기초 이동 요청과 parameters 읽기를 연결한다. typed Context와 script lifecycle로 첫 캐릭터를 움직인다.",
+      "deliverables": [
+        "game_api bindings",
+        "scripts/Player.luau"
+      ],
+      "acceptance": "Luau 이동이 실제 위치·화면에 반영. 잘못된 API는 실행 전에 거부. 코드 수정 후 restart 적용.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S1-07",
+      "stage": 1,
+      "title": "Player 제어와 관측",
+      "depends_on": [
+        "S1-04",
+        "S1-05",
+        "S1-06"
+      ],
+      "area": "runtime",
+      "inputs": "session·snapshot·capture 계약",
+      "implementation": "DevHost와 Player의 로컬 IPC, play/stop/snapshot/capture, headless 검사 경로를 만든다. scene source와 play state를 분리한다.",
+      "deliverables": [
+        "apps/player",
+        "apps/devhost",
+        "captures",
+        "session log"
+      ],
+      "acceptance": "capture가 실제 PNG와 hash를 반환. Player 종료에도 AgentHost 기록 유지. 실행 상태가 원본에 자동 저장되지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S1-08",
+      "stage": 1,
+      "title": "G1 첫 플레이 패키지",
+      "depends_on": [
+        "S1-07"
+      ],
+      "area": "integration",
+      "inputs": "첫 프로젝트와 빌드 결과",
+      "implementation": "속도 변경·장애물 배치를 요청하고 검사·재실행한다. 첫 standalone Windows 패키지를 clean 환경에서 확인한다.",
+      "deliverables": [
+        "packages/first_play",
+        "reports/gates/G1.json"
+      ],
+      "acceptance": "사용자 소스 수정 0, 변경 저장 유지, 별도 Luau/제작 API 키 없이 실행.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S2-01",
+      "stage": 2,
+      "title": "전투 시험장과 네트워크 결정",
+      "depends_on": [
+        "S1-08"
+      ],
+      "area": "game",
+      "inputs": "시험값과 사용자 게임 방향",
+      "implementation": "30m 전장·평지·얇은 벽·계단·경사 fixture를 만든다. 본격 전투 확장 전 최종 멀티 필요 여부를 기록한다.",
+      "deliverables": [
+        "tests/fixtures",
+        "docs/decisions/network_scope"
+      ],
+      "acceptance": "fixture 값과 기대 결과 일치. 멀티 미정은 로컬 검증 조건으로 표시하고 최종 싱글로 확정하지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S2-02",
+      "stage": 2,
+      "title": "Jolt와 캐릭터 모터",
+      "depends_on": [
+        "S2-01"
+      ],
+      "area": "physics",
+      "inputs": "좌표·캡슐·레이어 계약",
+      "implementation": "Jolt adapter, CharacterVirtual과 별도 Character query proxy, cast/overlap과 character/entity 매핑을 구현한다. inner body를 동시에 생성하지 않는다. foot position과 물리 중심을 변환한다.",
+      "deliverables": [
+        "engine/physics",
+        "CharacterMotor",
+        "physics fixtures"
+      ],
+      "acceptance": "얇은 벽 대시 관통 0, 계단/경사 제한·자기 collider 제외·다른 캐릭터 query가 명세와 일치.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S2-03",
+      "stage": 2,
+      "title": "tick 상태와 이벤트",
+      "depends_on": [
+        "S2-01",
+        "S1-06"
+      ],
+      "area": "runtime",
+      "inputs": "lifecycle·scope·event 규칙",
+      "implementation": "fixed/post/end tick hook, 선언 상태, tick timer, 고정 event batch, callback command buffer와 scope 정리를 구현한다.",
+      "deliverables": [
+        "runtime scheduler",
+        "script state store",
+        "event tests"
+      ],
+      "acceptance": "30/60/144Hz 렌더 조건에서 고정 tick 결과 일치. 오류 callback의 미적용 명령 폐기. timer 중복 없음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S2-04",
+      "stage": 2,
+      "title": "두 시점의 조작과 카메라",
+      "depends_on": [
+        "S2-02",
+        "S2-03"
+      ],
+      "area": "game",
+      "inputs": "action 입력·camera fixture",
+      "implementation": "탑다운 지면 조준과 3인칭 yaw/pitch, Luau camera 방향 helper를 연결한다. pivot-to-camera sphere cast와 복귀 보간을 구현한다.",
+      "deliverables": [
+        "camera profiles",
+        "camera controller",
+        "recordings"
+      ],
+      "acceptance": "벽/코너/천장에서 시야 관통을 검사. 카메라 충돌이 플레이어 위치를 바꾸지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S2-05",
+      "stage": 2,
+      "title": "플레이어 액션과 피해 배치",
+      "depends_on": [
+        "S2-02",
+        "S2-03"
+      ],
+      "area": "game",
+      "inputs": "전투 상태·9/6/15 tick·피해25",
+      "implementation": "Luau로 이동·대시·공격·피격·사망을 구현한다. hit를 수집해 attack-target 중복 제거 후 피해 batch와 사망을 처리한다.",
+      "deliverables": [
+        "scripts/player.luau",
+        "scripts/combat.luau",
+        "combat traces"
+      ],
+      "acceptance": "무적 [0,6) 경계, 공격당 대상당 1회 피해, 같은 tick trade와 사망1회 규칙 통과.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S2-06",
+      "stage": 2,
+      "title": "적 행동과 도달 가능성",
+      "depends_on": [
+        "S2-05"
+      ],
+      "area": "game",
+      "inputs": "적 행동 상태·시험장",
+      "implementation": "Luau 적 감지·추적·준비·공격·회복·사망을 구현한다. 시험장용 2D grid A*와 capsule 경로 검사를 C++ 서비스로 제공한다.",
+      "deliverables": [
+        "scripts/enemy.luau",
+        "navigation grid/query",
+        "enemy traces"
+      ],
+      "acceptance": "기둥을 우회하고 도달 불가를 보고. 추적 상태가 거리 경계에서 진동하지 않음. 일반 navmesh로 오인하지 않게 capability 표기.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S2-07",
+      "stage": 2,
+      "title": "스키닝과 기본 클립",
+      "depends_on": [
+        "S1-05",
+        "S2-03"
+      ],
+      "area": "animation",
+      "inputs": "지원 glTF skin/TRS subset",
+      "implementation": "한 캐릭터의 CPU pose 평가와 GPU skinning, idle/move/attack/hit·death 표시를 연결한다. 초기 이동은 in-place clip을 쓴다.",
+      "deliverables": [
+        "engine/animation",
+        "skinned fixture",
+        "pose report"
+      ],
+      "acceptance": "bind pose와 90도 joint fixture의 CPU/GPU 결과 일치. clip 끝·loop·bone index·weights 검사.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S2-08",
+      "stage": 2,
+      "title": "승패·재시작·관측 HUD",
+      "depends_on": [
+        "S2-04",
+        "S2-05",
+        "S2-06",
+        "S2-07"
+      ],
+      "area": "game",
+      "inputs": "플레이어·적·게임 진행 상태",
+      "implementation": "Playing/Victory/Defeat/Restarting과 HP·상태 디버그 표시를 만든다. 원본 scene snapshot에서 모든 scope를 다시 생성한다.",
+      "deliverables": [
+        "scripts/game_rules.luau",
+        "debug HUD",
+        "restart report"
+      ],
+      "acceptance": "승패 후 재시작20회에서 HP/위치/timer/구독 초기화. 이전 세션 handle 사용 거부.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S2-09",
+      "stage": 2,
+      "title": "시나리오 자동 실행",
+      "depends_on": [
+        "S2-08"
+      ],
+      "area": "test",
+      "inputs": "tests/scenarios와 fixture 명세",
+      "implementation": "tick 입력 주입·상태 단언·capture·결과 JSON을 연결한다. headless와 GPU 검사를 구분한다.",
+      "deliverables": [
+        "scenario runner",
+        "tests/scenarios",
+        "evidence index"
+      ],
+      "acceptance": "실패 fixture가 실제 fail. 보고서가 build·seed·revision·기기·입력·화면과 연결.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S2-10",
+      "stage": 2,
+      "title": "G2 첫 프로토타입 검수",
+      "depends_on": [
+        "S2-09"
+      ],
+      "area": "integration",
+      "inputs": "G2 필수 시험과 실제 API 요청",
+      "implementation": "속도 변경·대시 후 공격 확장·적 준비시간 변경을 AI가 수행하고 기존 검사를 재실행한다.",
+      "deliverables": [
+        "prototype package",
+        "reports/gates/G2.json"
+      ],
+      "acceptance": "두 시점 전투·승패·재시작, native engine 수정 경로, 사용자 소스 수정0과 standalone 실행 증거.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S3-01",
+      "stage": 3,
+      "title": "편집기와 공통 명령",
+      "depends_on": [
+        "S2-10"
+      ],
+      "area": "editor",
+      "inputs": "CommandService와 scene snapshot",
+      "implementation": "ImGui 등 보조 UI를 자체 렌더러로 그린다. viewport/outliner/inspector와 요청·오류·history 패널을 연결한다.",
+      "deliverables": [
+        "apps/editor",
+        "editor command client"
+      ],
+      "acceptance": "같은 편집의 CLI/GUI 결과 동일. UI 클릭이 게임 공격으로 전달되지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S3-02",
+      "stage": 3,
+      "title": "자산 import·cook·캐시",
+      "depends_on": [
+        "S2-10"
+      ],
+      "area": "assets",
+      "inputs": "AssetId와 import settings",
+      "implementation": "원본·설정·도구·플랫폼 hash 기반 cache, 의존 그래프와 재import를 구현한다. 실패 시 기존 artifact를 유지한다.",
+      "deliverables": [
+        "tools/cook",
+        "asset database",
+        "provenance records"
+      ],
+      "acceptance": "텍스처 수정 시 관련 산출물만 갱신. ID 유지. 미지원·손상 자산 실패가 정상 참조를 깨지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S3-03",
+      "stage": 3,
+      "title": "API와 속성 코드 생성",
+      "depends_on": [
+        "S2-10"
+      ],
+      "area": "tools",
+      "inputs": "game_api·component metadata",
+      "implementation": "단일 명세에서 C++ 등록 선언·Luau 타입·CLI schema·설명을 생성한다. 실제 구현 함수와 선언 불일치를 빌드에서 검출한다.",
+      "deliverables": [
+        "tools/codegen",
+        "generated bindings/types/docs"
+      ],
+      "acceptance": "명세 변경 후 자동 생성 diff와 C++/Luau/CLI 계약 검사 일치. 생성 파일 직접 편집 요구 없음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S3-04",
+      "stage": 3,
+      "title": "프리팹과 재사용",
+      "depends_on": [
+        "S3-02",
+        "S3-03"
+      ],
+      "area": "world",
+      "inputs": "ID·hierarchy·asset 기반",
+      "implementation": "프리팹 원본/인스턴스/override와 명시적인 재부모화·삭제 정책을 구현한다.",
+      "deliverables": [
+        "prefab schema",
+        "prefab instance service"
+      ],
+      "acceptance": "원본 수정 후 instance override 보존. 복제 ID 충돌·순환 상속 거부.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S3-05",
+      "stage": 3,
+      "title": "제한된 상태 보존 reload",
+      "depends_on": [
+        "S3-03",
+        "S2-09"
+      ],
+      "area": "script",
+      "inputs": "state schema와 lifecycle",
+      "implementation": "후보 VM에서 전체 게임 스크립트 묶음을 확인하고 tick 경계에서 선언 상태만 이행한다. 이전 scope를 정리한다.",
+      "deliverables": [
+        "script reload service",
+        "state migrations"
+      ],
+      "acceptance": "20회 교체 후 구독/timer 중복0. 실패 후보 미적용. 호환 불가 구조는 명시적 restart.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S3-06",
+      "stage": 3,
+      "title": "엔진 갱신과 성능 관측",
+      "depends_on": [
+        "S3-02",
+        "S3-05"
+      ],
+      "area": "integration",
+      "inputs": "별도 native build와 회귀 corpus",
+      "implementation": "엔진 작업 공간에서 기능을 추가하고 프로젝트 복사본으로 검증 후 버전을 전환한다. pass·Luau·GC·CPU 통계를 수집한다.",
+      "deliverables": [
+        "engine revision selector",
+        "profile reports"
+      ],
+      "acceptance": "새 C++ 기능과 Luau 바인딩 추가 후 기존 게임 통과. 실패 시 정상 엔진 유지.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S3-07",
+      "stage": 3,
+      "title": "G3 연속 제작10건",
+      "depends_on": [
+        "S3-01",
+        "S3-04",
+        "S3-05",
+        "S3-06"
+      ],
+      "area": "integration",
+      "inputs": "수정 요청10개와 실제 프로젝트",
+      "implementation": "장면·행동·자산·UI·엔진 확장 요청을 연속 수행하고 각 diff·검사·사용자 개입을 기록한다.",
+      "deliverables": [
+        "reports/gates/G3.json",
+        "change history"
+      ],
+      "acceptance": "정한10건 사용자 코드편집0. 복구 성공을 요청 구현 성공으로 계산하지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S4-01",
+      "stage": 4,
+      "title": "공통 HDR와 재질 기반",
+      "depends_on": [
+        "S3-07"
+      ],
+      "area": "render",
+      "inputs": "공통 RenderSnapshot·material 계약",
+      "implementation": "RGBA16F HDR, light/material 입력, tone mapping과 linear SDR UI 합성, 최종 sRGB 출력을 구현한다.",
+      "deliverables": [
+        "render passes",
+        "material schema",
+        "color fixtures"
+      ],
+      "acceptance": "출력 gamma 중복0, baseColor와 data texture 색 공간 구분, exposure 고정 비교 가능.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S4-02",
+      "stage": 4,
+      "title": "PBR 조명과 환경광",
+      "depends_on": [
+        "S4-01"
+      ],
+      "area": "render",
+      "inputs": "metallic-roughness 재질 계약",
+      "implementation": "GGX/Smith/Schlick 계열 direct BRDF 후 IBL·prefilter·BRDF LUT를 추가한다. 재질 chart로 각 파라미터를 검증한다.",
+      "deliverables": [
+        "PBR shaders",
+        "IBL cook",
+        "material charts"
+      ],
+      "acceptance": "금속/비금속·거칠기 범위·normal map 방향·energy 과증폭·NaN 검사 통과.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S4-03",
+      "stage": 4,
+      "title": "방향광 그림자",
+      "depends_on": [
+        "S4-01"
+      ],
+      "area": "render",
+      "inputs": "shadow pass와 현재 전장 크기",
+      "implementation": "방향광 shadow map·PCF와 bias를 구현한다. 전장 범위가 요구할 때 cascade를 추가한다.",
+      "deliverables": [
+        "shadow shaders",
+        "shadow settings"
+      ],
+      "acceptance": "이동·경사·얇은 물체에서 acne/peter-panning과 범위 밖 동작 확인.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S4-04",
+      "stage": 4,
+      "title": "툰과 선택 윤곽선",
+      "depends_on": [
+        "S4-03"
+      ],
+      "area": "render",
+      "inputs": "공통 geometry/light/shadow",
+      "implementation": "명암 ramp·shadow tint·specular shape와 선택 depth/normal 윤곽선을 구현한다.",
+      "deliverables": [
+        "toon shaders",
+        "outline mask/settings"
+      ],
+      "acceptance": "탑다운/근접시점과 움직임에서 선 두께·떨림·실루엣·그림자 가독성 검사.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S4-05",
+      "stage": 4,
+      "title": "동일 장면 화풍 비교",
+      "depends_on": [
+        "S4-02",
+        "S4-04"
+      ],
+      "area": "game",
+      "inputs": "돌·금속·피부·천·실내외 비교장면",
+      "implementation": "같은 게임 규칙·카메라·노출에서 PBR/툰을 비교하고 화풍별 자산 조정은 별도 기록한다.",
+      "deliverables": [
+        "style captures",
+        "comparison scene/profile"
+      ],
+      "acceptance": "정지·이동·전투 캡처가 같은 revision/조건을 가리킴. 한 설정으로 모든 아트를 변환한다고 약속하지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S4-06",
+      "stage": 4,
+      "title": "G4 화풍과 기준 기기 선택",
+      "depends_on": [
+        "S4-05"
+      ],
+      "area": "integration",
+      "inputs": "비교 결과와 실제 측정",
+      "implementation": "주력 화풍과 기준 PC, 적 수·해상도·카메라 경로, 성능 gate를 사용자와 확정해 기록한다.",
+      "deliverables": [
+        "docs/decisions/art_and_performance",
+        "G4.json"
+      ],
+      "acceptance": "한 화풍을 우선 완성할 수 있음. 목표와 실측을 구분하고 최소 사양을 실측 없이 발표하지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S5-01",
+      "stage": 5,
+      "title": "출시 게임 범위 고정",
+      "depends_on": [
+        "S3-07"
+      ],
+      "area": "game",
+      "inputs": "사용자가 정할 콘텐츠·플레이 흐름",
+      "implementation": "대표 게임의 시작~종료 흐름, 필수 콘텐츠, 저장 범위와 지원 입력을 정하고 제작 backlog를 분리한다.",
+      "deliverables": [
+        "game scope and content backlog"
+      ],
+      "acceptance": "시험장30m/적1종을 최종 게임 분량으로 제한하지 않음. 필수/선택 콘텐츠와 완료 기준 존재.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S5-02",
+      "stage": 5,
+      "title": "메뉴·설정·입력",
+      "depends_on": [
+        "S5-01"
+      ],
+      "area": "game",
+      "inputs": "game scope와 action 입력",
+      "implementation": "메뉴·Pause·재시작·종료·영상/음량/입력 설정과 요구한 게임패드·재매핑을 구현한다.",
+      "deliverables": [
+        "game UI",
+        "settings schema",
+        "input profiles"
+      ],
+      "acceptance": "해상도·focus·패드 재연결·메뉴 탐색·설정 재시작 유지 통과.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S5-03",
+      "stage": 5,
+      "title": "오디오와 장면 수명",
+      "depends_on": [
+        "S5-01"
+      ],
+      "area": "audio",
+      "inputs": "game audio scope",
+      "implementation": "오디오 장치·재생·BGM/SFX/UI bus와 음량, 장면 종료·Pause·재시작의 voice 수명을 구현한다.",
+      "deliverables": [
+        "audio service",
+        "sound assets",
+        "mix settings"
+      ],
+      "acceptance": "재시작 후 중복 재생/voice 누수 없음. 장치 변경·음소거·음량 저장 검사.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S5-04",
+      "stage": 5,
+      "title": "저장과 호환 변환",
+      "depends_on": [
+        "S5-01",
+        "S3-05"
+      ],
+      "area": "persistence",
+      "inputs": "명시 상태와 저장 범위",
+      "implementation": "설정/진행 파일을 분리하고 save schema version, 순차 migration, 임시쓰기·교체·정상본 복구를 구현한다.",
+      "deliverables": [
+        "save service",
+        "migration corpus"
+      ],
+      "acceptance": "A저장→B빌드 복원, 손상·미래 버전 원본 유지, 포인터/VM 함수/실행 stack 저장 금지.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S5-05",
+      "stage": 5,
+      "title": "출시 패키징",
+      "depends_on": [
+        "S3-02",
+        "S4-06",
+        "S5-02",
+        "S5-03",
+        "S5-04"
+      ],
+      "area": "build",
+      "inputs": "고정 source/assets/toolchain",
+      "implementation": "shipping Player·VM·bytecode·cooked shader/asset·필요 DLL·manifest·고지를 만든다. 개발 도구·대화·키를 제외한다.",
+      "deliverables": [
+        "packages/shipping",
+        "manifest",
+        "dependency inventory"
+      ],
+      "acceptance": "clean Windows에서 설치·실행. Node·compiler·Luau 별도설치·제작 API key 없이 동작.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S5-06",
+      "stage": 5,
+      "title": "성능과 전체 플레이 검수",
+      "depends_on": [
+        "S5-05"
+      ],
+      "area": "test",
+      "inputs": "대표 콘텐츠와 기기별 기준",
+      "implementation": "시작~종료 플레이, 로딩·메모리·frame time·crash·저장 검사를 수행한다. 발견한 문제를 AI 수정 후 재검사한다.",
+      "deliverables": [
+        "playthrough evidence",
+        "performance reports",
+        "bug list"
+      ],
+      "acceptance": "진행 차단·저장 소실 결함0. 측정 조건·분포·hitch 수 명시. 현재 미달 목표를 숨기지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S5-07",
+      "stage": 5,
+      "title": "G5 출시 후보 동결",
+      "depends_on": [
+        "S5-06"
+      ],
+      "area": "integration",
+      "inputs": "모든 필수 콘텐츠·검사 결과",
+      "implementation": "source·engine/API/Luau·asset·toolchain·검사·package hash를 하나의 build ID에 연결한다.",
+      "deliverables": [
+        "release_candidate manifest",
+        "G5.json"
+      ],
+      "acceptance": "동일 입력으로 기능상 동등한 패키지 재생성. 바이트 동일성은 실제 재현 빌드 검증 시에만 주장.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S6-01",
+      "stage": 6,
+      "title": "Steam 준비 병행",
+      "depends_on": [
+        "S2-10"
+      ],
+      "area": "release",
+      "inputs": "사용자 계정·AppID·가격/상점 의사",
+      "implementation": "2~3단계부터 등록·상점 자료·대기조건을 준비하고 계정 권한·실제 출시 가능일을 기록한다.",
+      "deliverables": [
+        "release checklist",
+        "store draft metadata"
+      ],
+      "acceptance": "AppID는 실제 값 사용. 상점/게임 기능 일치. 계정·가격 등 사용자가 결정할 항목 표시.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S6-02",
+      "stage": 6,
+      "title": "depot와 업로드 미리보기",
+      "depends_on": [
+        "S6-01",
+        "S5-05"
+      ],
+      "area": "release",
+      "inputs": "shipping manifest와 실제 AppID/DepotID",
+      "implementation": "SteamPipe file mapping·launch options·redistributables를 구성하고 Preview 결과를 검사한다.",
+      "deliverables": [
+        "VDF config",
+        "preview manifest",
+        "excluded-file report"
+      ],
+      "acceptance": "잘못 포함된 개발 파일0. 올릴 package hash와 mapping을 검토 가능.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S6-03",
+      "stage": 6,
+      "title": "beta 업로드와 설치 검사",
+      "depends_on": [
+        "S6-02",
+        "S5-07"
+      ],
+      "area": "release",
+      "inputs": "동결 RC와 접근 제한 설정",
+      "implementation": "검사할 beta branch에 업로드하고 실제 Steam 설치본을 실행한다. build ID와 설치 파일을 연결한다.",
+      "deliverables": [
+        "Steam build ID",
+        "beta install evidence"
+      ],
+      "acceptance": "전투·입력·화면·오디오·저장·재실행 통과. beta 이름만으로 비공개라고 가정하지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S6-04",
+      "stage": 6,
+      "title": "상점·설문·빌드 검토",
+      "depends_on": [
+        "S6-03"
+      ],
+      "area": "release",
+      "inputs": "실제 배포 콘텐츠와 기능",
+      "implementation": "상점 검토를 먼저 제출하고 beta 통과 RC를 검토용 default에 배치한 뒤 build 검토를 제출한다. Content Survey와 수정 요구·대기조건을 확인한다.",
+      "deliverables": [
+        "review statuses",
+        "content/provenance record"
+      ],
+      "acceptance": "AI 사용 여부를 실제 player-consumed 콘텐츠·실시간 기능 기준으로 확인. 검토 완료와 공개는 별도 상태.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S6-05",
+      "stage": 6,
+      "title": "출시 후보 전환과 공개",
+      "depends_on": [
+        "S6-04"
+      ],
+      "area": "release",
+      "inputs": "사용자의 대상·버전·채널·공개시점 의사",
+      "implementation": "검토된 default build를 재확인하고 필요한 최종 전환 후 현행 Steam 최초 공개 절차를 수행한다. 필요 시 별도 계정 수동 단계만 요청한다.",
+      "deliverables": [
+        "release receipt",
+        "default build mapping"
+      ],
+      "acceptance": "SetLive를 default 자동 공개로 오인하지 않음. 대상 버전·시점에 대한 기존 사용자 의사를 확인해 수행.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S6-06",
+      "stage": 6,
+      "title": "G6 공개 상태 확인",
+      "depends_on": [
+        "S6-05"
+      ],
+      "area": "test",
+      "inputs": "공개된 상점과 Steam 설치본",
+      "implementation": "상점 공개·플레이 가능·실제 설치 build를 확인하고 업데이트 지원 경로를 정리한다.",
+      "deliverables": [
+        "public release evidence",
+        "G6.json"
+      ],
+      "acceptance": "업로드만으로 완료 처리하지 않음. 공개 설치본과 검수한 build ID가 일치.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S7-01",
+      "stage": 7,
+      "title": "출시 버전 보존",
+      "depends_on": [
+        "S5-07"
+      ],
+      "area": "build",
+      "inputs": "RC의 전체 입력과 지원 저장 범위",
+      "implementation": "프로젝트별 engine/API/Luau/toolchain pin과 save·회귀 corpus를 보존하고 지원 정책을 기록한다.",
+      "deliverables": [
+        "project version lock",
+        "compatibility matrix"
+      ],
+      "acceptance": "개발 PC 새 환경에서 출시 프로젝트를 다시 빌드·검사 가능.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S7-02",
+      "stage": 7,
+      "title": "첫 기능 업데이트",
+      "depends_on": [
+        "S6-06",
+        "S7-01"
+      ],
+      "area": "integration",
+      "inputs": "새 무기·적·기능 요청",
+      "implementation": "분리된 엔진/게임 작업 공간에서 기능을 추가하고 출시 게임과 새 기능을 함께 검사한다.",
+      "deliverables": [
+        "update candidate",
+        "regression report"
+      ],
+      "acceptance": "기존 전투·카메라·자산·지원 저장 유지. 필요한 C++ 기능 추가도 같은 결과로 검증.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S7-03",
+      "stage": 7,
+      "title": "업데이트와 저장 복구",
+      "depends_on": [
+        "S7-02"
+      ],
+      "area": "persistence",
+      "inputs": "구형·신형 build와 save corpus",
+      "implementation": "신형 저장을 구형 build가 읽지 못하는 경우를 검사하고 호환 snapshot 기반의 개발 복구·배포 복구 절차를 만든다.",
+      "deliverables": [
+        "update/rollback plan",
+        "migration reports"
+      ],
+      "acceptance": "사용자 진행을 무조건 구버전으로 덮어쓰지 않음. 미래 save 버전은 원본 유지하며 명시 오류.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S7-04",
+      "stage": 7,
+      "title": "G7 지속 개발 검수",
+      "depends_on": [
+        "S7-03"
+      ],
+      "area": "integration",
+      "inputs": "업데이트 후보와 새 프로젝트",
+      "implementation": "첫 게임 업데이트 후 같은 엔진으로 두 번째 프로젝트를 생성하고 첫 게임 재빌드를 확인한다.",
+      "deliverables": [
+        "released update",
+        "second-project smoke",
+        "G7.json"
+      ],
+      "acceptance": "사용자는 소스 편집 없이 요구·플레이·업데이트 결정. 기존 출시 프로젝트 유지.",
+      "status": "planned",
+      "completion_evidence": []
+    }
+  ]
+}

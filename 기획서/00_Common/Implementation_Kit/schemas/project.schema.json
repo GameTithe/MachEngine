@@ -1,0 +1,271 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maha-engine.invalid/schemas/project.schema.json",
+  "title": "Maha project v1",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "project_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "engine_api_version": {
+      "const": "0.1"
+    },
+    "default_scene_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "world": {
+      "type": "object",
+      "properties": {
+        "distance_unit": {
+          "const": "meter"
+        },
+        "time_unit": {
+          "const": "second"
+        },
+        "angle_unit": {
+          "const": "radian"
+        },
+        "axes": {
+          "const": "X-forward_Y-right_Z-up_LH"
+        },
+        "vector_convention": {
+          "const": "row-vector"
+        },
+        "matrix_storage": {
+          "const": "row-major"
+        },
+        "fixed_tick_hz": {
+          "const": 60
+        }
+      },
+      "required": [
+        "distance_unit",
+        "time_unit",
+        "angle_unit",
+        "axes",
+        "vector_convention",
+        "matrix_storage",
+        "fixed_tick_hz"
+      ],
+      "additionalProperties": false
+    },
+    "scenes": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^(?![/\\\\])(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))(?!.*:).+$"
+      },
+      "minProperties": 1
+    },
+    "assets": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "enum": [
+              "mesh",
+              "material",
+              "script",
+              "animation",
+              "texture",
+              "audio"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "builtin": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "source",
+          "builtin"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "input_actions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "enum": [
+              "axis2",
+              "button",
+              "delta2"
+            ]
+          },
+          "bindings": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "units": {
+            "enum": [
+              "normalized_2d",
+              "boolean",
+              "radians_per_tick"
+            ]
+          },
+          "sensitivity_rad_per_count": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": [
+          "kind",
+          "bindings",
+          "units"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "script_modules": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "asset_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "params_schema": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(?![/\\\\])(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))(?!.*:).+$"
+          },
+          "state_schema": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(?![/\\\\])(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))(?!.*:).+$"
+          },
+          "state_permissions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "access": {
+                  "enum": [
+                    "read",
+                    "write"
+                  ]
+                },
+                "target": {
+                  "enum": [
+                    "self",
+                    "module"
+                  ]
+                },
+                "module_key": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 1,
+                  "uniqueItems": true
+                },
+                "hooks": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "on_start",
+                      "on_fixed_update",
+                      "on_post_physics",
+                      "on_event",
+                      "on_end_tick",
+                      "on_stop",
+                      "timer_callback"
+                    ]
+                  },
+                  "minItems": 1,
+                  "uniqueItems": true
+                }
+              },
+              "required": [
+                "access",
+                "target",
+                "module_key",
+                "fields",
+                "hooks"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "asset_id",
+          "params_schema",
+          "state_schema",
+          "state_permissions"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "build_profiles": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "dev",
+          "shipping"
+        ]
+      },
+      "uniqueItems": true,
+      "minItems": 1
+    },
+    "project_revision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "schema_version",
+    "project_id",
+    "name",
+    "engine_api_version",
+    "default_scene_id",
+    "world",
+    "scenes",
+    "assets",
+    "input_actions",
+    "script_modules",
+    "build_profiles",
+    "project_revision"
+  ],
+  "additionalProperties": false
+}

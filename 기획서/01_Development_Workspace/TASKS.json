@@ -1,0 +1,142 @@
+{
+  "spec_version": "1.0",
+  "basis_roadmap_version": "4.1",
+  "implementation_status": "not_implemented_by_this_deliverable",
+  "artifact_kind": "stage_subset_view",
+  "stage": 0,
+  "source_file": "../00_Common/Implementation_Kit/BACKLOG.json",
+  "cross_stage_dependencies": [],
+  "task_count": 7,
+  "tasks": [
+    {
+      "id": "S0-01",
+      "stage": 0,
+      "title": "도구체인과 저장소",
+      "depends_on": [],
+      "area": "tools",
+      "inputs": "저장소와 Windows 개발 PC",
+      "implementation": "MSVC·SDK·CMake·DXC·Node·Luau 버전을 탐지하고 C++23 smoke compile. CMake presets와 실제 버전·해시를 기록한다.",
+      "deliverables": [
+        "CMakePresets.json",
+        "toolchain.lock.json",
+        "reports/doctor.json"
+      ],
+      "acceptance": "새 작업 공간에서 같은 preset으로 configure/build 가능. 누락 도구는 설치 경로와 E_ENV 진단으로 식별.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S0-02",
+      "stage": 0,
+      "title": "Core와 수학 계약",
+      "depends_on": [
+        "S0-01"
+      ],
+      "area": "core",
+      "inputs": "좌표·단위·ID·진단 계약",
+      "implementation": "Result/Diagnostic, UUID, generational handle, Vec/Quat/Mat와 좌표 변환을 구현한다. 행벡터 규칙과 메모리 배치를 별도로 고정한다.",
+      "deliverables": [
+        "engine/core",
+        "tests/unit/core_math"
+      ],
+      "acceptance": "축·부모 변환·basis 왕복·invalid handle·NaN 거부 검사 통과.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S0-03",
+      "stage": 0,
+      "title": "명령 봉투와 기본 CLI",
+      "depends_on": [
+        "S0-02"
+      ],
+      "area": "tools",
+      "inputs": "command/reply schema",
+      "implementation": "UTF-8 JSON stdout와 stderr 로그를 분리한다. doctor/capabilities와 공통 오류·종료 코드, request_id를 연결한다.",
+      "deliverables": [
+        "apps/cli",
+        "engine/commands",
+        "reports/command_contract.json"
+      ],
+      "acceptance": "정상·잘못된 요청·미지원 명령을 동일한 schema와 안정된 오류 코드로 반환.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S0-04",
+      "stage": 0,
+      "title": "Luau 실행과 타입 검사 연결",
+      "depends_on": [
+        "S0-02"
+      ],
+      "area": "script",
+      "inputs": "고정 Luau source와 game_api.json",
+      "implementation": "VM·컴파일러·분석기를 연결하고 native 함수 1개를 호출한다. module resolver와 엔진 타입 환경을 분석기에 등록한다.",
+      "deliverables": [
+        "engine/script",
+        "tools/scriptcheck",
+        "reports/luau_smoke.json"
+      ],
+      "acceptance": "native 함수 정상 호출, 존재하지 않는 API·잘못된 인자 타입·문법 오류의 파일/행 진단.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S0-05",
+      "stage": 0,
+      "title": "프런티어 API 실행기",
+      "depends_on": [
+        "S0-03"
+      ],
+      "area": "agent",
+      "inputs": "사용 가능한 API 인증·모델 ID",
+      "implementation": "TypeScript strict AgentHost, provider adapter, 파일·빌드·실행 도구와 비용 기록을 만든다. 인수 배열로 프로세스를 실행하고 수정 작업 공간을 분리한다.",
+      "deliverables": [
+        "tools/agent",
+        "run journal",
+        "redacted usage report"
+      ],
+      "acceptance": "실제 API로 고의 오류를 수정하고 빌드. 모델 호출 실패·취소를 완료 성공과 구분. 사용자 소스 편집 0회.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S0-06",
+      "stage": 0,
+      "title": "체크포인트와 중단 복구",
+      "depends_on": [
+        "S0-03"
+      ],
+      "area": "tools",
+      "inputs": "revision·request_id 계약",
+      "implementation": "프로젝트 단일 writer, 후보 snapshot, active manifest와 journal을 구현한다. 같은 request_id 재전송을 중복 실행하지 않는다.",
+      "deliverables": [
+        "engine/commands/transactions",
+        "checkpoint store"
+      ],
+      "acceptance": "revision 충돌 거부, 동일 요청 재전송 결과 일치, commit 중 강제 종료 후 마지막 완료 상태 복원.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S0-07",
+      "stage": 0,
+      "title": "G0 개발 작업실 검수",
+      "depends_on": [
+        "S0-04",
+        "S0-05",
+        "S0-06"
+      ],
+      "area": "integration",
+      "inputs": "환경·Luau·AgentHost 결과",
+      "implementation": "고의 C++ 오류와 Luau 오류, API 중단과 실행기 재시작 시나리오를 끝까지 수행한다.",
+      "deliverables": [
+        "reports/gates/G0.json",
+        "source revision"
+      ],
+      "acceptance": "실제 API 수정 루프·재개 증거와 환경 잠금이 존재. 빌드하지 않은 결과를 pass로 표기하지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    }
+  ]
+}

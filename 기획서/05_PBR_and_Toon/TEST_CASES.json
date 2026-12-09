@@ -1,0 +1,76 @@
+{
+  "schema_version": "1.0",
+  "status": "planned",
+  "artifact_kind": "stage_acceptance_subset_view",
+  "created_date": "2026-12-09",
+  "fixtures_file": "../00_Common/Implementation_Kit/tests/fixtures.json",
+  "scope": "기존 4단계의 수용 검사 부분집합. 실행 결과가 아니다.",
+  "evidence_rule": "실제 runner·build·환경·artifact가 없으면 planned 또는 blocked로 남긴다. expected 문장을 근거로 passed를 만들지 않는다.",
+  "stage": 4,
+  "source_file": "../00_Common/Implementation_Kit/tests/scenarios.json",
+  "case_count": 2,
+  "cases": [
+    {
+      "id": "T-STYLE-01",
+      "status": "planned",
+      "stage": 4,
+      "title": "같은 게임의 PBR·툰 비교",
+      "kind": "gpu",
+      "fixture": "style_chart",
+      "setup": [
+        "카메라·빛·노출·game state·자산을 고정한다."
+      ],
+      "actions": [
+        "PBR와 툰을 같은 전투 경로에서 각각 캡처.",
+        "재질 roughness·toon ramp·윤곽선 설정을 변경한다."
+      ],
+      "expected": [
+        "gameplay 결과는 유지되고 설정의 시각적 변화가 실제 화면에 나타난다.",
+        "색 공간·그림자·윤곽선의 오류를 별도 체크한다.",
+        "두 화풍의 픽셀 일치나 언리얼/젤다 전체 품질 동등성을 요구하지 않는다."
+      ],
+      "evidence": [
+        "조건 manifest",
+        "동일 경로 캡처",
+        "재질 값",
+        "관찰 이슈"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "실제 지원 GPU·driver에서 실행해야 한다. headless 성공이나 WARP만으로 hardware GPU 통과를 대체하지 않는다."
+      ]
+    },
+    {
+      "id": "T-PERF-01",
+      "status": "planned",
+      "stage": 4,
+      "title": "고정 조건의 성능 기준선",
+      "kind": "gpu",
+      "fixture": "benchmark",
+      "setup": [
+        "fixture의 전체 build·장치·driver·style 조건을 고정한다.",
+        "validation off인 Release 측정과 validation on 기능 검사를 분리한다."
+      ],
+      "actions": [
+        "20초 warmup 뒤180초 측정, 같은 조건으로3회 수행한다."
+      ],
+      "expected": [
+        "CPU/GPU/Luau/GC timing, p50/p95/p99, 50ms초과 hitch수, RAM/VRAM·로딩을 기록한다.",
+        "측정 결과와 목표를 구분하고 FPS 달성 여부를 실행 전에 단정하지 않는다.",
+        "조건을 바꾼 결과를 같은 기준선 개선치로 섞지 않는다."
+      ],
+      "evidence": [
+        "benchmark manifest",
+        "원시 frame times",
+        "3회 summary",
+        "profiling capture"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "실제 지원 GPU·driver에서 실행해야 한다. headless 성공이나 WARP만으로 hardware GPU 통과를 대체하지 않는다."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,411 @@
+{
+  "package_version": "1.0",
+  "created_date": "2026-12-09",
+  "source_document": "Maha_Engine_Implementation_Plan_v1_2026-12-09.pdf",
+  "source_sha256": "f86e410c853e95489db8b912b132e9fc5133018cd43f70febbcaf4762800dcaa",
+  "source_page_count": 56,
+  "numbering": "문서 번호 01–08은 기존 단계 0–7과 대응한다. 기존 단계·작업 ID는 유지한다.",
+  "implementation_status": "not_implemented_by_this_deliverable",
+  "stages": [
+    {
+      "document_number": 1,
+      "original_stage": 0,
+      "title": "개발 작업실",
+      "description": "빌드 환경·C++ 코어·CLI·Luau·LLM API·작업 복구",
+      "folder": "01_Development_Workspace",
+      "pdf": "01_Development_Workspace/Maha_01_Stage0_Development_Workspace.pdf",
+      "source_pdf_pages": [
+        20,
+        22
+      ],
+      "page_count": 3,
+      "task_count": 7,
+      "case_count": 7,
+      "task_ids": [
+        "S0-01",
+        "S0-02",
+        "S0-03",
+        "S0-04",
+        "S0-05",
+        "S0-06",
+        "S0-07"
+      ],
+      "case_ids": [
+        "T-ENV-01",
+        "T-BUILD-01",
+        "T-SCRIPT-01",
+        "T-CMD-01",
+        "T-CMD-02",
+        "T-RECOVERY-01",
+        "T-AGENT-01"
+      ],
+      "cross_stage_dependencies": []
+    },
+    {
+      "document_number": 2,
+      "original_stage": 1,
+      "title": "첫 장면과 자체 렌더러",
+      "description": "DirectX 12 렌더러·장면·입력·이동·Windows 실행본",
+      "folder": "02_First_Renderer_and_Run",
+      "pdf": "02_First_Renderer_and_Run/Maha_02_Stage1_First_Renderer_and_Run.pdf",
+      "source_pdf_pages": [
+        23,
+        27
+      ],
+      "page_count": 5,
+      "task_count": 8,
+      "case_count": 7,
+      "task_ids": [
+        "S1-01",
+        "S1-02",
+        "S1-03",
+        "S1-04",
+        "S1-05",
+        "S1-06",
+        "S1-07",
+        "S1-08"
+      ],
+      "case_ids": [
+        "T-WORLD-01",
+        "T-MOVE-01",
+        "T-RENDER-01",
+        "T-RENDER-02",
+        "T-SCRIPT-02",
+        "T-ASSET-01",
+        "T-PACK-01"
+      ],
+      "cross_stage_dependencies": [
+        {
+          "task_id": "S1-01",
+          "depends_on": [
+            "S0-07"
+          ]
+        },
+        {
+          "task_id": "S1-03",
+          "depends_on": [
+            "S0-07"
+          ]
+        },
+        {
+          "task_id": "S1-04",
+          "depends_on": [
+            "S0-06"
+          ]
+        },
+        {
+          "task_id": "S1-06",
+          "depends_on": [
+            "S0-04"
+          ]
+        }
+      ]
+    },
+    {
+      "document_number": 3,
+      "original_stage": 2,
+      "title": "탑다운·3인칭 액션 프로토타입",
+      "description": "물리·캐릭터·카메라·전투·적·애니메이션",
+      "folder": "03_Action_Prototype",
+      "pdf": "03_Action_Prototype/Maha_03_Stage2_Action_Prototype.pdf",
+      "source_pdf_pages": [
+        28,
+        30
+      ],
+      "page_count": 3,
+      "task_count": 10,
+      "case_count": 12,
+      "task_ids": [
+        "S2-01",
+        "S2-02",
+        "S2-03",
+        "S2-04",
+        "S2-05",
+        "S2-06",
+        "S2-07",
+        "S2-08",
+        "S2-09",
+        "S2-10"
+      ],
+      "case_ids": [
+        "T-COLLISION-01",
+        "T-COLLISION-02",
+        "T-COMBAT-01",
+        "T-COMBAT-02",
+        "T-COMBAT-04",
+        "T-COMBAT-05",
+        "T-COMBAT-06",
+        "T-ENEMY-01",
+        "T-RESTART-01",
+        "T-CAMERA-01",
+        "T-INPUT-01",
+        "T-ANIM-01"
+      ],
+      "cross_stage_dependencies": [
+        {
+          "task_id": "S2-01",
+          "depends_on": [
+            "S1-08"
+          ]
+        },
+        {
+          "task_id": "S2-03",
+          "depends_on": [
+            "S1-06"
+          ]
+        },
+        {
+          "task_id": "S2-07",
+          "depends_on": [
+            "S1-05"
+          ]
+        }
+      ]
+    },
+    {
+      "document_number": 4,
+      "original_stage": 3,
+      "title": "반복 제작 환경",
+      "description": "편집기·자산·프리팹·상태 보존 교체·엔진 갱신",
+      "folder": "04_Editor_and_Assets",
+      "pdf": "04_Editor_and_Assets/Maha_04_Stage3_Editor_and_Assets.pdf",
+      "source_pdf_pages": [
+        31,
+        33
+      ],
+      "page_count": 3,
+      "task_count": 7,
+      "case_count": 4,
+      "task_ids": [
+        "S3-01",
+        "S3-02",
+        "S3-03",
+        "S3-04",
+        "S3-05",
+        "S3-06",
+        "S3-07"
+      ],
+      "case_ids": [
+        "T-EDIT-01",
+        "T-RELOAD-01",
+        "T-RELOAD-02",
+        "T-AI-01"
+      ],
+      "cross_stage_dependencies": [
+        {
+          "task_id": "S3-01",
+          "depends_on": [
+            "S2-10"
+          ]
+        },
+        {
+          "task_id": "S3-02",
+          "depends_on": [
+            "S2-10"
+          ]
+        },
+        {
+          "task_id": "S3-03",
+          "depends_on": [
+            "S2-10"
+          ]
+        },
+        {
+          "task_id": "S3-05",
+          "depends_on": [
+            "S2-09"
+          ]
+        }
+      ]
+    },
+    {
+      "document_number": 5,
+      "original_stage": 4,
+      "title": "PBR·툰 렌더링",
+      "description": "색 공간·재질·조명·그림자·화풍 비교·성능 측정",
+      "folder": "05_PBR_and_Toon",
+      "pdf": "05_PBR_and_Toon/Maha_05_Stage4_PBR_and_Toon.pdf",
+      "source_pdf_pages": [
+        34,
+        37
+      ],
+      "page_count": 4,
+      "task_count": 6,
+      "case_count": 2,
+      "task_ids": [
+        "S4-01",
+        "S4-02",
+        "S4-03",
+        "S4-04",
+        "S4-05",
+        "S4-06"
+      ],
+      "case_ids": [
+        "T-STYLE-01",
+        "T-PERF-01"
+      ],
+      "cross_stage_dependencies": [
+        {
+          "task_id": "S4-01",
+          "depends_on": [
+            "S3-07"
+          ]
+        }
+      ]
+    },
+    {
+      "document_number": 6,
+      "original_stage": 5,
+      "title": "완성 게임과 출시 후보",
+      "description": "게임 범위·메뉴·오디오·저장·패키징·출시 후보",
+      "folder": "06_Complete_Game",
+      "pdf": "06_Complete_Game/Maha_06_Stage5_Complete_Game.pdf",
+      "source_pdf_pages": [
+        38,
+        41
+      ],
+      "page_count": 4,
+      "task_count": 7,
+      "case_count": 4,
+      "task_ids": [
+        "S5-01",
+        "S5-02",
+        "S5-03",
+        "S5-04",
+        "S5-05",
+        "S5-06",
+        "S5-07"
+      ],
+      "case_ids": [
+        "T-SAVE-01",
+        "T-SAVE-02",
+        "T-RELEASE-01",
+        "T-GAME-01"
+      ],
+      "cross_stage_dependencies": [
+        {
+          "task_id": "S5-01",
+          "depends_on": [
+            "S3-07"
+          ]
+        },
+        {
+          "task_id": "S5-04",
+          "depends_on": [
+            "S3-05"
+          ]
+        },
+        {
+          "task_id": "S5-05",
+          "depends_on": [
+            "S3-02",
+            "S4-06"
+          ]
+        }
+      ]
+    },
+    {
+      "document_number": 7,
+      "original_stage": 6,
+      "title": "Steam 출시",
+      "description": "앱 준비·업로드·beta 설치·상점·검토·공개",
+      "folder": "07_Steam_Release",
+      "pdf": "07_Steam_Release/Maha_07_Stage6_Steam_Release.pdf",
+      "source_pdf_pages": [
+        42,
+        44
+      ],
+      "page_count": 3,
+      "task_count": 6,
+      "case_count": 3,
+      "task_ids": [
+        "S6-01",
+        "S6-02",
+        "S6-03",
+        "S6-04",
+        "S6-05",
+        "S6-06"
+      ],
+      "case_ids": [
+        "T-STEAM-01",
+        "T-STEAM-02",
+        "T-STEAM-03"
+      ],
+      "cross_stage_dependencies": [
+        {
+          "task_id": "S6-01",
+          "depends_on": [
+            "S2-10"
+          ]
+        },
+        {
+          "task_id": "S6-02",
+          "depends_on": [
+            "S5-05"
+          ]
+        },
+        {
+          "task_id": "S6-03",
+          "depends_on": [
+            "S5-07"
+          ]
+        }
+      ]
+    },
+    {
+      "document_number": 8,
+      "original_stage": 7,
+      "title": "출시 후 운영과 확장",
+      "description": "출시 버전 보존·업데이트·회귀 검사·다음 프로젝트",
+      "folder": "08_Post_Release",
+      "pdf": "08_Post_Release/Maha_08_Stage7_Post_Release.pdf",
+      "source_pdf_pages": [
+        45,
+        45
+      ],
+      "page_count": 1,
+      "task_count": 4,
+      "case_count": 1,
+      "task_ids": [
+        "S7-01",
+        "S7-02",
+        "S7-03",
+        "S7-04"
+      ],
+      "case_ids": [
+        "T-UPGRADE-01"
+      ],
+      "cross_stage_dependencies": [
+        {
+          "task_id": "S7-01",
+          "depends_on": [
+            "S5-07"
+          ]
+        },
+        {
+          "task_id": "S7-02",
+          "depends_on": [
+            "S6-06"
+          ]
+        }
+      ]
+    }
+  ],
+  "common": {
+    "pdf": "00_Common/Maha_Common_Architecture_and_Contracts.pdf",
+    "source_pdf_ranges": [
+      [
+        1,
+        19
+      ],
+      [
+        46,
+        56
+      ]
+    ],
+    "page_count": 30,
+    "original_kit_file_count": 37
+  },
+  "task_count": 55,
+  "case_count": 40
+}

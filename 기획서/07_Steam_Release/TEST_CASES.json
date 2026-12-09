@@ -1,0 +1,111 @@
+{
+  "schema_version": "1.0",
+  "status": "planned",
+  "artifact_kind": "stage_acceptance_subset_view",
+  "created_date": "2026-12-09",
+  "fixtures_file": "../00_Common/Implementation_Kit/tests/fixtures.json",
+  "scope": "기존 6단계의 수용 검사 부분집합. 실행 결과가 아니다.",
+  "evidence_rule": "실제 runner·build·환경·artifact가 없으면 planned 또는 blocked로 남긴다. expected 문장을 근거로 passed를 만들지 않는다.",
+  "stage": 6,
+  "source_file": "../00_Common/Implementation_Kit/tests/scenarios.json",
+  "case_count": 3,
+  "cases": [
+    {
+      "id": "T-STEAM-01",
+      "status": "planned",
+      "stage": 6,
+      "title": "Steam preview·비공개 beta 설치",
+      "kind": "steam",
+      "fixture": "steam_test_app",
+      "setup": [
+        "승인된 AppID·depot·명시적인 beta 접근 설정을 준비한다."
+      ],
+      "actions": [
+        "SteamPipe preview에서 mapping을 확인.",
+        "candidate를 지정 beta에 업로드하고 Steam으로 새로 설치."
+      ],
+      "expected": [
+        "배포 파일 목록이 candidate manifest와 일치한다.",
+        "beta 이름만으로 비공개라고 가정하지 않으며 설정한 접근 정책을 검증한다.",
+        "설치한 build ID로 전투·저장·재실행 검사를 수행한다."
+      ],
+      "evidence": [
+        "preview manifest",
+        "upload build ID",
+        "branch access record",
+        "installed build ID",
+        "smoke results"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "실제 AppID·접근 권한·Steam 상태가 필요하다. 업로드·공개 작업은 승인된 대상과 범위에서 수행한다."
+      ]
+    },
+    {
+      "id": "T-STEAM-02",
+      "status": "planned",
+      "stage": 6,
+      "title": "default 전환과 공개 상태 분리",
+      "kind": "steam",
+      "fixture": "steam_test_app",
+      "setup": [
+        "첫 출시 전 앱의 검사한 candidate가 beta에 있고 현재 공개 상태를 기록한다.",
+        "상점 검토를 먼저 제출한 상태와 build 검토의 default 조건을 확인한다."
+      ],
+      "actions": [
+        "승인 범위에서 App Admin의 default 전환 절차를 수행한다.",
+        "build 검토 전에 default가 검사한 RC를 가리키는지 확인한다."
+      ],
+      "expected": [
+        "SteamPipe SetLive만으로 default 전환했다고 보고하지 않는다.",
+        "default에 설정한 build ID가 검사한 candidate와 같고 이 build가 검토 대상이다.",
+        "첫 출시 전 default 설정·검토 승인·실제 공개를 서로 다른 상태로 기록한다.",
+        "이미 출시된 앱의 default 변경은 고객 업데이트에 영향을 주므로 이 초기 출시 fixture와 구분한다."
+      ],
+      "evidence": [
+        "before/after branch build IDs",
+        "App Admin result",
+        "review build mapping",
+        "release state"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "실제 AppID·접근 권한·Steam 상태가 필요하다. 업로드·공개 작업은 승인된 대상과 범위에서 수행한다."
+      ]
+    },
+    {
+      "id": "T-STEAM-03",
+      "status": "planned",
+      "stage": 6,
+      "title": "실제 출시 조건과 공개 후 설치",
+      "kind": "steam",
+      "fixture": "steam_test_app",
+      "setup": [
+        "상점·빌드 검토와 Content Survey, Coming Soon·앱별 대기조건을 현재 dashboard로 확인한다.",
+        "대상 게임·버전·시점에 대한 실제 출시 의사가 있어야 한다."
+      ],
+      "actions": [
+        "승인된 공개 절차를 수행하고 public 상태를 확인.",
+        "고객용 설치 경로로 설치·실행한다."
+      ],
+      "expected": [
+        "업로드나 review-ready 상태를 출시 완료로 오인하지 않는다.",
+        "스토어 공개·구매/설치 가능 상태와 실제 게임 build를 확인한다.",
+        "AI 제작 콘텐츠/실시간 생성 유무를 실제 배포물에 맞춰 조사했는지 기록한다."
+      ],
+      "evidence": [
+        "release readiness record",
+        "출시 대상/의사 기록",
+        "public store state",
+        "customer install smoke"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "실제 AppID·접근 권한·Steam 상태가 필요하다. 업로드·공개 작업은 승인된 대상과 범위에서 수행한다."
+      ]
+    }
+  ]
+}

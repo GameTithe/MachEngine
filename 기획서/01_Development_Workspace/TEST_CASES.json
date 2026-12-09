@@ -1,0 +1,222 @@
+{
+  "schema_version": "1.0",
+  "status": "planned",
+  "artifact_kind": "stage_acceptance_subset_view",
+  "created_date": "2026-12-09",
+  "fixtures_file": "../00_Common/Implementation_Kit/tests/fixtures.json",
+  "scope": "기존 0단계의 수용 검사 부분집합. 실행 결과가 아니다.",
+  "evidence_rule": "실제 runner·build·환경·artifact가 없으면 planned 또는 blocked로 남긴다. expected 문장을 근거로 passed를 만들지 않는다.",
+  "stage": 0,
+  "source_file": "../00_Common/Implementation_Kit/tests/scenarios.json",
+  "case_count": 7,
+  "cases": [
+    {
+      "id": "T-ENV-01",
+      "status": "planned",
+      "stage": 0,
+      "title": "환경 진단과 누락 도구 안내",
+      "kind": "contract",
+      "fixture": "empty_project",
+      "setup": [
+        "Windows 개발 환경의 도구 탐지 결과를 수집한다."
+      ],
+      "actions": [
+        "정상 환경에서 doctor 실행.",
+        "SDK 또는 Luau 도구가 누락된 격리 환경에서 반복."
+      ],
+      "expected": [
+        "OS·architecture·compiler·SDK·CMake·Luau 실제 버전을 출력한다.",
+        "누락 항목은 명시한 오류와 설치 안내를 반환하며 성공으로 표시하지 않는다.",
+        "사용자에게 소스 편집을 요구하지 않는다."
+      ],
+      "evidence": [
+        "doctor JSON",
+        "도구 inventory",
+        "exit code"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-BUILD-01",
+      "status": "planned",
+      "stage": 0,
+      "title": "고정 도구로 새 작업 폴더 빌드",
+      "kind": "contract",
+      "fixture": "empty_project",
+      "setup": [
+        "소스 revision과 dependency lock을 고정하고 빈 build 폴더를 준비한다."
+      ],
+      "actions": [
+        "문서의 preset으로 configure/build.",
+        "별도 빈 폴더에서 같은 입력으로 재빌드."
+      ],
+      "expected": [
+        "두 빌드의 target과 기능 검사가 성공한다.",
+        "engine/API/Luau·compiler·SDK 버전이 manifest에 기록된다.",
+        "완전히 같은 binary hash를 재현성 조건으로 단정하지 않는다."
+      ],
+      "evidence": [
+        "build log",
+        "두 build manifest",
+        "실행 exit code"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-SCRIPT-01",
+      "status": "planned",
+      "stage": 0,
+      "title": "Luau strict 오류와 AI 수정",
+      "kind": "contract",
+      "fixture": "empty_project",
+      "setup": [
+        "등록된 최소 typed API를 호출하는 script와 정상본을 준비한다."
+      ],
+      "actions": [
+        "숫자 인자를 받는 함수에 문자열을 넣은 후보를 검사.",
+        "진단을 AI에 전달해 후보 수정 후 재검사."
+      ],
+      "expected": [
+        "파일·행·진단 코드가 반환되고 오류 후보는 적용되지 않는다.",
+        "검사를 끄거나 any로 우회해 통과시키지 않는다.",
+        "수정본의 검사와 최소 실행이 성공하며 수동 코드 편집은0회다."
+      ],
+      "evidence": [
+        "분석기 진단",
+        "수정 diff",
+        "원본/후보 revision",
+        "실행 결과"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-CMD-01",
+      "status": "planned",
+      "stage": 0,
+      "title": "동일 request_id의 중복 실행 방지",
+      "kind": "contract",
+      "fixture": "empty_project",
+      "setup": [
+        "원본 revision R과 유효한 단일 변경 요청 A를 준비한다."
+      ],
+      "actions": [
+        "A를 commit한다.",
+        "응답 유실 상황을 만들고 같은 ID·payload·expected revision으로 A를 재전송.",
+        "같은 ID에 다른 payload를 전송."
+      ],
+      "expected": [
+        "A의 변경과 원본 revision 증가가 정확히1회다.",
+        "재전송은 기존 job 또는 결과를 반환하며 R+1을 이유로 새 stale 오류를 만들지 않는다.",
+        "같은 ID의 다른 payload는 충돌로 거부한다."
+      ],
+      "evidence": [
+        "request/payload hash",
+        "job ID",
+        "commit log",
+        "before/after revision"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-CMD-02",
+      "status": "planned",
+      "stage": 0,
+      "title": "stale project revision의 원자 거부",
+      "kind": "contract",
+      "fixture": "empty_project",
+      "setup": [
+        "서로 다른 request ID A/B가 같은 project_revision R을 기준으로 파일 후보 변경을 준비한다."
+      ],
+      "actions": [
+        "A commit 후 B를 제출.",
+        "원본 파일 hash·revision과 두 요청 결과를 비교한다."
+      ],
+      "expected": [
+        "B는 원본 revision 충돌로 전체 거부되며 부분 변경이 없다.",
+        "A의 성공한 commit만 project_revision을 R+1로 증가시킨다.",
+        "이 단계는 Player 없이 파일 후보와 journal로 실행한다."
+      ],
+      "evidence": [
+        "command responses",
+        "project_revision trace",
+        "original/candidate hashes"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-RECOVERY-01",
+      "status": "planned",
+      "stage": 0,
+      "title": "작업 중단 후 재개",
+      "kind": "contract",
+      "fixture": "empty_project",
+      "setup": [
+        "파일 변경·검사·commit 경계를 기록하는 작업을 시작한다."
+      ],
+      "actions": [
+        "commit 전후 각각 실행기를 강제 종료한 복사본을 만든다.",
+        "checkpoint에서 재개한다."
+      ],
+      "expected": [
+        "미완료 후보는 정상 원본을 덮어쓰지 않는다.",
+        "이미 commit된 요청은 중복 실행하지 않는다.",
+        "완료·실패·불확실 상태와 다음 조치가 구분된다."
+      ],
+      "evidence": [
+        "journal",
+        "checkpoint",
+        "request history",
+        "원본 hash"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-AGENT-01",
+      "status": "planned",
+      "stage": 0,
+      "title": "실제 모델 연결과 API 실패 진단",
+      "kind": "contract",
+      "fixture": "empty_project",
+      "setup": [
+        "사용자가 설정한 provider·model·호출 한도와 보안 저장소를 사용한다."
+      ],
+      "actions": [
+        "실제 API로 최소 도구 호출1회를 완료.",
+        "어댑터 경계에서 timeout·rate limit 응답을 주입한다."
+      ],
+      "expected": [
+        "사용한 model ID·도구 호출·소비량을 기록한다.",
+        "실패가 성공으로 표시되지 않고 한도 안에서 재개/중단한다.",
+        "키·인증헤더가 로그·diff·산출물에 나타나지 않는다."
+      ],
+      "evidence": [
+        "redacted provider log",
+        "usage ledger",
+        "도구 결과",
+        "실패 상태"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    }
+  ]
+}

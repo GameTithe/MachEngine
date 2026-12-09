@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "manifest_id": "99999999-9999-4999-8999-999999999999",
+  "project_id": "11111111-1111-4111-8111-111111111111",
+  "project_revision": 0,
+  "profile": "contract_fixture",
+  "validation_status": "not_built",
+  "engine_build_id": "NOT_BUILT",
+  "engine_api_version": "0.1",
+  "luau_vm_revision": "TO_BE_PINNED_AT_STAGE_0",
+  "luau_compiler_revision": "TO_BE_PINNED_AT_STAGE_0",
+  "script_state_schema_version": 1,
+  "files": [
+    {
+      "path": "examples/project.json",
+      "sha256": "a3736d572609a29acf1a4457b461d21f8a9479432f42383b3c30b42e97f2fa3a",
+      "size_bytes": 7285,
+      "kind": "contract"
+    },
+    {
+      "path": "examples/scene.json",
+      "sha256": "33aca6ca3f6878928af84dd6deace70cf3fe0c23441b8ddb068e1d8f4870a909",
+      "size_bytes": 8071,
+      "kind": "contract"
+    },
+    {
+      "path": "examples/request.json",
+      "sha256": "3e28d264b13e181b4c67917fe58f06fd780f07f25dbf439cd37bf13ce19d83ca",
+      "size_bytes": 519,
+      "kind": "contract"
+    },
+    {
+      "path": "examples/reply.json",
+      "sha256": "cfab6d9a1cb5439e5cef296842eac5df256f1266d495155e9043a5fb9df464a8",
+      "size_bytes": 498,
+      "kind": "contract"
+    },
+    {
+      "path": "examples/player-state.json",
+      "sha256": "e76dbc058cd6c74a5ac9a736f52ff75f19e548b61213ea3495e0b381a58ad41a",
+      "size_bytes": 522,
+      "kind": "contract"
+    },
+    {
+      "path": "examples/enemy-state.json",
+      "sha256": "e3e7dbfb67da60fba279830acd2125d34b0d1ce3c0059af8c850c76ba4916f19",
+      "size_bytes": 459,
+      "kind": "contract"
+    },
+    {
+      "path": "examples/player-params.json",
+      "sha256": "7dc70db51d1f28099ce093c3b726b7a0c4b4e16c9915a92a2662bfaad6fa3ac1",
+      "size_bytes": 320,
+      "kind": "contract"
+    },
+    {
+      "path": "examples/enemy-params.json",
+      "sha256": "3a10768ad650a45ef4524c244f8b1f9ade554e463a2654abd7c7d1ff8353f452",
+      "size_bytes": 344,
+      "kind": "contract"
+    },
+    {
+      "path": "examples/game-rules-params.json",
+      "sha256": "998b8c05db6afdcf51eae37013ffeb726d5ff97a8197166230988d7ce4cded52",
+      "size_bytes": 137,
+      "kind": "contract"
+    },
+    {
+      "path": "examples/game-rules-state.json",
+      "sha256": "ef9f52b63de8f01e13943c4142074312b343c873de1b9e3f571241b1b07776a7",
+      "size_bytes": 314,
+      "kind": "contract"
+    }
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maha-engine.invalid/schemas/enemy-params.schema.json",
+  "title": "Prototype enemy parameters",
+  "type": "object",
+  "properties": {
+    "max_health": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "move_speed": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "attack_damage": {
+      "type": "number",
+      "minimum": 0
+    },
+    "attack_startup_ticks": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "attack_active_ticks": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "attack_recovery_ticks": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "aggro_range": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "attack_range": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "attack_radius": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "attack_forward_offset": {
+      "type": "number",
+      "minimum": 0
+    },
+    "target_entity_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "disengage_range": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    }
+  },
+  "required": [
+    "max_health",
+    "move_speed",
+    "attack_damage",
+    "attack_startup_ticks",
+    "attack_active_ticks",
+    "attack_recovery_ticks",
+    "aggro_range",
+    "attack_range",
+    "attack_radius",
+    "attack_forward_offset",
+    "target_entity_id",
+    "disengage_range"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,170 @@
+{
+  "spec_version": "1.0",
+  "basis_roadmap_version": "4.1",
+  "implementation_status": "not_implemented_by_this_deliverable",
+  "artifact_kind": "stage_subset_view",
+  "stage": 3,
+  "source_file": "../00_Common/Implementation_Kit/BACKLOG.json",
+  "cross_stage_dependencies": [
+    {
+      "task_id": "S3-01",
+      "depends_on": [
+        "S2-10"
+      ]
+    },
+    {
+      "task_id": "S3-02",
+      "depends_on": [
+        "S2-10"
+      ]
+    },
+    {
+      "task_id": "S3-03",
+      "depends_on": [
+        "S2-10"
+      ]
+    },
+    {
+      "task_id": "S3-05",
+      "depends_on": [
+        "S2-09"
+      ]
+    }
+  ],
+  "task_count": 7,
+  "tasks": [
+    {
+      "id": "S3-01",
+      "stage": 3,
+      "title": "편집기와 공통 명령",
+      "depends_on": [
+        "S2-10"
+      ],
+      "area": "editor",
+      "inputs": "CommandService와 scene snapshot",
+      "implementation": "ImGui 등 보조 UI를 자체 렌더러로 그린다. viewport/outliner/inspector와 요청·오류·history 패널을 연결한다.",
+      "deliverables": [
+        "apps/editor",
+        "editor command client"
+      ],
+      "acceptance": "같은 편집의 CLI/GUI 결과 동일. UI 클릭이 게임 공격으로 전달되지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S3-02",
+      "stage": 3,
+      "title": "자산 import·cook·캐시",
+      "depends_on": [
+        "S2-10"
+      ],
+      "area": "assets",
+      "inputs": "AssetId와 import settings",
+      "implementation": "원본·설정·도구·플랫폼 hash 기반 cache, 의존 그래프와 재import를 구현한다. 실패 시 기존 artifact를 유지한다.",
+      "deliverables": [
+        "tools/cook",
+        "asset database",
+        "provenance records"
+      ],
+      "acceptance": "텍스처 수정 시 관련 산출물만 갱신. ID 유지. 미지원·손상 자산 실패가 정상 참조를 깨지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S3-03",
+      "stage": 3,
+      "title": "API와 속성 코드 생성",
+      "depends_on": [
+        "S2-10"
+      ],
+      "area": "tools",
+      "inputs": "game_api·component metadata",
+      "implementation": "단일 명세에서 C++ 등록 선언·Luau 타입·CLI schema·설명을 생성한다. 실제 구현 함수와 선언 불일치를 빌드에서 검출한다.",
+      "deliverables": [
+        "tools/codegen",
+        "generated bindings/types/docs"
+      ],
+      "acceptance": "명세 변경 후 자동 생성 diff와 C++/Luau/CLI 계약 검사 일치. 생성 파일 직접 편집 요구 없음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S3-04",
+      "stage": 3,
+      "title": "프리팹과 재사용",
+      "depends_on": [
+        "S3-02",
+        "S3-03"
+      ],
+      "area": "world",
+      "inputs": "ID·hierarchy·asset 기반",
+      "implementation": "프리팹 원본/인스턴스/override와 명시적인 재부모화·삭제 정책을 구현한다.",
+      "deliverables": [
+        "prefab schema",
+        "prefab instance service"
+      ],
+      "acceptance": "원본 수정 후 instance override 보존. 복제 ID 충돌·순환 상속 거부.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S3-05",
+      "stage": 3,
+      "title": "제한된 상태 보존 reload",
+      "depends_on": [
+        "S3-03",
+        "S2-09"
+      ],
+      "area": "script",
+      "inputs": "state schema와 lifecycle",
+      "implementation": "후보 VM에서 전체 게임 스크립트 묶음을 확인하고 tick 경계에서 선언 상태만 이행한다. 이전 scope를 정리한다.",
+      "deliverables": [
+        "script reload service",
+        "state migrations"
+      ],
+      "acceptance": "20회 교체 후 구독/timer 중복0. 실패 후보 미적용. 호환 불가 구조는 명시적 restart.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S3-06",
+      "stage": 3,
+      "title": "엔진 갱신과 성능 관측",
+      "depends_on": [
+        "S3-02",
+        "S3-05"
+      ],
+      "area": "integration",
+      "inputs": "별도 native build와 회귀 corpus",
+      "implementation": "엔진 작업 공간에서 기능을 추가하고 프로젝트 복사본으로 검증 후 버전을 전환한다. pass·Luau·GC·CPU 통계를 수집한다.",
+      "deliverables": [
+        "engine revision selector",
+        "profile reports"
+      ],
+      "acceptance": "새 C++ 기능과 Luau 바인딩 추가 후 기존 게임 통과. 실패 시 정상 엔진 유지.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S3-07",
+      "stage": 3,
+      "title": "G3 연속 제작10건",
+      "depends_on": [
+        "S3-01",
+        "S3-04",
+        "S3-05",
+        "S3-06"
+      ],
+      "area": "integration",
+      "inputs": "수정 요청10개와 실제 프로젝트",
+      "implementation": "장면·행동·자산·UI·엔진 확장 요청을 연속 수행하고 각 diff·검사·사용자 개입을 기록한다.",
+      "deliverables": [
+        "reports/gates/G3.json",
+        "change history"
+      ],
+      "acceptance": "정한10건 사용자 코드편집0. 복구 성공을 요청 구현 성공으로 계산하지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    }
+  ]
+}

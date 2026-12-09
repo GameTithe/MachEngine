@@ -1,0 +1,140 @@
+{
+  "schema_version": "1.0",
+  "status": "planned",
+  "artifact_kind": "stage_acceptance_subset_view",
+  "created_date": "2026-12-09",
+  "fixtures_file": "../00_Common/Implementation_Kit/tests/fixtures.json",
+  "scope": "기존 3단계의 수용 검사 부분집합. 실행 결과가 아니다.",
+  "evidence_rule": "실제 runner·build·환경·artifact가 없으면 planned 또는 blocked로 남긴다. expected 문장을 근거로 passed를 만들지 않는다.",
+  "stage": 3,
+  "source_file": "../00_Common/Implementation_Kit/tests/scenarios.json",
+  "case_count": 4,
+  "cases": [
+    {
+      "id": "T-EDIT-01",
+      "status": "planned",
+      "stage": 3,
+      "title": "에디터·CLI 공통 상태와 undo",
+      "kind": "contract",
+      "fixture": "arena",
+      "setup": [
+        "같은 source revision을 에디터와 CLI로 조회한다."
+      ],
+      "actions": [
+        "각 인터페이스에서 지원된 transform·속성 변경을 수행.",
+        "저장·재로드·undo/redo를 실행한다."
+      ],
+      "expected": [
+        "양쪽이 같은 command service·schema·revision을 사용한다.",
+        "undo는 해당 변경의 역효과를 검증한 새 commit으로 기록한다.",
+        "runtime tick과 원본 revision이 섞이지 않는다."
+      ],
+      "evidence": [
+        "command journal",
+        "before/after scene",
+        "revision trace"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-RELOAD-01",
+      "status": "planned",
+      "stage": 3,
+      "title": "상태 보존 reload20회와 callback 정리",
+      "kind": "headless",
+      "fixture": "reload_session",
+      "setup": [
+        "tick120에서 pause, HP75·cooldown18·event subscription1을 기록한다.",
+        "검사 중 공격·피해·새 행동 입력을 비활성화한다."
+      ],
+      "actions": [
+        "pause를 유지하며 호환된 Luau 행동 변경을20회 검사·교체하고 매회 상태·구독·old scope 수를 읽는다.",
+        "마지막 교체 뒤 테스트 harness로 진단 이벤트를1회 enqueue하고1tick만 진행한다.",
+        "이벤트와 state를 확인한 뒤 scene을 파괴한다."
+      ],
+      "expected": [
+        "pause 상태의20회 교체 모두 HP75·cooldown18을 보존한다.",
+        "매 교체 직후 활성 등록 수1·old callback/timer/coroutine 잔존 수0이다.",
+        "마지막1tick 진행 뒤 진단 handler는1회 실행되고 HP75·cooldown17이다. pause 중 이벤트 처리를 기대하지 않는다.",
+        "scene 파괴 후 활성 등록0이다.",
+        "메모리 allocator cache가 즉시0바이트가 된다는 조건은 두지 않는다."
+      ],
+      "evidence": [
+        "reload generations",
+        "state snapshots",
+        "event enqueue/dispatch tick",
+        "event counts",
+        "active/stale registrations"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "같은 build·도구·환경·seed·입력·tick 조건에서 재현한다. 다른 CPU/OS/물리 설정 사이의 비트 동일성은 보장하지 않는다."
+      ]
+    },
+    {
+      "id": "T-RELOAD-02",
+      "status": "planned",
+      "stage": 3,
+      "title": "오류 후보와 비호환 상태 구조",
+      "kind": "contract",
+      "fixture": "reload_session",
+      "setup": [
+        "정상 game revision과 보존 상태를 기록한다."
+      ],
+      "actions": [
+        "타입 오류 후보를 제출.",
+        "그다음 migration 없는 비호환 상태 schema 후보를 제출."
+      ],
+      "expected": [
+        "타입 오류 후보는 적용되지 않고 정상 실행을 유지한다.",
+        "비호환 상태를 임의로 버리지 않고 restart-required로 보고한다.",
+        "정의한 재시작 절차 후에만 새 상태로 전환한다."
+      ],
+      "evidence": [
+        "diagnostics",
+        "candidate/applied revisions",
+        "state migration decision",
+        "restart evidence"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다."
+      ]
+    },
+    {
+      "id": "T-AI-01",
+      "status": "planned",
+      "stage": 3,
+      "title": "연속 자연어 수정10건",
+      "kind": "manual",
+      "fixture": "arena",
+      "setup": [
+        "요청10개와 각 기대 결과를 실행 전에 고정하고 호출 한도를 설정한다."
+      ],
+      "actions": [
+        "속도·대시·공격범위·적준비시간·배치·카메라·재질·HUD·자산참조·기반기능 확장 요청을 순차 수행."
+      ],
+      "expected": [
+        "각 요청별 변경·검사·플레이 증거가 있고 사용자 수동 코드 편집0회다.",
+        "복구만 성공한 요청은 구현 성공으로 세지 않는다.",
+        "모델과 비용·재시도·사용자 검토 시간을 기록하며 미측정 성공률을 주장하지 않는다."
+      ],
+      "evidence": [
+        "10 request records",
+        "diffs",
+        "acceptance evidence",
+        "manual-edit counter",
+        "usage ledger"
+      ],
+      "portability_limits": [
+        "이 파일은 테스트 명세이며 실행 결과가 아니다.",
+        "fixture 수치는 최종 게임 밸런스가 아니다.",
+        "LLM 출력은 동일 prompt에도 달라질 수 있어 결과 기반으로 평가한다."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,166 @@
+{
+  "spec_version": "1.0",
+  "basis_roadmap_version": "4.1",
+  "implementation_status": "not_implemented_by_this_deliverable",
+  "artifact_kind": "stage_subset_view",
+  "stage": 5,
+  "source_file": "../00_Common/Implementation_Kit/BACKLOG.json",
+  "cross_stage_dependencies": [
+    {
+      "task_id": "S5-01",
+      "depends_on": [
+        "S3-07"
+      ]
+    },
+    {
+      "task_id": "S5-04",
+      "depends_on": [
+        "S3-05"
+      ]
+    },
+    {
+      "task_id": "S5-05",
+      "depends_on": [
+        "S3-02",
+        "S4-06"
+      ]
+    }
+  ],
+  "task_count": 7,
+  "tasks": [
+    {
+      "id": "S5-01",
+      "stage": 5,
+      "title": "출시 게임 범위 고정",
+      "depends_on": [
+        "S3-07"
+      ],
+      "area": "game",
+      "inputs": "사용자가 정할 콘텐츠·플레이 흐름",
+      "implementation": "대표 게임의 시작~종료 흐름, 필수 콘텐츠, 저장 범위와 지원 입력을 정하고 제작 backlog를 분리한다.",
+      "deliverables": [
+        "game scope and content backlog"
+      ],
+      "acceptance": "시험장30m/적1종을 최종 게임 분량으로 제한하지 않음. 필수/선택 콘텐츠와 완료 기준 존재.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S5-02",
+      "stage": 5,
+      "title": "메뉴·설정·입력",
+      "depends_on": [
+        "S5-01"
+      ],
+      "area": "game",
+      "inputs": "game scope와 action 입력",
+      "implementation": "메뉴·Pause·재시작·종료·영상/음량/입력 설정과 요구한 게임패드·재매핑을 구현한다.",
+      "deliverables": [
+        "game UI",
+        "settings schema",
+        "input profiles"
+      ],
+      "acceptance": "해상도·focus·패드 재연결·메뉴 탐색·설정 재시작 유지 통과.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S5-03",
+      "stage": 5,
+      "title": "오디오와 장면 수명",
+      "depends_on": [
+        "S5-01"
+      ],
+      "area": "audio",
+      "inputs": "game audio scope",
+      "implementation": "오디오 장치·재생·BGM/SFX/UI bus와 음량, 장면 종료·Pause·재시작의 voice 수명을 구현한다.",
+      "deliverables": [
+        "audio service",
+        "sound assets",
+        "mix settings"
+      ],
+      "acceptance": "재시작 후 중복 재생/voice 누수 없음. 장치 변경·음소거·음량 저장 검사.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S5-04",
+      "stage": 5,
+      "title": "저장과 호환 변환",
+      "depends_on": [
+        "S5-01",
+        "S3-05"
+      ],
+      "area": "persistence",
+      "inputs": "명시 상태와 저장 범위",
+      "implementation": "설정/진행 파일을 분리하고 save schema version, 순차 migration, 임시쓰기·교체·정상본 복구를 구현한다.",
+      "deliverables": [
+        "save service",
+        "migration corpus"
+      ],
+      "acceptance": "A저장→B빌드 복원, 손상·미래 버전 원본 유지, 포인터/VM 함수/실행 stack 저장 금지.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S5-05",
+      "stage": 5,
+      "title": "출시 패키징",
+      "depends_on": [
+        "S3-02",
+        "S4-06",
+        "S5-02",
+        "S5-03",
+        "S5-04"
+      ],
+      "area": "build",
+      "inputs": "고정 source/assets/toolchain",
+      "implementation": "shipping Player·VM·bytecode·cooked shader/asset·필요 DLL·manifest·고지를 만든다. 개발 도구·대화·키를 제외한다.",
+      "deliverables": [
+        "packages/shipping",
+        "manifest",
+        "dependency inventory"
+      ],
+      "acceptance": "clean Windows에서 설치·실행. Node·compiler·Luau 별도설치·제작 API key 없이 동작.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S5-06",
+      "stage": 5,
+      "title": "성능과 전체 플레이 검수",
+      "depends_on": [
+        "S5-05"
+      ],
+      "area": "test",
+      "inputs": "대표 콘텐츠와 기기별 기준",
+      "implementation": "시작~종료 플레이, 로딩·메모리·frame time·crash·저장 검사를 수행한다. 발견한 문제를 AI 수정 후 재검사한다.",
+      "deliverables": [
+        "playthrough evidence",
+        "performance reports",
+        "bug list"
+      ],
+      "acceptance": "진행 차단·저장 소실 결함0. 측정 조건·분포·hitch 수 명시. 현재 미달 목표를 숨기지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S5-07",
+      "stage": 5,
+      "title": "G5 출시 후보 동결",
+      "depends_on": [
+        "S5-06"
+      ],
+      "area": "integration",
+      "inputs": "모든 필수 콘텐츠·검사 결과",
+      "implementation": "source·engine/API/Luau·asset·toolchain·검사·package hash를 하나의 build ID에 연결한다.",
+      "deliverables": [
+        "release_candidate manifest",
+        "G5.json"
+      ],
+      "acceptance": "동일 입력으로 기능상 동등한 패키지 재생성. 바이트 동일성은 실제 재현 빌드 검증 시에만 주장.",
+      "status": "planned",
+      "completion_evidence": []
+    }
+  ]
+}

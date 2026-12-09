@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maha-engine.invalid/schemas/scriptstate.schema.json",
+  "title": "Prototype saved script state envelope v1",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "project_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "scene_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "entity_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "module_key": {
+      "type": "string",
+      "minLength": 1
+    },
+    "state_schema_version": {
+      "const": 1
+    },
+    "saved_at_tick": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "state": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "schema_version",
+    "project_id",
+    "scene_id",
+    "entity_id",
+    "module_key",
+    "state_schema_version",
+    "saved_at_tick",
+    "state"
+  ],
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "module_key": {
+          "const": "player"
+        },
+        "state": {
+          "$ref": "player-state.schema.json"
+        }
+      }
+    },
+    {
+      "properties": {
+        "module_key": {
+          "const": "enemy"
+        },
+        "state": {
+          "$ref": "enemy-state.schema.json"
+        }
+      }
+    },
+    {
+      "properties": {
+        "module_key": {
+          "const": "game_rules"
+        },
+        "state": {
+          "$ref": "game-rules-state.schema.json"
+        }
+      }
+    }
+  ]
+}

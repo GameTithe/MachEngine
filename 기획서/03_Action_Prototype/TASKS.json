@@ -1,0 +1,226 @@
+{
+  "spec_version": "1.0",
+  "basis_roadmap_version": "4.1",
+  "implementation_status": "not_implemented_by_this_deliverable",
+  "artifact_kind": "stage_subset_view",
+  "stage": 2,
+  "source_file": "../00_Common/Implementation_Kit/BACKLOG.json",
+  "cross_stage_dependencies": [
+    {
+      "task_id": "S2-01",
+      "depends_on": [
+        "S1-08"
+      ]
+    },
+    {
+      "task_id": "S2-03",
+      "depends_on": [
+        "S1-06"
+      ]
+    },
+    {
+      "task_id": "S2-07",
+      "depends_on": [
+        "S1-05"
+      ]
+    }
+  ],
+  "task_count": 10,
+  "tasks": [
+    {
+      "id": "S2-01",
+      "stage": 2,
+      "title": "전투 시험장과 네트워크 결정",
+      "depends_on": [
+        "S1-08"
+      ],
+      "area": "game",
+      "inputs": "시험값과 사용자 게임 방향",
+      "implementation": "30m 전장·평지·얇은 벽·계단·경사 fixture를 만든다. 본격 전투 확장 전 최종 멀티 필요 여부를 기록한다.",
+      "deliverables": [
+        "tests/fixtures",
+        "docs/decisions/network_scope"
+      ],
+      "acceptance": "fixture 값과 기대 결과 일치. 멀티 미정은 로컬 검증 조건으로 표시하고 최종 싱글로 확정하지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S2-02",
+      "stage": 2,
+      "title": "Jolt와 캐릭터 모터",
+      "depends_on": [
+        "S2-01"
+      ],
+      "area": "physics",
+      "inputs": "좌표·캡슐·레이어 계약",
+      "implementation": "Jolt adapter, CharacterVirtual과 별도 Character query proxy, cast/overlap과 character/entity 매핑을 구현한다. inner body를 동시에 생성하지 않는다. foot position과 물리 중심을 변환한다.",
+      "deliverables": [
+        "engine/physics",
+        "CharacterMotor",
+        "physics fixtures"
+      ],
+      "acceptance": "얇은 벽 대시 관통 0, 계단/경사 제한·자기 collider 제외·다른 캐릭터 query가 명세와 일치.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S2-03",
+      "stage": 2,
+      "title": "tick 상태와 이벤트",
+      "depends_on": [
+        "S2-01",
+        "S1-06"
+      ],
+      "area": "runtime",
+      "inputs": "lifecycle·scope·event 규칙",
+      "implementation": "fixed/post/end tick hook, 선언 상태, tick timer, 고정 event batch, callback command buffer와 scope 정리를 구현한다.",
+      "deliverables": [
+        "runtime scheduler",
+        "script state store",
+        "event tests"
+      ],
+      "acceptance": "30/60/144Hz 렌더 조건에서 고정 tick 결과 일치. 오류 callback의 미적용 명령 폐기. timer 중복 없음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S2-04",
+      "stage": 2,
+      "title": "두 시점의 조작과 카메라",
+      "depends_on": [
+        "S2-02",
+        "S2-03"
+      ],
+      "area": "game",
+      "inputs": "action 입력·camera fixture",
+      "implementation": "탑다운 지면 조준과 3인칭 yaw/pitch, Luau camera 방향 helper를 연결한다. pivot-to-camera sphere cast와 복귀 보간을 구현한다.",
+      "deliverables": [
+        "camera profiles",
+        "camera controller",
+        "recordings"
+      ],
+      "acceptance": "벽/코너/천장에서 시야 관통을 검사. 카메라 충돌이 플레이어 위치를 바꾸지 않음.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S2-05",
+      "stage": 2,
+      "title": "플레이어 액션과 피해 배치",
+      "depends_on": [
+        "S2-02",
+        "S2-03"
+      ],
+      "area": "game",
+      "inputs": "전투 상태·9/6/15 tick·피해25",
+      "implementation": "Luau로 이동·대시·공격·피격·사망을 구현한다. hit를 수집해 attack-target 중복 제거 후 피해 batch와 사망을 처리한다.",
+      "deliverables": [
+        "scripts/player.luau",
+        "scripts/combat.luau",
+        "combat traces"
+      ],
+      "acceptance": "무적 [0,6) 경계, 공격당 대상당 1회 피해, 같은 tick trade와 사망1회 규칙 통과.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S2-06",
+      "stage": 2,
+      "title": "적 행동과 도달 가능성",
+      "depends_on": [
+        "S2-05"
+      ],
+      "area": "game",
+      "inputs": "적 행동 상태·시험장",
+      "implementation": "Luau 적 감지·추적·준비·공격·회복·사망을 구현한다. 시험장용 2D grid A*와 capsule 경로 검사를 C++ 서비스로 제공한다.",
+      "deliverables": [
+        "scripts/enemy.luau",
+        "navigation grid/query",
+        "enemy traces"
+      ],
+      "acceptance": "기둥을 우회하고 도달 불가를 보고. 추적 상태가 거리 경계에서 진동하지 않음. 일반 navmesh로 오인하지 않게 capability 표기.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S2-07",
+      "stage": 2,
+      "title": "스키닝과 기본 클립",
+      "depends_on": [
+        "S1-05",
+        "S2-03"
+      ],
+      "area": "animation",
+      "inputs": "지원 glTF skin/TRS subset",
+      "implementation": "한 캐릭터의 CPU pose 평가와 GPU skinning, idle/move/attack/hit·death 표시를 연결한다. 초기 이동은 in-place clip을 쓴다.",
+      "deliverables": [
+        "engine/animation",
+        "skinned fixture",
+        "pose report"
+      ],
+      "acceptance": "bind pose와 90도 joint fixture의 CPU/GPU 결과 일치. clip 끝·loop·bone index·weights 검사.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S2-08",
+      "stage": 2,
+      "title": "승패·재시작·관측 HUD",
+      "depends_on": [
+        "S2-04",
+        "S2-05",
+        "S2-06",
+        "S2-07"
+      ],
+      "area": "game",
+      "inputs": "플레이어·적·게임 진행 상태",
+      "implementation": "Playing/Victory/Defeat/Restarting과 HP·상태 디버그 표시를 만든다. 원본 scene snapshot에서 모든 scope를 다시 생성한다.",
+      "deliverables": [
+        "scripts/game_rules.luau",
+        "debug HUD",
+        "restart report"
+      ],
+      "acceptance": "승패 후 재시작20회에서 HP/위치/timer/구독 초기화. 이전 세션 handle 사용 거부.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S2-09",
+      "stage": 2,
+      "title": "시나리오 자동 실행",
+      "depends_on": [
+        "S2-08"
+      ],
+      "area": "test",
+      "inputs": "tests/scenarios와 fixture 명세",
+      "implementation": "tick 입력 주입·상태 단언·capture·결과 JSON을 연결한다. headless와 GPU 검사를 구분한다.",
+      "deliverables": [
+        "scenario runner",
+        "tests/scenarios",
+        "evidence index"
+      ],
+      "acceptance": "실패 fixture가 실제 fail. 보고서가 build·seed·revision·기기·입력·화면과 연결.",
+      "status": "planned",
+      "completion_evidence": []
+    },
+    {
+      "id": "S2-10",
+      "stage": 2,
+      "title": "G2 첫 프로토타입 검수",
+      "depends_on": [
+        "S2-09"
+      ],
+      "area": "integration",
+      "inputs": "G2 필수 시험과 실제 API 요청",
+      "implementation": "속도 변경·대시 후 공격 확장·적 준비시간 변경을 AI가 수행하고 기존 검사를 재실행한다.",
+      "deliverables": [
+        "prototype package",
+        "reports/gates/G2.json"
+      ],
+      "acceptance": "두 시점 전투·승패·재시작, native engine 수정 경로, 사용자 소스 수정0과 standalone 실행 증거.",
+      "status": "planned",
+      "completion_evidence": []
+    }
+  ]
+}

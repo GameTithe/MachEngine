@@ -1,0 +1,960 @@
+{
+  "api_version": "0.1",
+  "status": "implementation_contract_not_implemented",
+  "context_lifetime": "one ScriptInstance in one PlayWorld epoch",
+  "context_fields": {
+    "self": "Entity of owning ScriptBehaviour",
+    "tick": "Read-only executing absolute fixed tick; initial on_start is 0, first simulation is 1. A paused snapshot reports the last completed tick.",
+    "fixed_dt": "read-only 1/60 seconds",
+    "module_key": "read-only registered script module key"
+  },
+  "error_policy": "protected-call diagnostics; buffered writes commit only on callback success",
+  "types": {
+    "Entity": "opaque userdata: world_epoch/index/generation internally; JSON exposes persistent UUID only",
+    "PersistentId": "canonical lower-case UUID string",
+    "Vec2": "record {x:number,y:number}",
+    "Vec3": "record {x:number,y:number,z:number}; meters for positions",
+    "CollisionMask": {
+      "layers": [
+        "WorldStatic",
+        "WorldDynamic",
+        "Character",
+        "Hurtbox",
+        "Trigger"
+      ]
+    },
+    "QueryHit": "{entity:Entity,point:Vec3,normal:Vec3,distance:number}; Character/Hurtbox entity is resolved damage owner, other Collider entity is self",
+    "OverlapResult": "{entities:{Entity},truncated:boolean}; unique resolved owner Entities, UUID sorted; maxResults applies after owner deduplication",
+    "ScopeToken": "opaque scope/generation token; not serializable",
+    "GameResult": [
+      "playing",
+      "victory",
+      "defeat"
+    ],
+    "AnimationPlayOptions": "{loop:boolean,blend_seconds:number>=0}",
+    "AnimationResult": "{ok:boolean,code:string?}",
+    "RngStreamId": "registered stable string stream name",
+    "StateValue": "Full schema-declared finite scalar, UUID, Vec3 or dense-array value, including a nullable UUID. JSON null maps to Luau nil only for nullable fields; copied values; no array holes or nil elements.",
+    "ConfigValue": "module-specific literal-key overload, never universal any",
+    "EventPayload": "registered topic schema; includes persistent owner IDs where needed",
+    "PathResult": "{points:{Vec3},status:\"complete\"|\"partial\"|\"unreachable\",grid_revision:integer,truncated:boolean,reason:string?}; max 256 points",
+    "StateModuleKey": "registered ScriptBehaviour module_key; prototype player|enemy|game_rules",
+    "InputActionAxis2": "prototype literal move; look is delta2 and is not normalized movement input",
+    "InputActionButton": "prototype literals attack|dash|restart|pause"
+  },
+  "functions": [
+    {
+      "name": "ctx.input.axis2",
+      "arguments": [
+        {
+          "name": "action",
+          "type": "InputActionAxis2"
+        }
+      ],
+      "returns": "Vec2",
+      "effects": "read",
+      "phase": "latched_input_callbacks",
+      "since": "0.1",
+      "contract": "Input is latched per tick; repeat reads agree; magnitude <= 1.",
+      "permitted_hooks": [
+        "on_fixed_update",
+        "on_post_physics",
+        "on_event",
+        "on_end_tick"
+      ]
+    },
+    {
+      "name": "ctx.input.pressed",
+      "arguments": [
+        {
+          "name": "action",
+          "type": "InputActionButton"
+        }
+      ],
+      "returns": "boolean",
+      "effects": "read",
+      "phase": "latched_input_callbacks",
+      "since": "0.1",
+      "contract": "Edge lasts one fixed tick; reading does not consume it.",
+      "permitted_hooks": [
+        "on_fixed_update",
+        "on_post_physics",
+        "on_event",
+        "on_end_tick"
+      ]
+    },
+    {
+      "name": "ctx.camera.moveDirection",
+      "arguments": [
+        {
+          "name": "move",
+          "type": "Vec2"
+        }
+      ],
+      "returns": "Vec3",
+      "effects": "read",
+      "phase": "camera_tick_snapshot",
+      "since": "0.1",
+      "contract": "Uses the fixed-tick active-camera ground basis. Returns horizontal world direction with input magnitude preserved (<=1); zero input returns zero. Pre/post use the same frozen camera basis for this tick; target entity position follows the current simulation phase.",
+      "permitted_hooks": [
+        "on_fixed_update",
+        "on_post_physics"
+      ]
+    },
+    {
+      "name": "ctx.camera.aimDirection",
+      "arguments": [
+        {
+          "name": "entity",
+          "type": "Entity"
+        }
+      ],
+      "returns": "Vec3",
+      "effects": "read",
+      "phase": "camera_tick_snapshot",
+      "since": "0.1",
+      "contract": "Topdown pointer ray intersects the horizontal plane through entity foot; third_person uses projected aim direction. On missing/parallel intersection, use last valid direction, initially entity facing. Pre/post use the same frozen camera basis for this tick; target entity position follows the current simulation phase.",
+      "permitted_hooks": [
+        "on_fixed_update",
+        "on_post_physics"
+      ]
+    },
+    {
+      "name": "ctx.world.resolve",
+      "arguments": [
+        {
+          "name": "persistentId",
+          "type": "PersistentId"
+        }
+      ],
+      "returns": "Entity?",
+      "effects": "read",
+      "phase": "read_callback",
+      "since": "0.1",
+      "contract": "Entity belongs to current world epoch; never serialize userdata.",
+      "permitted_hooks": [
+        "on_start",
+        "on_fixed_update",
+        "on_post_physics",
+        "on_event",
+        "on_end_tick",
+        "timer_callback",
+        "on_stop"
+      ]
+    },
+    {
+      "name": "ctx.world.id",
+      "arguments": [
+        {
+          "name": "entity",
+          "type": "Entity"
+        }
+      ],
+      "returns": "PersistentId",
+      "effects": "read",
+      "phase": "read_callback",
+      "since": "0.1",
+      "contract": "Returns stable UUID for serialization and event payloads; stale handle fails.",
+      "permitted_hooks": [
+        "on_start",
+        "on_fixed_update",
+        "on_post_physics",
+        "on_event",
+        "on_end_tick",
+        "timer_callback",
+        "on_stop"
+      ]
+    },
+    {
+      "name": "ctx.world.hasTag",
+      "arguments": [
+        {
+          "name": "entity",
+          "type": "Entity"
+        },
+        {
+          "name": "tag",
+          "type": "string"
+        }
+      ],
+      "returns": "boolean",
+      "effects": "read",
+      "phase": "read_callback",
+      "since": "0.1",
+      "contract": "Reads authored tags; combat faction filtering remains Luau rules.",
+      "permitted_hooks": [
+        "on_start",
+        "on_fixed_update",
+        "on_post_physics",
+        "on_event",
+        "on_end_tick",
+        "timer_callback",
+        "on_stop"
+      ]
+    },
+    {
+      "name": "ctx.world.position",
+      "arguments": [
+        {
+          "name": "entity",
+          "type": "Entity"
+        }
+      ],
+      "returns": "Vec3",
+      "effects": "read",
+      "phase": "read_callback",
+      "since": "0.1",
+      "contract": "World position; characters use foot position. Stale handle gives E_ENTITY_STALE.",
+      "permitted_hooks": [
+        "on_start",
+        "on_fixed_update",
+        "on_post_physics",
+        "on_event",
+        "on_end_tick",
+        "timer_callback",
+        "on_stop"
+      ]
+    },
+    {
+      "name": "ctx.character.setDesiredVelocity",
+      "arguments": [
+        {
+          "name": "entity",
+          "type": "Entity"
+        },
+        {
+          "name": "velocity",
+          "type": "Vec3"
+        }
+      ],
+      "returns": "nil",
+      "effects": "buffered_write",
+      "phase": "motor_pre_or_post",
+      "since": "0.1",
+      "contract": "Meters/second; CharacterMotor performs collision-aware movement; no teleport. Pre-physics intent targets the current tick; post-physics intent targets the next tick. Later intent for the same entity/target tick wins.",
+      "permitted_hooks": [
+        "on_fixed_update",
+        "on_post_physics"
+      ]
+    },
+    {
+      "name": "ctx.character.setFacing",
+      "arguments": [
+        {
+          "name": "entity",
+          "type": "Entity"
+        },
+        {
+          "name": "direction",
+          "type": "Vec3"
+        }
+      ],
+      "returns": "nil",
+      "effects": "buffered_write",
+      "phase": "motor_pre_or_post",
+      "since": "0.1",
+      "contract": "Nonzero horizontal direction; normalize on XY plane; no mesh-axis assumptions. Pre-physics intent targets the current tick; post-physics intent targets the next tick. Later intent for the same entity/target tick wins.",
+      "permitted_hooks": [
+        "on_fixed_update",
+        "on_post_physics"
+      ]
+    },
+    {
+      "name": "ctx.physics.raycast",
+      "arguments": [
+        {
+          "name": "origin",
+          "type": "Vec3"
+        },
+        {
+          "name": "direction",
+          "type": "Vec3"
+        },
+        {
+          "name": "distance",
+          "type": "number"
+        },
+        {
+          "name": "mask",
+          "type": "CollisionMask"
+        }
+      ],
+      "returns": "QueryHit?",
+      "effects": "read",
+      "phase": "query_pre_or_post",
+      "since": "0.1",
+      "contract": "Direction normalized; positive distance; hit distance in meters. Pre-physics queries read the previous completed physics state; post-physics queries read the current completed step. Neither observes uncommitted motor intent. Character proxies and Hurtboxes return the resolved damage owner; other Colliders return self. Child Hurtboxes synchronize after motor movement. Overlap owner deduplication and UUID sorting precede maxResults; internal shape IDs are diagnostic only.",
+      "permitted_hooks": [
+        "on_fixed_update",
+        "on_post_physics"
+      ]
+    },
+    {
+      "name": "ctx.physics.overlapSphere",
+      "arguments": [
+        {
+          "name": "center",
+          "type": "Vec3"
+        },
+        {
+          "name": "radius",
+          "type": "number"
+        },
+        {
+          "name": "mask",
+          "type": "CollisionMask"
+        },
+        {
+          "name": "maxResults",
+          "type": "integer"
+        }
+      ],
+      "returns": "OverlapResult",
+      "effects": "read",
+      "phase": "query_pre_or_post",
+      "since": "0.1",
+      "contract": "Unique owner Entities sorted by UUID. maxResults 1..1024; truncated flag. Pre-physics queries read the previous completed physics state; post-physics queries read the current completed step. Neither observes uncommitted motor intent. Character proxies and Hurtboxes return the resolved damage owner; other Colliders return self. Child Hurtboxes synchronize after motor movement. Overlap owner deduplication and UUID sorting precede maxResults; internal shape IDs are diagnostic only.",
+      "permitted_hooks": [
+        "on_fixed_update",
+        "on_post_physics"
+      ]
+    },
+    {
+      "name": "ctx.physics.sweepSphere",
+      "arguments": [
+        {
+          "name": "center",
+          "type": "Vec3"
+        },
+        {
+          "name": "radius",
+          "type": "number"
+        },
+        {
+          "name": "displacement",
+          "type": "Vec3"
+        },
+        {
+          "name": "mask",
+          "type": "CollisionMask"
+        }
+      ],
+      "returns": "QueryHit?",
+      "effects": "read",
+      "phase": "query_pre_or_post",
+      "since": "0.1",
+      "contract": "Swept sphere query, not discrete endpoint overlap; distance in meters. Pre-physics queries read the previous completed physics state; post-physics queries read the current completed step. Neither observes uncommitted motor intent. Character proxies and Hurtboxes return the resolved damage owner; other Colliders return self. Child Hurtboxes synchronize after motor movement. Overlap owner deduplication and UUID sorting precede maxResults; internal shape IDs are diagnostic only.",
+      "permitted_hooks": [
+        "on_fixed_update",
+        "on_post_physics"
+      ]
+    },
+    {
+      "name": "ctx.navigation.findPath",
+      "arguments": [
+        {
+          "name": "start",
+          "type": "Vec3"
+        },
+        {
+          "name": "goal",
+          "type": "Vec3"
+        }
+      ],
+      "returns": "PathResult",
+      "effects": "read",
+      "phase": "query_pre_or_post",
+      "since": "0.1",
+      "contract": "Prototype single-level 2D grid A* with capsule clear-path checks; max 4096 node expansions and 256 output points; explicit truncation, not a multistory navmesh. Pre-physics queries read the previous completed physics state; post-physics queries read the current completed step. Neither observes uncommitted motor intent.",
+      "permitted_hooks": [
+        "on_fixed_update",
+        "on_post_physics"
+      ]
+    },
+    {
+      "name": "ctx.state.getNumber",
+      "arguments": [
+        {
+          "name": "entity",
+          "type": "Entity"
+        },
+        {
+          "name": "moduleKey",
+          "type": "StateModuleKey"
+        },
+        {
+          "name": "field",
+          "type": "StateNumberKey"
+        }
+      ],
+      "returns": "number",
+      "effects": "read",
+      "phase": "read_callback",
+      "since": "0.1",
+      "contract": "Declared per-module state only; read own buffered writes. State address includes target Entity plus target moduleKey; project-declared permissions apply to the actual caller/hook.",
+      "permitted_hooks": [
+        "on_start",
+        "on_fixed_update",
+        "on_post_physics",
+        "on_event",
+        "on_end_tick",
+        "timer_callback",
+        "on_stop"
+      ]
+    },
+    {
+      "name": "ctx.state.setNumber",
+      "arguments": [
+        {
+          "name": "entity",
+          "type": "Entity"
+        },
+        {
+          "name": "moduleKey",
+          "type": "StateModuleKey"
+        },
+        {
+          "name": "field",
+          "type": "StateNumberKey"
+        },
+        {
+          "name": "value",
+          "type": "number"
+        }
+      ],
+      "returns": "nil",
+      "effects": "buffered_write",
+      "phase": "active_callback",
+      "since": "0.1",
+      "contract": "Finite/type/range validation against state schema. State address includes target Entity plus target moduleKey; project-declared permissions apply to the actual caller/hook.",
+      "permitted_hooks": [
+        "on_start",
+        "on_fixed_update",
+        "on_post_physics",
+        "on_event",
+        "on_end_tick",
+        "timer_callback"
+      ]
+    },
+    {
+      "name": "ctx.state.getString",
+      "arguments": [
+        {
+          "name": "entity",
+          "type": "Entity"
+        },
+        {
+          "name": "moduleKey",
+          "type": "StateModuleKey"
+        },
+        {
+          "name": "field",
+          "type": "StateStringKey"
+        }
+      ],
+      "returns": "string",
+      "effects": "read",
+      "phase": "read_callback",
+      "since": "0.1",
+      "contract": "Declared field must be string/enum. State address includes target Entity plus target moduleKey; project-declared permissions apply to the actual caller/hook.",
+      "permitted_hooks": [
+        "on_start",
+        "on_fixed_update",
+        "on_post_physics",
+        "on_event",
+        "on_end_tick",
+        "timer_callback",
+        "on_stop"
+      ]
+    },
+    {
+      "name": "ctx.state.setString",
+      "arguments": [
+        {
+          "name": "entity",
+          "type": "Entity"
+        },
+        {
+          "name": "moduleKey",
+          "type": "StateModuleKey"
+        },
+        {
+          "name": "field",
+          "type": "StateStringKey"
+        },
+        {
+          "name": "value",
+          "type": "string"
+        }
+      ],
+      "returns": "nil",
+      "effects": "buffered_write",
+      "phase": "active_callback",
+      "since": "0.1",
+      "contract": "Enum values validated; no arbitrary undeclared fields. State address includes target Entity plus target moduleKey; project-declared permissions apply to the actual caller/hook.",
+      "permitted_hooks": [
+        "on_start",
+        "on_fixed_update",
+        "on_post_physics",
+        "on_event",
+        "on_end_tick",
+        "timer_callback"
+      ]
+    },
+    {
+      "name": "ctx.state.read",
+      "arguments": [
+        {
+          "name": "entity",
+          "type": "Entity"
+        },
+        {
+          "name": "moduleKey",
+          "type": "StateModuleKey"
+        },
+        {
+          "name": "field",
+          "type": "StateKey"
+        }
+      ],
+      "returns": "StateValue",
+      "effects": "read",
+      "phase": "read_callback",
+      "since": "0.1",
+      "contract": "Typed module/field overloads support the full declared scalar, UUID, Vec3, dense-array and nullable-UUID value. JSON null maps to Luau nil for nullable fields; nil write means explicit null, not deletion. Unknown field and missing required field are errors; array holes, functions and userdata are rejected. Values are copied. State address includes target Entity plus target moduleKey; project-declared permissions apply to the actual caller/hook.",
+      "permitted_hooks": [
+        "on_start",
+        "on_fixed_update",
+        "on_post_physics",
+        "on_event",
+        "on_end_tick",
+        "timer_callback",
+        "on_stop"
+      ]
+    },
+    {
+      "name": "ctx.state.write",
+      "arguments": [
+        {
+          "name": "entity",
+          "type": "Entity"
+        },
+        {
+          "name": "moduleKey",
+          "type": "StateModuleKey"
+        },
+        {
+          "name": "field",
+          "type": "StateKey"
+        },
+        {
+          "name": "value",
+          "type": "StateValue"
+        }
+      ],
+      "returns": "nil",
+      "effects": "buffered_write",
+      "phase": "active_callback",
+      "since": "0.1",
+      "contract": "Typed module/field overloads support the full declared scalar, UUID, Vec3, dense-array and nullable-UUID value. JSON null maps to Luau nil for nullable fields; nil write means explicit null, not deletion. Unknown field and missing required field are errors; array holes, functions and userdata are rejected. Values are copied. State address includes target Entity plus target moduleKey; project-declared permissions apply to the actual caller/hook.",
+      "permitted_hooks": [
+        "on_start",
+        "on_fixed_update",
+        "on_post_physics",
+        "on_event",
+        "on_end_tick",
+        "timer_callback"
+      ]
+    },
+    {
+      "name": "ctx.config.read",
+      "arguments": [
+        {
+          "name": "field",
+          "type": "ConfigKey"
+        }
+      ],
+      "returns": "ConfigValue",
+      "effects": "read",
+      "phase": "read_callback",
+      "since": "0.1",
+      "contract": "Current ScriptBehaviour params. Per-module overloads from params_schema; immutable during play session.",
+      "permitted_hooks": [
+        "on_start",
+        "on_fixed_update",
+        "on_post_physics",
+        "on_event",
+        "on_end_tick",
+        "timer_callback",
+        "on_stop"
+      ]
+    },
+    {
+      "name": "ctx.animation.play",
+      "arguments": [
+        {
+          "name": "entity",
+          "type": "Entity"
+        },
+        {
+          "name": "clip",
+          "type": "ClipKey"
+        },
+        {
+          "name": "options",
+          "type": "AnimationPlayOptions"
+        }
+      ],
+      "returns": "AnimationResult",
+      "effects": "buffered_write",
+      "phase": "active_callback",
+      "since": "0.1",
+      "contract": "Validate Animator and clip; combat active windows remain Luau tick logic.",
+      "permitted_hooks": [
+        "on_start",
+        "on_fixed_update",
+        "on_post_physics",
+        "on_event",
+        "on_end_tick",
+        "timer_callback"
+      ]
+    },
+    {
+      "name": "ctx.events.emit",
+      "arguments": [
+        {
+          "name": "topic",
+          "type": "EventTopic"
+        },
+        {
+          "name": "payload",
+          "type": "EventPayload"
+        }
+      ],
+      "returns": "nil",
+      "effects": "buffered_write",
+      "phase": "active_callback",
+      "since": "0.1",
+      "contract": "Schema-validated queue; no immediate recursive dispatch.",
+      "permitted_hooks": [
+        "on_start",
+        "on_fixed_update",
+        "on_post_physics",
+        "on_event",
+        "on_end_tick",
+        "timer_callback"
+      ]
+    },
+    {
+      "name": "ctx.events.subscribe",
+      "arguments": [
+        {
+          "name": "topic",
+          "type": "EventTopic"
+        },
+        {
+          "name": "callback",
+          "type": "EventCallback?"
+        }
+      ],
+      "returns": "ScopeToken",
+      "effects": "registration",
+      "phase": "start_or_reload",
+      "since": "0.1",
+      "contract": "Owned by current ScriptInstance scope; old generation cannot fire. Omitted callback routes to behaviour.on_event(topic,payload); never both.",
+      "permitted_hooks": [
+        "on_start"
+      ]
+    },
+    {
+      "name": "ctx.game.afterTicks",
+      "arguments": [
+        {
+          "name": "ticks",
+          "type": "integer"
+        },
+        {
+          "name": "callback",
+          "type": "TimerCallback"
+        }
+      ],
+      "returns": "ScopeToken",
+      "effects": "registration",
+      "phase": "active_callback",
+      "since": "0.1",
+      "contract": "Integer >= 1; one-shot; callback belongs to instance scope.",
+      "permitted_hooks": [
+        "on_start",
+        "on_fixed_update",
+        "on_post_physics",
+        "on_event",
+        "on_end_tick",
+        "timer_callback"
+      ]
+    },
+    {
+      "name": "ctx.game.cancel",
+      "arguments": [
+        {
+          "name": "token",
+          "type": "ScopeToken"
+        }
+      ],
+      "returns": "nil",
+      "effects": "registration",
+      "phase": "active_or_stop_cleanup",
+      "since": "0.1",
+      "contract": "Already cancelled token is a no-op; foreign scope token is an error.",
+      "permitted_hooks": [
+        "on_start",
+        "on_fixed_update",
+        "on_post_physics",
+        "on_event",
+        "on_end_tick",
+        "timer_callback",
+        "on_stop"
+      ]
+    },
+    {
+      "name": "ctx.game.restart",
+      "arguments": [],
+      "returns": "nil",
+      "effects": "request",
+      "phase": "active_callback",
+      "since": "0.1",
+      "contract": "Restart after callback/tick boundary; clears all prior timers/scopes.",
+      "permitted_hooks": [
+        "on_start",
+        "on_fixed_update",
+        "on_post_physics",
+        "on_event",
+        "on_end_tick",
+        "timer_callback"
+      ]
+    },
+    {
+      "name": "ctx.game.setResult",
+      "arguments": [
+        {
+          "name": "result",
+          "type": "GameResult"
+        }
+      ],
+      "returns": "nil",
+      "effects": "buffered_write",
+      "phase": "start_or_end_tick",
+      "since": "0.1",
+      "contract": "Generic playing/victory/defeat display state; Luau decides all victory/defeat conditions.",
+      "permitted_hooks": [
+        "on_start",
+        "on_end_tick"
+      ]
+    },
+    {
+      "name": "ctx.rng.nextNumber",
+      "arguments": [
+        {
+          "name": "stream",
+          "type": "RngStreamId"
+        }
+      ],
+      "returns": "number",
+      "effects": "stateful_read",
+      "phase": "active_callback",
+      "since": "0.1",
+      "contract": "Uniform [0,1); seed+stream state stored with replay/save. No wall-clock seed during tests.",
+      "permitted_hooks": [
+        "on_start",
+        "on_fixed_update",
+        "on_post_physics",
+        "on_event",
+        "on_end_tick",
+        "timer_callback"
+      ]
+    }
+  ],
+  "analysis_bootstrap": {
+    "stage_0_1": [
+      "Pin identical Luau VM/Compiler/Analysis source revision.",
+      "Load project params/state schemas and module paths.",
+      "Register native Entity/Vec3/context types and module-specific config/state overloads with Analysis frontend.",
+      "Bind virtual engine module resolver; analyze .luau files with strict mode.",
+      "Add a negative fixture: config.read(\"unknown\") and wrong input type must fail before VM launch."
+    ],
+    "stage_3": [
+      "Generate binding registration/type declarations/CLI schemas/docs from same metadata.",
+      "Reject exposed C++ binding absent from metadata or differing type signature."
+    ]
+  },
+  "sources": [
+    "https://github.com/luau-lang/luau",
+    "https://luau.org/types/",
+    "https://luau.org/api/",
+    "https://luau.org/sandbox/"
+  ],
+  "event_topics": {
+    "damage.request": {
+      "type": "object",
+      "properties": {
+        "attacker_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "target_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "attack_serial": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "amount": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "attacker_id",
+        "target_id",
+        "attack_serial",
+        "amount"
+      ],
+      "additionalProperties": false
+    },
+    "entity.died": {
+      "type": "object",
+      "properties": {
+        "entity_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "killer_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "entity_id",
+        "killer_id"
+      ],
+      "additionalProperties": false
+    },
+    "game.result": {
+      "type": "object",
+      "properties": {
+        "result": {
+          "enum": [
+            "playing",
+            "victory",
+            "defeat"
+          ]
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "damage_rule": "Native code validates/enqueues generic events only. A single GameRules subscription collects the frozen damage.request batch in transient Luau memory. In v0.1, each actor advances only existing counters once at entry to on_fixed_update; newly started actions receive phase_tick=0 and full duration/cooldown values and are not advanced again that tick. Actors change phase, invulnerability and counters only during initialization/restoration and pre-physics; post-physics records hit_entity_ids and emits candidates only, while actor event/end hooks preserve eligibility. GameRules.on_end_tick calls Luau Combat.resolveBatch: read batch-start eligibility for every candidate and finish every decision before buffering any writes, aggregate all hits, then atomically commit all target health/dead/result changes in one callback buffer. Player/enemy behaviours do not also apply damage. Player dead takes defeat priority, otherwise all enemies dead means victory, otherwise playing; simultaneous deaths mean defeat. Project state_permissions and diagnostic traces enforce this first-game rule; generic native APIs retain no combat-specific loop or ApplyDamage function.",
+  "state_access_policy": {
+    "address": "(target EntityHandle, target module_key, field name)",
+    "caller": "Native binding uses current ScriptInstance module/Entity/hook, never a caller-supplied identity.",
+    "resolution": "Target must belong to current World epoch and own the declared ScriptBehaviour module_key.",
+    "authorization": "Read state_permissions from project.script_modules for the caller; default deny. self rules require target Entity == ctx.self; module rules match registered target module key.",
+    "combat": "The v0.1 project permits player/enemy own-health initialization only on_start; behavioural state writes only on_fixed_update, plus hit_entity_ids only on_post_physics. GameRules may write player/enemy health, phase and phase_tick only on_end_tick. Generic native accessors apply project declarations without hardcoding combat roles.",
+    "batch_commit": "One callback may address multiple target Entities/modules. Buffer uses tuple keys; reads observe own buffered writes. Revalidate every target handle, declaration, permission and resulting target state before commit; all updates commit or none.",
+    "typing": "Generate module-key literal overloads for fields/types; runtime handle/module matching remains required.",
+    "nullable": "Declared nullable fields read JSON null as Luau nil; writing nil records an explicit JSON null, never deletes a field. Unknown fields error, and missing required fields fail schema validation. Scalar/array/Vec3/nullable-UUID reads and writes use generated module/field literal overloads; array holes/nil elements, functions and userdata are rejected."
+  },
+  "camera_contract": {
+    "ownership": "Native standard camera controller owns orbit/collision. Camera.mode is authoring data; 0-2 changes activate by restart.",
+    "snapshot": "Before fixed hooks, latch input, update yaw/pitch and freeze ground basis/pointer aim data for this tick. Camera collision position is resolved after physics without changing the frozen aiming/movement basis mid-tick.",
+    "look": "look is (yaw_delta,pitch_delta) in radians per tick after raw mouse counts*sensitivity. Positive yaw turns right; positive pitch looks down. It is not normalized or clamped to movement length. Accumulated deltas are consumed once, not replayed for every catch-up tick.",
+    "move": "move is normalized 2D controller intent. Camera helper converts it to horizontal world movement.",
+    "pointer": "Optional runtime.input pointer_ndc uses x right,y up in [-1,1]; retains last pointer position until replaced. Native input captures actual viewport-relative pointer.",
+    "fallback": "aimDirection returns last valid horizontal direction on no pointer/parallel ray/no stable projection; first fallback is entity facing. Zero or vertical camera ground projection uses last valid ground basis."
+  },
+  "entity_event_identity": {
+    "public": "Event payloads and hit_entity_ids use persistent UUIDs.",
+    "internal": "At emit, resolve every entity-ID payload field and store world_epoch/index/generation stamps in the native generic event envelope. Revalidate at dispatch and callback commit; stale identities are rejected.",
+    "prototype": "No runtime spawn/despawn in v0.1. Never reuse a scene UUID for a new entity in the same PlayWorld. Scene restart creates a new epoch and fresh attack/subscription scopes.",
+    "ownership": "Generic event-topic schema metadata identifies Entity-reference fields; native does not hardcode damage semantics."
+  },
+  "event_entity_reference_fields": {
+    "damage.request": [
+      "attacker_id",
+      "target_id"
+    ],
+    "entity.died": [
+      "entity_id",
+      "killer_id"
+    ],
+    "game.result": []
+  },
+  "lifecycle": {
+    "factory": "module.create(ctx) -> Behaviour",
+    "hooks": {
+      "on_start": "() -> (); once per instance after state restoration",
+      "on_fixed_update": "(dt:number) -> (); dt=1/60 for prototype; enqueue current-tick motor intent",
+      "on_post_physics": "(tick:integer,dt:number) -> (); observes completed physics state and emits hit candidates",
+      "on_event": "(topic:string,payload:EventPayload) -> (); frozen batch; subscribed topics only when callback omitted",
+      "on_end_tick": "(tick:integer,dt:number) -> (); after frozen event dispatch; GameRules resolves combat batch here",
+      "on_stop": "(reason:string) -> (); read/cancel cleanup only, no new world mutations"
+    },
+    "dispatch": "An explicit subscribe callback replaces on_event for that subscription; never both. Timer callbacks run in the pre-physics timer phase. All hooks are protected calls."
+  },
+  "tick_order": [
+    "Latch input and execute expired timers",
+    "Run on_fixed_update and commit motor intent",
+    "Execute physics/motor step, then synchronize child world transforms and Hurtbox bodies",
+    "Run on_post_physics against completed physics state",
+    "Freeze a stable event batch and dispatch it; GameRules.on_event only collects hit candidates",
+    "Run on_end_tick; GameRules first evaluates all batch-start eligibility, then invokes Luau Combat.resolveBatch writes and atomically commits its callback buffer",
+    "Evaluate animation and extract snapshot"
+  ],
+  "event_batch_policy": {
+    "before_freeze": "Events emitted before freeze enter the current tick batch; on_start events enter the first upcoming tick.",
+    "during_or_after_dispatch": "New events emitted during dispatch or on_end_tick are scheduled for the next tick.",
+    "death": "Health/dead/result state commits in the current on_end_tick. entity.died notification may be delivered next tick.",
+    "ordering": "Stable source Entity UUID plus emission sequence; no immediate recursive dispatch.",
+    "scope": "A subscription uses either its explicit callback or the behaviour on_event hook, never both.",
+    "hit_buffer": "Transient GameRules Luau memory, cleared per batch; never a save-state field or native combat queue."
+  },
+  "phase_definitions": {
+    "active_callback": "on_start, on_fixed_update, on_post_physics, on_event, on_end_tick or a registered/timer callback; excludes mutations in on_stop",
+    "read_callback": "active callbacks and on_stop while owning world/entity is still valid",
+    "latched_input_callbacks": "fixed/post/event/end callbacks use the same tick input snapshot",
+    "camera_tick_snapshot": "fixed/post use the frozen camera basis and pointer snapshot; target position reflects the current simulation phase",
+    "query_pre_or_post": "pre observes the last completed physics state; post observes the current completed physics step",
+    "motor_pre_or_post": "pre targets current tick; post targets next tick",
+    "start_or_reload": "on_start after initial construction or state-preserving reload",
+    "active_or_stop_cleanup": "active callbacks and on_stop cancellation",
+    "start_or_end_tick": "initial result setup or end-tick result commit"
+  },
+  "tick_index_contract": {
+    "snapshot": "snapshot.tick is the last completed tick, initially 0. The first simulated tick is 1.",
+    "context": "ctx.tick is the executing tick; initial on_start uses 0.",
+    "input": "runtime.input.at_tick must be strictly greater than the last completed snapshot.tick. runtime.step.expected_tick compares against that completed tick.",
+    "relative_phase": "An action beginning at absolute tick k has phase_tick=0 at k; relative attack tick 0 is not the initial completed session tick 0."
+  },
+  "physics_query_contract": {
+    "hurtbox": "Each Hurtbox Collider belongs to a child Entity. The nearest CharacterMotor ancestor is damage owner; a missing ancestor is a semantic validation error.",
+    "sync": "After motor movement, synchronize child world transforms and Hurtbox bodies before post-physics queries.",
+    "identity": "Character query proxy and all descendant Hurtboxes resolve to the same damage owner Entity. Other Collider hits return their own Entity. Internal shape IDs are diagnostic only.",
+    "overlap": "Deduplicate owner Entities, sort by persistent UUID, then apply maxResults; truncated reports omitted owners.",
+    "character_proxy": "Authored Character Collider is_trigger=false controls motor blocking. The separate Jolt query proxy always has IsSensor=true regardless of that authored flag; no inner body is created."
+  }
+}
