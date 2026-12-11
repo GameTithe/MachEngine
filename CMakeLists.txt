@@ -22,6 +22,11 @@ add_library(maha_catalog STATIC engine/modules/catalog.cpp)
 target_include_directories(maha_catalog PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(maha_catalog PUBLIC nlohmann_json::nlohmann_json PRIVATE maha_schema_resources)
 
+if(WIN32)
+    add_library(maha_resolver STATIC engine/modules/resolver.cpp)
+    target_link_libraries(maha_resolver PUBLIC maha_catalog PRIVATE bcrypt)
+endif()
+
 add_library(maha_kernel STATIC engine/kernel/kernel.cpp)
 target_include_directories(maha_kernel PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 
@@ -32,6 +37,11 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    if(WIN32)
+        add_executable(resolver_tests tests/resolver_tests.cpp)
+        target_link_libraries(resolver_tests PRIVATE maha_resolver)
+        add_test(NAME module_resolver COMMAND resolver_tests)
+    endif()
     add_executable(catalog_tests tests/catalog_tests.cpp)
     target_link_libraries(catalog_tests PRIVATE maha_catalog)
     add_test(NAME module_catalog COMMAND catalog_tests)
