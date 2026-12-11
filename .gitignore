@@ -17,3 +17,4 @@ ipch/
 # CMake build output and local presets
 /out/
 /CMakeUserPresets.json
+/reports/doctor.json
