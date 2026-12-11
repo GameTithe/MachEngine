@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 
 void check(bool value, const char* message)
 {
@@ -27,6 +28,13 @@ try {
     using namespace maha::platform;
     auto first = Window::create(L"MachEngine event test", 320, 240, false).value();
     auto second = Window::create(L"MachEngine focus target", 320, 240, false).value();
+    bool wrong_thread_rejected = false;
+    std::thread worker([&] {
+        const auto result = first.pump();
+        wrong_thread_rejected = !result && result.error().code == "E_WIN32_THREAD";
+    });
+    worker.join();
+    check(wrong_thread_rejected, "A non-owning thread pumped Win32 messages");
     const auto first_handle = static_cast<HWND>(first.native_handle());
     SetFocus(first_handle);
     check(GetFocus() == first_handle, "Win32 failed to focus the first window");

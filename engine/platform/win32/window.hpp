@@ -20,6 +20,7 @@ struct WindowEvent {
 
 class Window {
 public:
+    // Win32 destruction must occur on the creating thread.
     static kernel::Result<Window> create(std::wstring_view title, int width, int height, bool visible = true);
     Window(Window&&) noexcept;
     Window& operator=(Window&&) noexcept;

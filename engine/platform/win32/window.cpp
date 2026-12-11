@@ -20,12 +20,14 @@ std::unexpected<kernel::Diagnostic> win32_error(std::string operation, DWORD cod
 
 struct Window::State {
     HWND handle{};
+    const DWORD thread_id{GetCurrentThreadId()};
     bool events_lost{};
     std::vector<WindowEvent> events;
 
     ~State()
     {
-        if (handle) DestroyWindow(handle);
+        if (thread_id != GetCurrentThreadId()) std::terminate();
+        if (handle && !DestroyWindow(handle)) std::terminate();
     }
 
     void record(EventKind kind, int width = 0, int height = 0) noexcept
@@ -54,7 +56,7 @@ struct Window::State {
         case WM_SIZE: state->record(EventKind::resized, LOWORD(lparam), HIWORD(lparam)); break;
         case WM_CLOSE:
             state->record(EventKind::close_requested);
-            DestroyWindow(hwnd);
+            if (!DestroyWindow(hwnd)) state->events_lost = true;
             return 0;
         case WM_DESTROY: state->record(EventKind::closed); break;
         case WM_NCDESTROY:
@@ -96,11 +98,17 @@ Window::Window(std::unique_ptr<State> state) : state_(std::move(state)) {}
 Window::Window(Window&&) noexcept = default;
 Window& Window::operator=(Window&&) noexcept = default;
 Window::~Window() = default;
-bool Window::open() const { return state_ && state_->handle; }
-void* Window::native_handle() const { return state_ ? state_->handle : nullptr; }
+bool Window::open() const { return native_handle() != nullptr; }
+void* Window::native_handle() const
+{
+    return state_ && state_->thread_id == GetCurrentThreadId() ? state_->handle : nullptr;
+}
 
 kernel::Result<void> Window::request_close()
 {
+    if (state_ && state_->thread_id != GetCurrentThreadId()) {
+        return std::unexpected(kernel::Diagnostic{"E_WIN32_THREAD", "Window belongs to another thread", {}});
+    }
     if (open() && !PostMessageW(state_->handle, WM_CLOSE, 0, 0)) {
         return win32_error("PostMessageW", GetLastError());
     }
@@ -109,6 +117,9 @@ kernel::Result<void> Window::request_close()
 
 kernel::Result<void> Window::pump()
 {
+    if (state_ && state_->thread_id != GetCurrentThreadId()) {
+        return std::unexpected(kernel::Diagnostic{"E_WIN32_THREAD", "Window belongs to another thread", {}});
+    }
     MSG message{};
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
         if (message.message == WM_QUIT) {
@@ -126,6 +137,7 @@ kernel::Result<void> Window::pump()
 
 std::vector<WindowEvent> Window::take_events()
 {
+    if (state_ && state_->thread_id != GetCurrentThreadId()) return {};
     return state_ ? std::exchange(state_->events, {}) : std::vector<WindowEvent>{};
 }
 
