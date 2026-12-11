@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <optional>
 #include <set>
 
@@ -150,6 +151,7 @@ Json recover(const Workspace& workspace)
         const auto& receipt = pending.at("receipt");
         const auto base = pending.at("base_revision").get<std::uint64_t>();
         const auto revision = revision_of(state);
+        // The atomic revision write decides which image to restore after a crash.
         const bool committed = revision == base + 1 && requests.contains(request_id) && requests.at(request_id) == receipt;
         const bool incomplete = revision == base && !requests.contains(request_id);
         if (pending.value("schema_version", 0) != 1 || base == std::numeric_limits<std::uint64_t>::max() || (!committed && !incomplete)) {
@@ -219,6 +221,18 @@ std::set<std::string> module_ids(const Json& lock)
     return lock.at("activation_order").get<std::set<std::string>>();
 }
 
+std::map<std::string, std::pair<std::string, std::string>> native_packages(const Json& lock)
+{
+    std::map<std::string, std::pair<std::string, std::string>> packages;
+    for (const auto& module : lock.at("modules")) {
+        if (module.at("kind") == "native") {
+            packages.emplace(module.at("id").get<std::string>(),
+                std::pair{module.at("version").get<std::string>(), module.at("content_sha256").get<std::string>()});
+        }
+    }
+    return packages;
+}
+
 std::set<std::string> difference(const std::set<std::string>& lhs, const std::set<std::string>& rhs)
 {
     std::set<std::string> values;
@@ -268,15 +282,18 @@ Json make_plan(const ActiveProject& active, const Json& candidate, std::uint64_t
     const auto new_project = sha256(serialized(candidate));
     const auto candidate_lock = sha256(serialized(new_lock));
     const auto identity = sha256(std::to_string(revision) + ':' + old_project + ':' + new_project + ':' + candidate_lock);
-    const auto rebuild = std::ranges::any_of(new_lock.at("modules"), [&](const Json& module) {
-        return module.at("kind") == "native" && added.contains(module.at("id").get_ref<const std::string&>());
-    });
+    const bool rebuild = native_packages(old_lock) != native_packages(new_lock);
+    Json required_actions = {"resolve exact module graph", "validate project references"};
+    if (rebuild) {
+        required_actions.push_back("build the selected native closure");
+    }
+    required_actions.push_back("apply and restart session");
     Json plan{{"schema_version", 1}, {"status", "ready"}, {"plan_id", identity}, {"base_revision", revision},
         {"base_profile", current.at("preset").at("id")}, {"target_profile", candidate.at("preset").at("id")},
         {"base_profile_sha256", old_project}, {"candidate_profile_sha256", new_project}, {"candidate_lock_sha256", candidate_lock},
         {"candidate", candidate}, {"binding_changes", binding_changes(current.at("bindings"), candidate.at("bindings"))},
         {"added_modules", added}, {"removed_modules", removed}, {"minimum_reload_class_at_phase2", rebuild ? "rebuild" : "session"},
-        {"required_actions", {"resolve exact module graph", "validate project references", "apply and restart session"}}};
+        {"required_actions", required_actions}};
     plan["plan_sha256"] = plan_hash(plan);
     return plan;
 }
@@ -289,12 +306,17 @@ Json base_lock(const std::optional<std::string>& old_lock, const ActiveProject& 
 
 } // namespace
 
-Json read_active_project(const fs::path& project_dir)
+ProjectSnapshot snapshot_project(const fs::path& project_dir)
 {
     const Workspace workspace(project_dir);
     const ProjectLease lease(workspace);
-    recover(workspace);
-    return modules::read_document(workspace.project, DocumentKind::project);
+    const auto revision = revision_of(recover(workspace));
+    return {modules::read_document(workspace.project, DocumentKind::project), revision};
+}
+
+Json read_active_project(const fs::path& project_dir)
+{
+    return snapshot_project(project_dir).document;
 }
 
 std::uint64_t project_revision(const fs::path& project_dir)
@@ -304,17 +326,51 @@ std::uint64_t project_revision(const fs::path& project_dir)
     return revision_of(recover(workspace));
 }
 
-Json resolve_active_project(const fs::path& project_dir, const modules::Catalog& catalog, bool publish_lock)
+Json resolve_active_project(const fs::path& project_dir, const modules::Catalog& catalog, bool publish_lock,
+    std::uint64_t* revision)
 {
     const Workspace workspace(project_dir);
     const ProjectLease lease(workspace);
-    recover(workspace);
+    const auto active_revision = revision_of(recover(workspace));
     const auto active = modules::read_document(workspace.project, DocumentKind::project);
     const auto lock = modules::resolve(catalog, active);
     if (publish_lock) {
         modules::write_lock(workspace.lock, lock);
     }
+    if (revision) {
+        *revision = active_revision;
+    }
     return lock;
+}
+
+void publish_build_receipt(const fs::path& project_dir, const modules::Catalog& catalog,
+    std::string_view expected_lock_sha256, const Json& receipt)
+{
+    const Workspace workspace(project_dir);
+    const ProjectLease lease(workspace);
+    const auto active_revision = revision_of(recover(workspace));
+    const auto path = workspace.metadata / "build.json";
+    const auto receipt_revision = receipt.find("revision");
+    const auto receipt_digest = receipt.find("lock_sha256");
+    const bool revision_matches = receipt_revision != receipt.end() && receipt_revision->is_number_integer() &&
+        (receipt_revision->is_number_unsigned() || receipt_revision->get<std::int64_t>() >= 0) &&
+        receipt_revision->get<std::uint64_t>() == active_revision;
+    if (!revision_matches || receipt_digest == receipt.end() || !receipt_digest->is_string() ||
+        receipt_digest->get_ref<const std::string&>() != expected_lock_sha256) {
+        throw ValidationError("E_BUILD_STALE", path_text(path), "Build receipt does not match the current project revision and build input");
+    }
+
+    Json current_lock;
+    try {
+        const auto active = modules::read_document(workspace.project, DocumentKind::project);
+        current_lock = modules::resolve(catalog, active);
+    } catch (const ValidationError& error) {
+        throw ValidationError("E_BUILD_STALE", path_text(path), "Current project no longer resolves: " + std::string(error.what()));
+    }
+    if (sha256(current_lock.dump()) != expected_lock_sha256) {
+        throw ValidationError("E_BUILD_STALE", path_text(path), "Project or selected package content changed while building");
+    }
+    modules::replace_file_atomically(path, serialized(receipt));
 }
 
 Json plan_change(const fs::path& project_dir, const Json& candidate, const modules::Catalog& catalog)

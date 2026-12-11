@@ -134,6 +134,51 @@ void test_apply_guards()
     check(snapshot(fixture.project_path) == active_bytes, "Out-of-band change was overwritten");
 }
 
+void test_native_content_change()
+{
+    Fixture fixture;
+    const auto candidate = candidate_for(fixture.project, 2);
+    const auto original = plan_change(fixture.root, candidate, fixture.catalog);
+    check(original.at("minimum_reload_class_at_phase2") == "session", "A settings-only change did not allow a session restart");
+    maha::modules::replace_file_atomically(fixture.root / "modules" / "maha.fixture" / "native.txt", "changed package bytes");
+    expect_error([&] { apply_change(fixture.root, original, "new-package", fixture.catalog); }, "E_PLAN_CHANGED");
+    const auto revised = plan_change(fixture.root, candidate, fixture.catalog);
+    check(revised.at("minimum_reload_class_at_phase2") == "rebuild", "A native package change did not request a rebuild");
+    check(revised.at("added_modules").empty() && revised.at("removed_modules").empty(), "A content change was reported as a module swap");
+}
+
+void test_snapshot_and_build_publication()
+{
+    Fixture fixture;
+    const auto initial = snapshot_project(fixture.root);
+    check(initial.document == fixture.project && initial.revision == 0, "Unexpected initial snapshot");
+    std::uint64_t revision = 99;
+    const auto lock = resolve_active_project(fixture.root, fixture.catalog, false, &revision);
+    check(revision == initial.revision, "Resolver did not report its project revision");
+    const auto digest = maha::modules::sha256(lock.dump());
+    const Json earlier{{"revision", revision}, {"lock_sha256", digest}, {"build_id", "earlier"}};
+    publish_build_receipt(fixture.root, fixture.catalog, digest, earlier);
+
+    const auto plan = plan_change(fixture.root, fixture.project, fixture.catalog);
+    apply_change(fixture.root, plan, "no-op-revision", fixture.catalog);
+    const auto current_lock = resolve_active_project(fixture.root, fixture.catalog, false, &revision);
+    check(revision == 1 && current_lock == lock, "No-op fixture did not advance revision with unchanged graph");
+    const auto updated = snapshot_project(fixture.root);
+    check(updated.revision == revision && updated.document == initial.document, "Updated snapshot lost its revision or document");
+
+    const Json latest{{"revision", revision}, {"lock_sha256", digest}, {"build_id", "latest"}};
+    publish_build_receipt(fixture.root, fixture.catalog, digest, latest);
+    const auto receipt_path = fixture.root / ".maha" / "build.json";
+    const auto published_bytes = snapshot(receipt_path);
+    check(Json::parse(published_bytes) == latest, "Expected receipt was not published");
+    expect_error([&] { publish_build_receipt(fixture.root, fixture.catalog, digest, earlier); }, "E_BUILD_STALE");
+    check(snapshot(receipt_path) == published_bytes, "Earlier revision overwrote the active receipt");
+
+    maha::modules::replace_file_atomically(fixture.root / "modules" / "maha.fixture" / "native.txt", "changed during build");
+    expect_error([&] { publish_build_receipt(fixture.root, fixture.catalog, digest, latest); }, "E_BUILD_STALE");
+    check(snapshot(receipt_path) == published_bytes, "Stale package graph overwrote the active receipt");
+}
+
 void stop_after_project(ApplyCheckpoint checkpoint)
 {
     if (checkpoint == ApplyCheckpoint::project_replaced) {
@@ -212,6 +257,8 @@ int wmain(int argc, wchar_t** argv)
             return 2;
         }
         test_apply_guards();
+        test_native_content_change();
+        test_snapshot_and_build_publication();
         test_interruption(false);
         test_interruption(true);
         return 0;
