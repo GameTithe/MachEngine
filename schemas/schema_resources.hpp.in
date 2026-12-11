@@ -1,0 +1,9 @@
+#pragma once
+
+#include <string_view>
+
+namespace maha::modules::schema_resources {
+
+@schema_source@
+
+}

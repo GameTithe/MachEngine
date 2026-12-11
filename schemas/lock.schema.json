@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maha.example/spec/v2/lock.schema.json",
+  "title": "Maha resolved module lock",
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"},
+    "version": {"type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"},
+    "hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "build_id": {"type": ["null", "string"], "minLength": 1}
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "status", "engine_api", "engine_build_id", "toolchain_lock_hash", "luau_revision", "project_profile", "target", "input_sha256", "activation_order", "modules", "bindings"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "status": {"enum": ["not_built", "built"]},
+    "engine_api": {"type": "integer", "minimum": 1},
+    "engine_build_id": {"$ref": "#/$defs/build_id"},
+    "toolchain_lock_hash": {"type": ["null", "string"], "pattern": "^[0-9a-f]{64}$"},
+    "luau_revision": {"$ref": "#/$defs/build_id"},
+    "project_profile": {"$ref": "#/$defs/id"},
+    "target": {"enum": ["windows-x64"]},
+    "input_sha256": {"$ref": "#/$defs/hash"},
+    "activation_order": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+    "modules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "version", "kind", "content_sha256", "native_build_id", "selection_reasons"],
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "version": {"$ref": "#/$defs/version"},
+          "kind": {"enum": ["native", "luau", "content"]},
+          "content_sha256": {"$ref": "#/$defs/hash"},
+          "native_build_id": {"$ref": "#/$defs/build_id"},
+          "selection_reasons": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+        }
+      }
+    },
+    "bindings": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/id"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["provider", "contract", "contract_version", "instance_scope"],
+        "properties": {
+          "provider": {"$ref": "#/$defs/id"},
+          "contract": {"$ref": "#/$defs/id"},
+          "contract_version": {"type": "integer", "minimum": 1},
+          "instance_scope": {"enum": ["world", "player", "view", "project"]}
+        }
+      }
+    }
+  }
+}

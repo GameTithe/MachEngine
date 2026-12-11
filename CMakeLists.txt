@@ -5,6 +5,23 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+include(FetchContent)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/toolchain.lock.json" maha_toolchain)
+string(JSON maha_json_url GET "${maha_toolchain}" nlohmann_json url)
+string(JSON maha_json_sha256 GET "${maha_toolchain}" nlohmann_json sha256)
+set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(nlohmann_json
+    URL "${maha_json_url}"
+    URL_HASH "SHA256=${maha_json_sha256}"
+    DOWNLOAD_EXTRACT_TIMESTAMP OFF
+)
+FetchContent_MakeAvailable(nlohmann_json)
+
+add_subdirectory(schemas)
+add_library(maha_catalog STATIC engine/modules/catalog.cpp)
+target_include_directories(maha_catalog PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(maha_catalog PUBLIC nlohmann_json::nlohmann_json PRIVATE maha_schema_resources)
+
 add_library(maha_kernel STATIC engine/kernel/kernel.cpp)
 target_include_directories(maha_kernel PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 
@@ -15,6 +32,9 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(catalog_tests tests/catalog_tests.cpp)
+    target_link_libraries(catalog_tests PRIVATE maha_catalog)
+    add_test(NAME module_catalog COMMAND catalog_tests)
     add_executable(maha_build_smoke tests/build_smoke.cpp)
     add_test(NAME build_smoke COMMAND maha_build_smoke)
     add_executable(kernel_tests tests/kernel_tests.cpp)
