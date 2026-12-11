@@ -18,3 +18,4 @@ ipch/
 /out/
 /CMakeUserPresets.json
 /reports/doctor.json
+.maha/

@@ -47,13 +47,23 @@ if(maha_module_count GREATER 0)
         string(JSON kind GET "${maha_selected_lock}" modules ${index} kind)
         string(JSON id GET "${maha_selected_lock}" modules ${index} id)
         if(kind STREQUAL "native")
-            if(NOT id STREQUAL "maha.foundation.lifecycle")
+            if(NOT id MATCHES "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$")
+                message(FATAL_ERROR "Invalid native module ID: ${id}")
+            endif()
+            string(REPLACE "_" "_u" encoded "${id}")
+            string(REPLACE "." "_d" encoded "${encoded}")
+            set(native_target "MahaModule_${encoded}")
+            set(native_directory "${CMAKE_CURRENT_SOURCE_DIR}/modules/${id}")
+            if(NOT EXISTS "${native_directory}/CMakeLists.txt")
                 message(FATAL_ERROR "Native module implementation is unavailable: ${id}")
             endif()
-            if(NOT TARGET MahaModule_maha_dfoundation_dlifecycle)
-                add_subdirectory(modules/maha.foundation.lifecycle)
+            if(NOT TARGET "${native_target}")
+                add_subdirectory("${native_directory}")
             endif()
-            list(APPEND maha_selected_native_targets MahaModule_maha_dfoundation_dlifecycle)
+            if(NOT TARGET "${native_target}")
+                message(FATAL_ERROR "Native package does not define ${native_target}")
+            endif()
+            list(APPEND maha_selected_native_targets "${native_target}")
         endif()
     endforeach()
 endif()
@@ -71,6 +81,23 @@ target_link_libraries(maha_registry PUBLIC maha_module_host PRIVATE ${maha_selec
 if(WIN32)
     add_library(maha_platform_win32 STATIC engine/platform/win32/window.cpp)
     target_link_libraries(maha_platform_win32 PUBLIC maha_kernel PRIVATE user32)
+
+    add_library(maha_commands STATIC engine/commands/project.cpp engine/commands/launch.cpp)
+    target_link_libraries(maha_commands PUBLIC maha_journal maha_kernel)
+    target_compile_definitions(maha_commands PRIVATE
+        "MAHA_SOURCE_ROOT=\"${CMAKE_CURRENT_SOURCE_DIR}\""
+        "MAHA_CMAKE_COMMAND=\"${CMAKE_COMMAND}\""
+    )
+
+    add_executable(maha apps/cli/main.cpp)
+    target_link_libraries(maha PRIVATE maha_commands)
+    target_compile_definitions(maha PRIVATE "MAHA_SOURCE_ROOT=\"${CMAKE_CURRENT_SOURCE_DIR}\"")
+
+    add_executable(maha_foundation_player apps/player/foundation_main.cpp)
+    target_link_libraries(maha_foundation_player PRIVATE maha_registry maha_catalog)
+    set_target_properties(maha_foundation_player PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/artifacts/$<CONFIG>"
+    )
 endif()
 
 include(CTest)
@@ -82,6 +109,10 @@ if(BUILD_TESTING)
         add_executable(journal_tests tests/journal_tests.cpp)
         target_link_libraries(journal_tests PRIVATE maha_journal)
         add_test(NAME change_journal COMMAND journal_tests)
+        add_test(NAME commands_cli COMMAND "${CMAKE_COMMAND}"
+            "-DMAHA_CLI=$<TARGET_FILE:maha>" "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/commands_cli.cmake")
+        set_tests_properties(commands_cli PROPERTIES TIMEOUT 300)
     endif()
     add_executable(catalog_tests tests/catalog_tests.cpp)
     target_link_libraries(catalog_tests PRIVATE maha_catalog)
