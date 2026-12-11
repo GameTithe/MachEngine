@@ -47,7 +47,12 @@ jobs:
 
           async function request(url, service, options = {}) {
             const response = await fetch(url, { ...options, signal: AbortSignal.timeout(120_000) });
-            if (!response.ok) throw new Error(service + ' returned HTTP ' + response.status);
+            if (!response.ok) {
+              const details = service === 'OpenAI' ? await response.json().catch(() => null) : null;
+              const code = details?.error?.code;
+              const suffix = /^[a-z_]{1,64}$/.test(code ?? '') ? ' (' + code + ')' : '';
+              throw new Error(service + ' returned HTTP ' + response.status + suffix);
+            }
             return response.json();
           }
 
