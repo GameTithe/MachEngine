@@ -1,0 +1,6 @@
+{
+  "modules": [
+    {"id": "maha.foundation.lifecycle", "kind": "native"}
+  ],
+  "activation_order": ["maha.foundation.lifecycle"]
+}

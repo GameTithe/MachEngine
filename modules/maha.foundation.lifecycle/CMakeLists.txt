@@ -1,0 +1,4 @@
+add_library(MahaModule_maha_dfoundation_dlifecycle STATIC src/lifecycle.cpp)
+target_include_directories(MahaModule_maha_dfoundation_dlifecycle PRIVATE "${PROJECT_SOURCE_DIR}")
+target_compile_features(MahaModule_maha_dfoundation_dlifecycle PRIVATE cxx_std_23)
+set_target_properties(MahaModule_maha_dfoundation_dlifecycle PROPERTIES CXX_EXTENSIONS OFF)
