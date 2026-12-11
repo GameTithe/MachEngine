@@ -41,6 +41,7 @@ struct Catalog {
 
 Catalog load_catalog(const std::filesystem::path& root);
 Json read_document(const std::filesystem::path& path, DocumentKind kind);
+Json parse_document(std::string_view input, DocumentKind kind, std::string_view source = {});
 void validate_document(const Json& document, DocumentKind kind, std::string_view source = {});
 
 } // namespace maha::modules

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <fstream>
+#include <iterator>
 #include <regex>
 #include <set>
 #include <utility>
@@ -260,8 +261,11 @@ struct ParseFrame {
     std::size_t next_index = 0;
 };
 
-Json read_json(std::istream& input, std::string_view source)
+Json read_json(std::string_view input, std::string_view source)
 {
+    if (input.find('\0') != std::string_view::npos) {
+        fail("E_JSON", source, "", "unexpected zero byte in JSON input");
+    }
     std::vector<ParseFrame> stack;
     const auto track_keys = [&stack, source](int, Json::parse_event_t event, Json& value) {
         using Event = Json::parse_event_t;
@@ -296,9 +300,7 @@ Json read_json(std::istream& input, std::string_view source)
         return true;
     };
     try {
-        auto result = Json::parse(input, track_keys);
-        if (input.bad()) fail("E_CATALOG_IO", source, "", "cannot read document");
-        return result;
+        return Json::parse(input, track_keys);
     } catch (const Json::exception& error) {
         fail("E_JSON", source, "", error.what());
     }
@@ -345,7 +347,14 @@ Json read_document(const fs::path& path, DocumentKind kind)
     const auto source = source_name(path);
     std::ifstream stream(path, std::ios::binary);
     if (!stream) fail("E_CATALOG_IO", source, "", "cannot open document");
-    auto document = read_json(stream, source);
+    const std::string input{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+    if (stream.bad()) fail("E_CATALOG_IO", source, "", "cannot read document");
+    return parse_document(input, kind, source);
+}
+
+Json parse_document(std::string_view input, DocumentKind kind, std::string_view source)
+{
+    auto document = read_json(input, source);
     validate_document(document, kind, source);
     return document;
 }

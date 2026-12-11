@@ -60,6 +60,11 @@ void check_shapes()
 {
     const auto valid = module("test.valid");
     validate_document(valid, DocumentKind::module);
+    require(maha::modules::parse_document(valid.dump(), DocumentKind::module) == valid,
+            "in-memory module document did not round-trip");
+    const auto bytes_with_trailing_data = valid.dump() + std::string("\0more", 5);
+    expect_error([&] { maha::modules::parse_document(bytes_with_trailing_data, DocumentKind::module, "input"); },
+                 "E_JSON", "input#/");
 
     auto bad = valid;
     bad["schema_version"] = 2;
