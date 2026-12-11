@@ -1,0 +1,19 @@
+# Visual Studio user settings and caches
+.vs/
+ipch/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.VC.db
+*.VC.opendb
+
+# Visual Studio build output
+/[Dd]ebug/
+/[Rr]elease/
+/[Xx]64/
+/[Xx]86/
+
+# CMake build output and local presets
+/out/
+/CMakeUserPresets.json
