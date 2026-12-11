@@ -1,0 +1,40 @@
+#pragma once
+
+#include "engine/kernel/kernel.hpp"
+
+#include <chrono>
+#include <memory>
+#include <string_view>
+#include <vector>
+
+namespace maha::platform {
+
+enum class EventKind { opened, focus_gained, focus_lost, resized, close_requested, closed };
+
+struct WindowEvent {
+    EventKind kind;
+    std::chrono::steady_clock::time_point time;
+    int width{};
+    int height{};
+};
+
+class Window {
+public:
+    static kernel::Result<Window> create(std::wstring_view title, int width, int height, bool visible = true);
+    Window(Window&&) noexcept;
+    Window& operator=(Window&&) noexcept;
+    ~Window();
+    bool open() const;
+    void* native_handle() const;
+    kernel::Result<void> request_close();
+    kernel::Result<void> pump();
+    std::vector<WindowEvent> take_events();
+private:
+    struct State;
+    explicit Window(std::unique_ptr<State> state);
+    std::unique_ptr<State> state_;
+};
+
+std::chrono::steady_clock::time_point monotonic_now();
+
+}
