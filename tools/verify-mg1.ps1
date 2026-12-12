@@ -250,6 +250,7 @@ try {
     $originalProfile = [IO.File]::ReadAllBytes($projectProfile)
     $initialProfileHash = Get-Sha256 $projectProfile
     $initialLockHash = Get-Sha256 $projectLock
+    $initialLock = Read-Json $projectLock
     $build = (Invoke-Maha 'shipping-build' @('build', '--project', $project, '--configuration', 'shipping') -TimeoutSeconds 900).result
     Assert-Equal $build.configuration 'shipping' 'Shipping configuration'
     Assert-Equal $build.revision 0 'original Shipping build revision'
@@ -421,7 +422,8 @@ try {
         $actualProfile = Read-Json $projectProfile
         Assert-Equal ($actualProfile | ConvertTo-Json -Depth 64 -Compress) ($expectedProfile | ConvertTo-Json -Depth 64 -Compress) 'actual project changed only movement speed'
         $journal = Out-Path $ask.result.journal
-        Assert-Equal $journal (Join-Path $project ".maha/ask/$requestHash/journal.json") 'journal path matches this request'
+        $expectedJournal = Out-Path (Join-Path $project ".maha/ask/$requestHash/journal.json")
+        Assert-True ($journal -ieq $expectedJournal) 'journal path matches this request'
         $journalEvidence = Read-Json $journal
         Assert-Equal $journalEvidence.status 'succeeded' 'durable request journal succeeded'
         Assert-Equal $journalEvidence.provider.thread_id $provider.thread_id 'durable journal ties to the same provider thread'
@@ -439,7 +441,34 @@ try {
     Start-Check 'final_integrity'
     Assert-Equal (Get-SourceHead) $head 'source commit remains consistent'
     Assert-Equal (Get-Sha256 $scenePath) (Get-Sha256 $sceneFixture) 'project scene restored'
-    Assert-Equal (Get-Sha256 $projectLock) $initialLockHash 'module selection preserved'
+    if ($LiveCodex) {
+        $validated = Invoke-Maha 'final-project-validation' @('project', 'validate', '--project', $project)
+        $activeLock = Read-Json $projectLock
+        $activeLockHash = Get-Sha256 $projectLock
+        Assert-Equal $validated.project_revision 3 'validation sees the committed movement revision'
+        Assert-Equal ($activeLock | ConvertTo-Json -Depth 64 -Compress) `
+            ($validated.result | ConvertTo-Json -Depth 64 -Compress) 'active lock matches fresh resolution'
+        $revisionState = Read-Json (Join-Path $project '.maha/revision.json')
+        $nativeReceipt = $revisionState.requests["maha-ask:$requestHash"].reply
+        Assert-Equal $nativeReceipt.revision 3 'native receipt records the committed movement revision'
+        Assert-Equal $nativeReceipt.lock_sha256 $activeLockHash 'native receipt seals the active lock bytes'
+        Assert-Sha256 $initialLock.input_sha256 'original resolver input hash'
+        Assert-Sha256 $activeLock.input_sha256 'new resolver input hash'
+        Assert-True ($activeLock.input_sha256 -cne $initialLock.input_sha256) 'resolver input hash reflects the speed change'
+        Assert-Equal $builtLock.input_sha256 $initialLock.input_sha256 'Shipping built lock retains the original resolver input hash'
+        [void]$activeLock.Remove('input_sha256')
+        [void]$initialLock.Remove('input_sha256')
+        Assert-Equal ($activeLock | ConvertTo-Json -Depth 64 -Compress) `
+            ($initialLock | ConvertTo-Json -Depth 64 -Compress) 'every other lock field is preserved'
+        [IO.File]::Copy($projectLock, (Out-Path 'active.lock.json'))
+        $report.identity.active_lock_sha256 = $activeLockHash
+        $report.artifacts.active_lock = 'active.lock.json'
+        $report.artifacts.final_project_validation = 'final-project-validation.reply.json'
+    } else {
+        Assert-Equal (Get-Sha256 $projectLock) $initialLockHash 'project lock bytes preserved'
+    }
+    $packagedLock = Out-Path (Join-Path $shipping.artifacts.package 'modules.lock.json')
+    Assert-Equal (Get-Sha256 $packagedLock) $build.built_lock_sha256 'standalone package preserves the original built lock'
     Assert-BuildPreserved
     Pass-Check
 
