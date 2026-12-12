@@ -40,7 +40,7 @@ field("${replay}" passed status)
 
 file(READ "${MAHA_SOURCE}/tests/fixtures/physics_arena/character.preset.json" preset)
 string(JSON preset SET "${preset}" modules 3 "{\"id\":\"maha.control.look\",\"version\":\"0.1.0\"}")
-foreach(module IN ITEMS maha.camera.first_person maha.aim.camera_ray maha.combat.melee)
+foreach(module IN ITEMS maha.camera.first_person maha.aim.camera_ray maha.combat.melee maha.navigation.grid)
     string(JSON slot LENGTH "${preset}" modules)
     string(JSON preset SET "${preset}" modules "${slot}" "{\"id\":\"${module}\",\"version\":\"0.1.0\"}")
 endforeach()
@@ -76,6 +76,11 @@ field("${original}" 0 result combat actors 1 health)
 field("${original}" 67 result combat actors 0 cooldown_until)
 field("${original}" 0 result combat dropped_events)
 field("${original}" combat_update result api callbacks 0 name)
+string(JSON nav_trace TYPE "${original}" result navigation_trace)
+string(JSON api_functions GET "${original}" result api functions)
+if(NOT nav_trace STREQUAL "ARRAY" OR NOT api_functions MATCHES "ctx\\.navigation\\.findPath")
+    message(FATAL_ERROR "The combat Player did not preserve the selected typed navigation API.")
+endif()
 field("${original}" 60 result capture_tick)
 field("${original}" 0 result gpu errors)
 field("${original}" "60000000-0000-4000-8000-000000000001" result render_snapshot mesh_draws 0 entity)
@@ -180,7 +185,8 @@ set(report "{
   \"native_replay\": ${replay},
   \"player_combat\": ${original_combat},
   \"checks\": {\"normal_player\": \"passed\", \"candidate_rejected\": \"passed\", \"previous_revision_reexecuted\": \"passed\",
-    \"gpu_pose_actor_isolated\": \"passed\", \"gpu_pose_skeleton_mismatch_falls_back\": \"passed\"},
+    \"typed_navigation_and_combat\": \"passed\", \"gpu_pose_actor_isolated\": \"passed\",
+    \"gpu_pose_skeleton_mismatch_falls_back\": \"passed\"},
   \"artifacts\": {\"normal_run\": \"original.json\", \"failed_candidate\": \"rejected.json\", \"failure_log\": \"rejected-player.log\",
     \"recovery_run\": \"repeated.json\", \"combat_capture\": \"combat-60.bmp\", \"mismatched_rig\": \"mismatched.json\",
     \"mismatched_rig_capture\": \"mismatched-rig-12.bmp\"}
