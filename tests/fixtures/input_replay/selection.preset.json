@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "id": "input.replay",
+  "version": "0.1.0",
+  "target": "windows-x64",
+  "modules": [
+    { "id": "maha.script.luau", "version": "0.1.0" },
+    { "id": "maha.control.top_down", "version": "0.1.0" }
+  ],
+  "bindings": {
+    "control.player": "maha.control.top_down"
+  },
+  "settings": { "simulation_hz": 60 },
+  "acceptance_suite": ["T-M2-01"],
+  "verification": {
+    "status": "unverified",
+    "engine_build_id": null,
+    "graph_sha256": null,
+    "evidence": []
+  }
+}
