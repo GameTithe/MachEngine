@@ -52,10 +52,13 @@ try {
     ModuleHost host{registered};
     const bool started = host.start(modules);
     constexpr std::string_view luau_module = "maha.script.luau";
+    constexpr std::string_view physics_module = "maha.physics.jolt";
     const bool has_luau = std::ranges::find(modules, luau_module) != modules.end();
-    const bool inspected = started && (has_luau
+    const bool has_physics = std::ranges::find(modules, physics_module) != modules.end();
+    const bool physics_ready = !has_physics || (started && host.invoke(host.owner_of(physics_module), "physics.query"));
+    const bool inspected = started && physics_ready && (has_luau
         ? host.invoke(host.owner_of(luau_module), "script.runtime")
-        : host.invoke("foundation.lifecycle"));
+        : (has_physics || host.invoke("foundation.lifecycle")));
 
     Json result = Json::object();
     if (started && primitive) {
