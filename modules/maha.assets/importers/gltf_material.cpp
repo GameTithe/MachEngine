@@ -170,16 +170,25 @@ void add_variants(Json& materials, const Json& source, std::size_t default_index
             fail("E_ASSET_STYLE", material_path, "Toon override has an unknown or duplicate material index");
         }
         const auto& toon = entry.at("toon");
-        double previous = -1;
-        for (const auto& threshold : toon.at("bands")) {
+        const auto& thresholds = toon.at("bands");
+        if (thresholds.empty() || thresholds.size() > 7) {
+            fail("E_ASSET_STYLE", material_path, "Toon requires one to seven thresholds");
+        }
+        float previous = 0;
+        for (const auto& threshold : thresholds) {
             const auto value = threshold.get<double>();
-            if (!unit(value) || value <= previous) fail("E_ASSET_STYLE", material_path, "Toon bands must increase within [0, 1]");
-            previous = value;
+            if (!(value > 0 && value < 1)) fail("E_ASSET_STYLE", material_path, "Toon bands must stay within (0, 1)");
+            const auto gpu_value = static_cast<float>(value);
+            if (!(gpu_value > previous && gpu_value < 1)) {
+                fail("E_ASSET_STYLE", material_path, "Toon bands must stay distinct within (0, 1) in GPU precision");
+            }
+            previous = gpu_value;
         }
         for (const auto& channel : toon.at("shadow_color")) {
             if (!unit(channel.get<double>())) fail("E_ASSET_STYLE", material_path, "Toon shadow color must be linear [0, 1]");
         }
-        if (!std::isfinite(toon.at("outline_width").get<double>())) fail("E_ASSET_STYLE", material_path, "Invalid toon outline width");
+        const auto outline_width = toon.at("outline_width").get<double>();
+        if (!(outline_width >= 0 && outline_width <= 8)) fail("E_ASSET_STYLE", material_path, "Toon outlines use [0, 8] pixels");
         materials[index]["variants"]["toon"] = toon;
     }
 }

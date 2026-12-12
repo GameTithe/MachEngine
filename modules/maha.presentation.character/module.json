@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "id": "maha.presentation.character",
+  "version": "0.1.0",
+  "kind": "native",
+  "scope": "runtime",
+  "engine_api": 1,
+  "platforms": ["windows-x64"],
+  "provides": [{"contract": "presentation.character", "version": 1}],
+  "requires": [
+    {"contract": "animation.pose", "version": 1},
+    {"contract": "render.submission", "version": 1}
+  ],
+  "dependencies": [
+    {"id": "maha.animation", "version": "0.1.0"},
+    {"id": "maha.render.core", "version": "0.1.0"}
+  ],
+  "conflicts": [],
+  "schemas": {"character_presentation": 1},
+  "reload": {"configuration": "session", "implementation": "rebuild", "state": "session"},
+  "tests": ["T-M2-03"],
+  "implementation_status": "implemented"
+}

@@ -1,0 +1,8 @@
+#pragma once
+
+#include <string_view>
+
+namespace maha::toon::detail {
+inline constexpr std::string_view material_shader = R"MAHA_TOON(@toon_material@)MAHA_TOON";
+inline constexpr std::string_view outline_shader = R"MAHA_TOON(@toon_outline@)MAHA_TOON";
+}

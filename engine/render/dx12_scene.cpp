@@ -5,6 +5,7 @@
 #include "engine/render/dx12_scene.hpp"
 #include "engine/contracts/primitive_mesh.hpp"
 #include "engine/render/dx12_scene_shaders.hpp"
+#include "engine/render/toon_material.hpp"
 
 #include <d3d12shader.h>
 #include <d3dcompiler.h>
@@ -27,9 +28,12 @@ using Resource = ComPtr<ID3D12Resource>;
 constexpr DXGI_FORMAT linear_color = DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr DXGI_FORMAT output_color = DXGI_FORMAT_R8G8B8A8_UNORM;
 constexpr DXGI_FORMAT depth_format = DXGI_FORMAT_D32_FLOAT;
+constexpr DXGI_FORMAT mask_format = DXGI_FORMAT_R16G16_UINT;
 constexpr unsigned shadow_size = 512;
-constexpr unsigned srv_per_draw = 6;
-constexpr unsigned samplers_per_draw = 5;
+constexpr unsigned material_textures = 5;
+constexpr unsigned srv_per_draw = 9;
+constexpr unsigned samplers_per_draw = 6;
+constexpr unsigned resolve_srv_count = 4;
 constexpr unsigned max_draws = 256;
 constexpr unsigned skin_group = 64;
 constexpr float scene_background[4]{0.07F, 0.10F, 0.16F, 1.0F};
@@ -128,10 +132,11 @@ struct DrawConstants {
     std::array<float, 4> base_color, tint, emission_and_cutoff, surface;
     std::array<std::uint32_t, 4> uv_sets, material_flags;
     std::array<float, 4> auxiliary;
+    std::array<float, 4> camera_exposure, light_direction_lux, toon_thresholds0, toon_thresholds1, toon_shadow, object_and_style;
 };
 
 static_assert(sizeof(RenderVertex) == 104);
-static_assert(sizeof(DrawConstants) == 368);
+static_assert(sizeof(DrawConstants) == 464);
 
 const std::array<D3D12_INPUT_ELEMENT_DESC, 6> inputs{{
     {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(RenderVertex, position), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
@@ -162,7 +167,8 @@ void verify_shader(ID3DBlob* bytecode, bool vertex, bool require_full_input, uns
         if (binding.Type == D3D_SIT_CBUFFER && binding.BindPoint == 0 && std::string_view(binding.Name) == "DrawParameters") {
             constants = true;
         } else if (vertex || !((binding.Type == D3D_SIT_TEXTURE && binding.BindPoint < srv_per_draw
-            && binding.Dimension == D3D_SRV_DIMENSION_TEXTURE2D)
+            && binding.Dimension == (binding.BindPoint == 6 || binding.BindPoint == 7
+                ? D3D_SRV_DIMENSION_TEXTURECUBE : D3D_SRV_DIMENSION_TEXTURE2D))
             || (binding.Type == D3D_SIT_SAMPLER && binding.BindPoint < samplers_per_draw))) {
             fail("E_DX12_SHADER_LAYOUT", "Scene shader uses a register outside the material layout", binding.Name);
         }
@@ -171,7 +177,8 @@ void verify_shader(ID3DBlob* bytecode, bool vertex, bool require_full_input, uns
         auto* buffer = reflection->GetConstantBufferByName("DrawParameters");
         D3D12_SHADER_BUFFER_DESC buffer_desc{};
         constexpr std::array variables{"world_to_clip", "world_to_light", "normal_transform", "object_to_world",
-            "base_color", "tint", "emission_and_cutoff", "surface", "uv_sets", "material_flags", "auxiliary"};
+            "base_color", "tint", "emission_and_cutoff", "surface", "uv_sets", "material_flags", "auxiliary",
+            "camera_exposure", "light_direction_lux", "toon_thresholds0", "toon_thresholds1", "toon_shadow", "object_and_style"};
         if (FAILED(buffer->GetDesc(&buffer_desc)) || buffer_desc.Size != sizeof(DrawConstants)
             || buffer_desc.Variables != variables.size()) {
             fail("E_DX12_SHADER_LAYOUT", "DrawParameters size or field count does not match the CPU packet");
@@ -239,6 +246,8 @@ struct Programs {
     ComPtr<ID3D12RootSignature> material_root, resolve_root, skin_root;
     std::array<ComPtr<ID3D12PipelineState>, 3> geometry, shadow;
     ComPtr<ID3D12PipelineState> resolve, skin;
+    bool requires_ibl{};
+    bool requires_toon{};
 };
 
 CompiledGraph validate_scene_graph(const RenderGraph& graph)
@@ -266,17 +275,62 @@ CompiledGraph validate_scene_graph(const RenderGraph& graph)
     return std::move(*compiled);
 }
 
-std::shared_ptr<Programs> create_programs(ID3D12Device* device, const RenderGraph& graph, std::string_view source)
+std::string shader_with_section(std::string_view shader, std::string_view start, std::string_view end,
+    std::string_view section)
+{
+    if (section.empty()) return std::string(shader);
+    const auto from = shader.find(start) + start.size();
+    const auto to = shader.find(end, from);
+    std::string result(shader.substr(0, from));
+    result += '\n';
+    result += section;
+    result += '\n';
+    result += shader.substr(to);
+    return result;
+}
+
+void verify_resolve(ID3DBlob* bytecode)
+{
+    ComPtr<ID3D12ShaderReflection> reflection;
+    D3D12_SHADER_DESC desc{};
+    if (FAILED(D3DReflect(bytecode->GetBufferPointer(), bytecode->GetBufferSize(), IID_PPV_ARGS(&reflection)))
+        || FAILED(reflection->GetDesc(&desc)) || desc.OutputParameters != 1) {
+        fail("E_DX12_SHADER_LAYOUT", "SDR resolve shader has an invalid output layout");
+    }
+    for (unsigned i = 0; i < desc.BoundResources; ++i) {
+        D3D12_SHADER_INPUT_BIND_DESC binding{};
+        if (FAILED(reflection->GetResourceBindingDesc(i, &binding)) || binding.Space != 0 || binding.BindCount != 1) {
+            fail("E_DX12_SHADER_LAYOUT", "SDR resolve shader has an unsupported binding range");
+        }
+        if (binding.Type == D3D_SIT_TEXTURE && binding.BindPoint < resolve_srv_count
+            && binding.Dimension == D3D_SRV_DIMENSION_TEXTURE2D) continue;
+        if (binding.Type == D3D_SIT_CBUFFER && binding.BindPoint == 0
+            && std::string_view(binding.Name) == "ResolveParameters") {
+            D3D12_SHADER_BUFFER_DESC constants{};
+            if (SUCCEEDED(reflection->GetConstantBufferByName(binding.Name)->GetDesc(&constants))
+                && constants.Size == 16 && constants.Variables == 1) continue;
+        }
+        fail("E_DX12_SHADER_LAYOUT", "SDR resolve shader uses a register outside the output layout", binding.Name);
+    }
+}
+
+std::shared_ptr<Programs> create_programs(ID3D12Device* device, const RenderGraph& graph, std::string_view source,
+    SceneStyleShaders style)
 {
     auto result = std::make_shared<Programs>();
     result->graph = validate_scene_graph(graph);
-    if (source.empty()) source = scene_shader;
+    result->requires_ibl = style.requires_ibl;
+    result->requires_toon = style.requires_toon;
+    auto styled = shader_with_section(scene_shader, "// MAHA_SURFACE_START", "// MAHA_SURFACE_END", style.material);
+    if (style.requires_toon) styled.insert(0, "#define MAHA_OBJECT_MASK 1\n");
+    if (source.empty()) source = styled;
+    const auto color_targets = style.requires_toon ? 3u : 2u;
     const auto vertex = compile(source, "geometry_vertex", "vs_5_1");
     const auto pixel = compile(source, "geometry_pixel", "ps_5_1");
     const auto shadow_vertex = compile(source, "shadow_vertex", "vs_5_1");
     const auto shadow_pixel = compile(source, "shadow_pixel", "ps_5_1");
     verify_shader(vertex.Get(), true, true, 0);
-    verify_shader(pixel.Get(), false, false, 2);
+    verify_shader(pixel.Get(), false, false, color_targets);
     verify_shader(shadow_vertex.Get(), true, false, 0);
     verify_shader(shadow_pixel.Get(), false, false, 0);
     const D3D12_DESCRIPTOR_RANGE resources{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, srv_per_draw, 0, 0, 0};
@@ -292,15 +346,16 @@ std::shared_ptr<Programs> create_programs(ID3D12Device* device, const RenderGrap
 
     auto scene = pipeline_desc(result->material_root.Get(), vertex.Get(), pixel.Get());
     scene.InputLayout = {inputs.data(), static_cast<UINT>(inputs.size())};
-    scene.NumRenderTargets = 2;
+    scene.NumRenderTargets = color_targets;
     scene.RTVFormats[0] = scene.RTVFormats[1] = linear_color;
+    if (style.requires_toon) scene.RTVFormats[2] = mask_format;
     scene.DSVFormat = depth_format;
     scene.DepthStencilState.DepthEnable = TRUE;
     auto shadow = scene;
     shadow.VS = {shadow_vertex->GetBufferPointer(), shadow_vertex->GetBufferSize()};
     shadow.PS = {shadow_pixel->GetBufferPointer(), shadow_pixel->GetBufferSize()};
     shadow.NumRenderTargets = 0;
-    shadow.RTVFormats[0] = shadow.RTVFormats[1] = DXGI_FORMAT_UNKNOWN;
+    shadow.RTVFormats[0] = shadow.RTVFormats[1] = shadow.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
     for (unsigned i = 0; i < result->geometry.size(); ++i) {
         scene.RasterizerState.CullMode = shadow.RasterizerState.CullMode = i == 0 ? D3D12_CULL_MODE_NONE : D3D12_CULL_MODE_BACK;
         scene.RasterizerState.FrontCounterClockwise = shadow.RasterizerState.FrontCounterClockwise = i == 2;
@@ -310,14 +365,18 @@ std::shared_ptr<Programs> create_programs(ID3D12Device* device, const RenderGrap
             "create shadow graphics pipeline", "E_DX12_PSO");
     }
 
-    const D3D12_DESCRIPTOR_RANGE hdr{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
-    D3D12_ROOT_PARAMETER resolve_parameter{};
-    resolve_parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    resolve_parameter.DescriptorTable = {1, &hdr};
-    resolve_parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    result->resolve_root = root_signature(device, std::span{&resolve_parameter, 1}, D3D12_ROOT_SIGNATURE_FLAG_NONE);
-    const auto resolve_vs = compile(scene_resolve_shader, "resolve_vertex", "vs_5_1");
-    const auto resolve_ps = compile(scene_resolve_shader, "resolve_pixel", "ps_5_1");
+    const D3D12_DESCRIPTOR_RANGE resolve_inputs{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, resolve_srv_count, 0, 0, 0};
+    std::array<D3D12_ROOT_PARAMETER, 2> resolve_parameters{};
+    resolve_parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    resolve_parameters[0].DescriptorTable = {1, &resolve_inputs};
+    resolve_parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    resolve_parameters[1].Constants = {0, 0, 4};
+    resolve_parameters[0].ShaderVisibility = resolve_parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    result->resolve_root = root_signature(device, resolve_parameters, D3D12_ROOT_SIGNATURE_FLAG_NONE);
+    const auto resolve_source = shader_with_section(scene_resolve_shader, "// MAHA_RESOLVE_START", "// MAHA_RESOLVE_END", style.resolve);
+    const auto resolve_vs = compile(resolve_source, "resolve_vertex", "vs_5_1");
+    const auto resolve_ps = compile(resolve_source, "resolve_pixel", "ps_5_1");
+    verify_resolve(resolve_ps.Get());
     auto resolve = pipeline_desc(result->resolve_root.Get(), resolve_vs.Get(), resolve_ps.Get());
     resolve.NumRenderTargets = 1;
     resolve.RTVFormats[0] = output_color;
@@ -344,14 +403,14 @@ std::shared_ptr<Programs> create_programs(ID3D12Device* device, const RenderGrap
 
 struct Targets {
     unsigned width, height;
-    Resource hdr, normal, depth, shadow;
+    Resource hdr, normal, mask, depth, shadow;
     ComPtr<ID3D12DescriptorHeap> rtvs, dsvs;
 };
 
 Targets create_targets(ID3D12Device* device, unsigned width, unsigned height)
 {
     Targets result{width, height};
-    result.rtvs = descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 2);
+    result.rtvs = descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 3);
     result.dsvs = descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2);
     D3D12_CLEAR_VALUE color{};
     color.Format = linear_color;
@@ -361,8 +420,13 @@ Targets create_targets(ID3D12Device* device, unsigned width, unsigned height)
     std::copy_n(clear_normal, 4, color.Color);
     result.normal = create_resource(device, texture(width, height, linear_color, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET),
         D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_HEAP_TYPE_DEFAULT, &color);
+    color = {};
+    color.Format = mask_format;
+    result.mask = create_resource(device, texture(width, height, mask_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET),
+        D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_HEAP_TYPE_DEFAULT, &color);
     device->CreateRenderTargetView(result.hdr.Get(), nullptr, cpu_descriptor(device, result.rtvs.Get(), 0));
     device->CreateRenderTargetView(result.normal.Get(), nullptr, cpu_descriptor(device, result.rtvs.Get(), 1));
+    device->CreateRenderTargetView(result.mask.Get(), nullptr, cpu_descriptor(device, result.rtvs.Get(), 2));
     D3D12_CLEAR_VALUE depth{depth_format};
     depth.DepthStencil = {1, 0};
     constexpr auto depth_flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
@@ -379,12 +443,17 @@ Targets create_targets(ID3D12Device* device, unsigned width, unsigned height)
 struct GpuDraw {
     Resource vertices, indices, constants, palette, skinned;
     unsigned vertex_count{}, index_count{}, rasterizer{};
-    bool cast_shadows{};
+    bool visible{}, cast_shadows{};
 };
 
 struct TextureUpload {
     Resource resource, staging;
     std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> layout;
+};
+
+struct IblUpload {
+    std::shared_ptr<const RenderIbl> source;
+    std::array<TextureUpload, 3> maps;
 };
 
 Resource upload_bytes(ID3D12Device* device, std::span<const std::byte> bytes)
@@ -415,12 +484,10 @@ bool valid_texture(const RenderTexture& source)
     return true;
 }
 
-TextureUpload upload_texture(ID3D12Device* device, const RenderTexture& source)
+TextureUpload upload_texture(ID3D12Device* device, const D3D12_RESOURCE_DESC& desc,
+    std::span<const std::span<const std::byte>> planes, std::size_t pixel_size)
 {
-    const auto& first = source.mips.front();
-    const auto count = static_cast<UINT>(source.mips.size());
-    const auto format = source.srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : output_color;
-    const auto desc = texture(first.width, first.height, format, D3D12_RESOURCE_FLAG_NONE, static_cast<UINT16>(count));
+    const auto count = static_cast<UINT>(planes.size());
     TextureUpload result;
     result.layout.resize(count);
     UINT64 bytes{};
@@ -432,26 +499,51 @@ TextureUpload upload_texture(ID3D12Device* device, const RenderTexture& source)
     const D3D12_RANGE unread{0, 0};
     check(device, result.staging->Map(0, &unread, &mapped), "map texture staging");
     for (unsigned i = 0; i < count; ++i) {
-        const auto& mip = source.mips[i];
         const auto& layout = result.layout[i];
         auto* dst = static_cast<std::byte*>(mapped) + layout.Offset;
-        const auto row_bytes = static_cast<std::size_t>(mip.width) * 4;
-        for (unsigned y = 0; y < mip.height; ++y) {
-            std::memcpy(dst + static_cast<std::size_t>(y) * layout.Footprint.RowPitch, mip.rgba.data() + y * row_bytes, row_bytes);
+        const auto row_bytes = static_cast<std::size_t>(layout.Footprint.Width) * pixel_size;
+        for (unsigned y = 0; y < layout.Footprint.Height; ++y) {
+            std::memcpy(dst + static_cast<std::size_t>(y) * layout.Footprint.RowPitch,
+                planes[i].data() + y * row_bytes, row_bytes);
         }
     }
     result.staging->Unmap(0, nullptr);
     return result;
 }
 
+TextureUpload upload_texture(ID3D12Device* device, const RenderTexture& source)
+{
+    const auto& first = source.mips.front();
+    const auto format = source.srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : output_color;
+    const auto desc = texture(first.width, first.height, format, D3D12_RESOURCE_FLAG_NONE,
+        static_cast<UINT16>(source.mips.size()));
+    std::vector<std::span<const std::byte>> planes;
+    for (const auto& mip : source.mips) planes.push_back(std::as_bytes(std::span{mip.rgba}));
+    return upload_texture(device, desc, planes, 4);
+}
+
+TextureUpload upload_cube(ID3D12Device* device, std::span<const RenderCubeMip> mips)
+{
+    auto desc = texture(mips.front().size, mips.front().size, DXGI_FORMAT_R32G32B32A32_FLOAT,
+        D3D12_RESOURCE_FLAG_NONE, static_cast<UINT16>(mips.size()));
+    desc.DepthOrArraySize = 6;
+    std::vector<std::span<const std::byte>> planes;
+    for (std::size_t face = 0; face < 6; ++face) {
+        for (const auto& mip : mips) planes.push_back(std::as_bytes(std::span{mip.faces[face]}));
+    }
+    return upload_texture(device, desc, planes, sizeof(std::array<float, 4>));
+}
+
 void create_srv(ID3D12Device* device, ID3D12Resource* resource, DXGI_FORMAT format,
-                D3D12_CPU_DESCRIPTOR_HANDLE handle)
+                D3D12_CPU_DESCRIPTOR_HANDLE handle, bool cube = false)
 {
     D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
     desc.Format = format;
-    desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    desc.ViewDimension = cube ? D3D12_SRV_DIMENSION_TEXTURECUBE : D3D12_SRV_DIMENSION_TEXTURE2D;
     desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    desc.Texture2D.MipLevels = resource ? resource->GetDesc().MipLevels : 1;
+    const auto levels = resource ? resource->GetDesc().MipLevels : 1;
+    if (cube) desc.TextureCube.MipLevels = levels;
+    else desc.Texture2D.MipLevels = levels;
     device->CreateShaderResourceView(resource, &desc, handle);
 }
 
@@ -491,6 +583,36 @@ bool finite(std::span<const float> values)
     return std::ranges::all_of(values, [](float value) { return std::isfinite(value); });
 }
 
+bool unit_range(std::span<const float> values)
+{
+    return std::ranges::all_of(values, [](float value) { return value >= 0 && value <= 1; });
+}
+
+bool valid_cube(std::span<const RenderCubeMip> mips)
+{
+    if (mips.empty() || mips.size() > 10 || mips.front().size == 0 || mips.front().size > 512) return false;
+    auto side = mips.front().size;
+    for (std::size_t i = 0; i < mips.size(); ++i) {
+        const auto& mip = mips[i];
+        if (mip.size != side || (side == 1 && i + 1 != mips.size())) return false;
+        for (const auto& face : mip.faces) {
+            if (face.size() != static_cast<std::size_t>(side) * side || !std::ranges::all_of(face, [](const auto& pixel) {
+                return finite(pixel) && std::ranges::all_of(pixel, [](float channel) { return channel >= 0; });
+            })) return false;
+        }
+        side = std::max(1u, side / 2);
+    }
+    return true;
+}
+
+bool valid_ibl(const RenderIbl& ibl)
+{
+    return ibl.brdf_width && ibl.brdf_height && ibl.brdf_width <= 512 && ibl.brdf_height <= 512
+        && ibl.brdf_rg.size() == static_cast<std::size_t>(ibl.brdf_width) * ibl.brdf_height
+        && std::ranges::all_of(ibl.brdf_rg, [](const auto& pixel) { return unit_range(pixel); })
+        && valid_cube(ibl.irradiance) && valid_cube(ibl.prefiltered);
+}
+
 std::array<float, 16> float_matrix(const kernel::Mat4& source, const char* code)
 {
     std::array<float, 16> result{};
@@ -506,7 +628,7 @@ std::array<float, 16> float_matrix(const kernel::Mat4& source, const char* code)
     return result;
 }
 
-std::array<std::optional<RenderTextureBinding>, samplers_per_draw> bindings(const RenderMaterial& material)
+std::array<std::optional<RenderTextureBinding>, material_textures> bindings(const RenderMaterial& material)
 {
     return {material.base_color_texture, material.normal_texture, material.emissive_texture,
         material.metallic_roughness_texture, material.occlusion_texture};
@@ -515,8 +637,10 @@ std::array<std::optional<RenderTextureBinding>, samplers_per_draw> bindings(cons
 void validate_material(const RenderAsset& asset, const RenderMaterial& material)
 {
     const std::array scalars{material.metallic, material.roughness, material.normal_scale, material.alpha_cutoff, material.occlusion_strength};
-    if (!finite(material.base_color) || !finite(material.emissive) || !finite(scalars)) {
-        fail("E_RENDER_MATERIAL", "Material contains non-finite constants", asset.content_id);
+    if (!unit_range(material.base_color) || !unit_range(material.emissive) || !finite(scalars)
+        || !unit_range(std::array{material.metallic, material.roughness, material.occlusion_strength})
+        || material.alpha_cutoff < 0) {
+        fail("E_RENDER_MATERIAL", "Material contains non-finite or out-of-range constants", asset.content_id);
     }
     const auto maps = bindings(material);
     for (std::size_t slot = 0; slot < maps.size(); ++slot) {
@@ -568,11 +692,27 @@ std::shared_ptr<const RenderAsset> primitive_asset(std::string_view name)
     auto result = std::make_shared<RenderAsset>();
     result->content_id = name;
     RenderPrimitive primitive;
-    primitive.vertices.reserve(mesh->vertices.size());
-    for (const auto& vertex : mesh->vertices) primitive.vertices.push_back({{vertex.x, vertex.y, vertex.z}});
-    primitive.indices.assign(mesh->indices.begin(), mesh->indices.end());
+    primitive.vertices.reserve(mesh->indices.size());
+    primitive.indices.reserve(mesh->indices.size());
+    for (std::size_t i = 0; i < mesh->indices.size(); i += 3) {
+        const auto& a = mesh->vertices[mesh->indices[i]];
+        // The original unlit meshes used inward winding.
+        const auto& b = mesh->vertices[mesh->indices[i + 2]];
+        const auto& c = mesh->vertices[mesh->indices[i + 1]];
+        const std::array u{b.x - a.x, b.y - a.y, b.z - a.z};
+        const std::array v{c.x - a.x, c.y - a.y, c.z - a.z};
+        const std::array cross{u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+        const auto length = std::hypot(cross[0], cross[1], cross[2]);
+        const auto tangent_length = std::hypot(u[0], u[1], u[2]);
+        const std::array normal{cross[0] / length, cross[1] / length, cross[2] / length};
+        const std::array tangent{u[0] / tangent_length, u[1] / tangent_length, u[2] / tangent_length, 1.0F};
+        for (const auto& point : {a, b, c}) {
+            primitive.indices.push_back(static_cast<std::uint32_t>(primitive.vertices.size()));
+            primitive.vertices.push_back({{point.x, point.y, point.z}, normal, tangent});
+        }
+    }
     result->primitives.push_back(std::move(primitive));
-    result->materials.push_back(RenderMaterial{.double_sided = true});
+    result->materials.push_back(RenderMaterial{.double_sided = true, .toon = RenderToonMaterial{{0.3F, 0.65F}}});
     return result;
 }
 
@@ -617,7 +757,10 @@ struct Dx12Scene::Work {
     ComPtr<ID3D12DescriptorHeap> srvs, samplers;
     std::vector<GpuDraw> draws;
     std::vector<TextureUpload> textures;
+    std::shared_ptr<const IblUpload> ibl;
+    bool upload_ibl{};
     std::size_t mesh_draw_count{};
+    std::array<float, 4> resolve_settings{};
 };
 
 struct Dx12Scene::State {
@@ -626,23 +769,31 @@ struct Dx12Scene::State {
     ID3D12Device* device;
     std::optional<Targets> targets;
     std::shared_ptr<const Programs> programs;
+    std::shared_ptr<const IblUpload> cached_ibl;
     std::uint64_t generation{};
+
+    static void record_upload(const TextureUpload& upload, ID3D12GraphicsCommandList* commands)
+    {
+        for (unsigned i = 0; i < upload.layout.size(); ++i) {
+            D3D12_TEXTURE_COPY_LOCATION source{};
+            source.pResource = upload.staging.Get();
+            source.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            source.PlacedFootprint = upload.layout[i];
+            D3D12_TEXTURE_COPY_LOCATION dest{};
+            dest.pResource = upload.resource.Get();
+            dest.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            dest.SubresourceIndex = i;
+            commands->CopyTextureRegion(&dest, 0, 0, 0, &source, nullptr);
+        }
+        transition(commands, upload.resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    }
 
     void record_uploads(const Work& work, ID3D12GraphicsCommandList* commands)
     {
-        for (const auto& upload : work.textures) {
-            for (unsigned i = 0; i < upload.layout.size(); ++i) {
-                D3D12_TEXTURE_COPY_LOCATION source{};
-                source.pResource = upload.staging.Get();
-                source.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-                source.PlacedFootprint = upload.layout[i];
-                D3D12_TEXTURE_COPY_LOCATION dest{};
-                dest.pResource = upload.resource.Get();
-                dest.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-                dest.SubresourceIndex = i;
-                commands->CopyTextureRegion(&dest, 0, 0, 0, &source, nullptr);
-            }
-            transition(commands, upload.resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        for (const auto& upload : work.textures) record_upload(upload, commands);
+        if (work.upload_ibl) {
+            for (const auto& upload : work.ibl->maps) record_upload(upload, commands);
+            cached_ibl = work.ibl;
         }
     }
 
@@ -668,17 +819,19 @@ struct Dx12Scene::State {
             commands->OMSetRenderTargets(0, nullptr, FALSE, &depth);
         } else {
             const D3D12_CPU_DESCRIPTOR_HANDLE rtvs[]{cpu_descriptor(device, targets->rtvs.Get(), 0),
-                cpu_descriptor(device, targets->rtvs.Get(), 1)};
-            commands->OMSetRenderTargets(2, rtvs, FALSE, &depth);
+                cpu_descriptor(device, targets->rtvs.Get(), 1), cpu_descriptor(device, targets->rtvs.Get(), 2)};
+            commands->OMSetRenderTargets(work.programs->requires_toon ? 3 : 2, rtvs, FALSE, &depth);
             commands->ClearRenderTargetView(rtvs[0], scene_background, 0, nullptr);
             commands->ClearRenderTargetView(rtvs[1], clear_normal, 0, nullptr);
+            constexpr float empty_mask[4]{};
+            commands->ClearRenderTargetView(rtvs[2], empty_mask, 0, nullptr);
         }
         commands->ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
         commands->SetGraphicsRootSignature(work.programs->material_root.Get());
         commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         for (unsigned i = 0; i < work.draws.size(); ++i) {
             const auto& draw = work.draws[i];
-            if (shadow && !draw.cast_shadows) continue;
+            if (shadow ? !draw.cast_shadows : !draw.visible) continue;
             auto* source = draw.skinned ? draw.skinned.Get() : draw.vertices.Get();
             const D3D12_VERTEX_BUFFER_VIEW vertices{source->GetGPUVirtualAddress(),
                 draw.vertex_count * static_cast<UINT>(sizeof(RenderVertex)), sizeof(RenderVertex)};
@@ -702,6 +855,7 @@ struct Dx12Scene::State {
         commands->SetPipelineState(work.programs->resolve.Get());
         commands->SetGraphicsRootDescriptorTable(0, gpu_descriptor(device, work.srvs.Get(),
             static_cast<unsigned>(work.draws.size()) * srv_per_draw));
+        commands->SetGraphicsRoot32BitConstants(1, 4, work.resolve_settings.data(), 0);
         commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         commands->DrawInstanced(3, 1, 0, 0);
     }
@@ -720,7 +874,7 @@ struct Dx12Scene::State {
             }
             const std::map<std::string_view, ID3D12Resource*> resources{{"hdr", targets->hdr.Get()},
                 {"normal", targets->normal.Get()}, {"depth", targets->depth.Get()}, {"shadow", targets->shadow.Get()},
-                {"sdr", sdr}, {"swap", swap_buffer}};
+                {"mask", targets->mask.Get()}, {"sdr", sdr}, {"swap", swap_buffer}};
             transition(commands, resources.at(barrier.resource), before, after);
         }
     }
@@ -736,9 +890,9 @@ void Dx12Scene::resize(unsigned width, unsigned height)
     }
 }
 
-void Dx12Scene::install(const RenderGraph& graph, std::string_view shader)
+void Dx12Scene::install(const RenderGraph& graph, std::string_view shader, SceneStyleShaders style)
 {
-    auto candidate = create_programs(state_->device, graph, shader);
+    auto candidate = create_programs(state_->device, graph, shader, style);
     state_->programs = std::move(candidate);
     ++state_->generation;
 }
@@ -764,17 +918,59 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
 
     const auto count = static_cast<unsigned>(draws.size());
     auto* device = state_->device;
+    const auto& lighting = snapshot.lighting;
+    const auto length = std::hypot(lighting.light_direction.x, lighting.light_direction.y, lighting.light_direction.z);
+    const auto& eye = lighting.eye_m;
+    const std::array camera{static_cast<float>(eye.x), static_cast<float>(eye.y), static_cast<float>(eye.z), lighting.exposure_ev};
+    if (!finite(camera) || !std::isfinite(length) || length < 1e-9 || !std::isfinite(lighting.light_lux)
+        || lighting.light_lux < 0 || lighting.light_lux > 1e9F || std::abs(lighting.exposure_ev) > 24
+        || !unit_range(lighting.outline_color)) {
+        fail("E_RENDER_LIGHTING", "Camera, light, exposure or outline color is outside the scene range");
+    }
+    const kernel::Vec3 light_direction{lighting.light_direction.x / length, lighting.light_direction.y / length,
+        lighting.light_direction.z / length};
+    const std::array light_parameters{static_cast<float>(light_direction.x), static_cast<float>(light_direction.y),
+        static_cast<float>(light_direction.z), lighting.light_lux};
+    work->resolve_settings = {lighting.exposure_ev, lighting.outline_color[0], lighting.outline_color[1], lighting.outline_color[2]};
+    if (work->programs->requires_ibl && !lighting.ibl) fail("E_RENDER_IBL", "The selected style requires prepared environment lighting");
+    if (lighting.ibl) {
+        if (state_->cached_ibl && state_->cached_ibl->source == lighting.ibl) {
+            work->ibl = state_->cached_ibl;
+        } else {
+            const auto& ibl = *lighting.ibl;
+            if (!valid_ibl(ibl)) fail("E_RENDER_IBL", "Invalid environment cube or BRDF lookup layout");
+            auto upload = std::make_shared<IblUpload>();
+            upload->source = lighting.ibl;
+            upload->maps[0] = upload_cube(device, ibl.irradiance);
+            upload->maps[1] = upload_cube(device, ibl.prefiltered);
+            const auto brdf_desc = texture(ibl.brdf_width, ibl.brdf_height, DXGI_FORMAT_R32G32_FLOAT, D3D12_RESOURCE_FLAG_NONE);
+            const std::array planes{std::as_bytes(std::span{ibl.brdf_rg})};
+            upload->maps[2] = upload_texture(device, brdf_desc, planes, sizeof(std::array<float, 2>));
+            work->ibl = std::move(upload);
+            work->upload_ibl = true;
+        }
+    }
     work->draws.reserve(count);
-    work->srvs = descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, count * srv_per_draw + 1, true);
+    work->srvs = descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, count * srv_per_draw + resolve_srv_count, true);
     work->samplers = descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, count * samplers_per_draw, true);
-    create_srv(device, state_->targets->hdr.Get(), linear_color, cpu_descriptor(device, work->srvs.Get(), count * srv_per_draw));
+    const auto resolve_index = count * srv_per_draw;
+    create_srv(device, state_->targets->hdr.Get(), linear_color, cpu_descriptor(device, work->srvs.Get(), resolve_index));
+    create_srv(device, state_->targets->normal.Get(), linear_color, cpu_descriptor(device, work->srvs.Get(), resolve_index + 1));
+    create_srv(device, state_->targets->depth.Get(), DXGI_FORMAT_R32_FLOAT, cpu_descriptor(device, work->srvs.Get(), resolve_index + 2));
+    create_srv(device, state_->targets->mask.Get(), mask_format, cpu_descriptor(device, work->srvs.Get(), resolve_index + 3));
 
     auto light_projection = kernel::Mat4::identity();
     light_projection.rows[0][0] = light_projection.rows[1][1] = 1.0 / 18.0;
     light_projection.rows[2][2] = 1.0 / 80.0;
-    const auto light_view = kernel::look_to_lh({-8, -6, 20}, {0.4, 0.3, -1}, {0, 0, 1});
+    const auto [lx, ly, lz] = light_direction;
+    const auto up = std::abs(lz) > 0.98 ? kernel::Vec3{0, 1, 0} : kernel::Vec3{0, 0, 1};
+    constexpr auto light_distance = 22.360679774997898;
+    const auto light_view = kernel::look_to_lh({lx * light_distance, ly * light_distance, lz * light_distance},
+        {-lx, -ly, -lz}, up);
     const auto light = *light_view * light_projection;
     std::map<std::pair<const RenderAsset*, unsigned>, unsigned> texture_slots;
+    std::map<std::array<std::uint8_t, 16>, unsigned> entity_masks;
+    unsigned next_mask = 1;
 
     for (unsigned i = 0; i < count; ++i) {
         const auto& draw = draws[i];
@@ -786,6 +982,9 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
         const auto& material = asset.materials[primitive.material];
         validate_geometry(draw, primitive, snapshot.tick);
         validate_material(asset, material);
+        if (work->programs->requires_toon && (draw.viewmodel || !material.toon)) {
+            fail("E_RENDER_TOON_MATERIAL", "Toon requires a world-space opaque or mask draw and a prepared Toon variant", asset.content_id);
+        }
         const auto inverse = kernel::inverse(draw.world);
         if (!inverse) fail("E_DX12_SNAPSHOT", "Scene world matrix must be invertible", asset.content_id);
         kernel::Mat4 normal = kernel::Mat4::identity();
@@ -805,7 +1004,31 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
             {material.emissive[0], material.emissive[1], material.emissive[2], material.alpha_cutoff},
             {material.metallic, material.roughness, material.normal_scale, mirrored ? -1.0F : 1.0F}, {},
             {0, material.alpha_mask, material.receive_shadows, 0}, {material.occlusion_strength, 0, 0, 0},
+            camera, light_parameters,
         };
+        if (work->programs->requires_toon) {
+            const auto& toon = *material.toon;
+            if (!valid_toon_material(toon)) {
+                fail("E_RENDER_TOON_MATERIAL", "Invalid Toon bands, shadow color or outline width", asset.content_id);
+            }
+            for (std::size_t threshold = 0; threshold < toon.thresholds.size(); ++threshold) {
+                const auto value = toon.thresholds[threshold];
+                (threshold < 4 ? constants.toon_thresholds0 : constants.toon_thresholds1)[threshold % 4] = value;
+            }
+            unsigned mask = 0xffff;
+            if (draw.world_outline) {
+                if (draw.entity) {
+                    auto [entry, inserted] = entity_masks.try_emplace(draw.entity->bytes, next_mask);
+                    if (inserted) ++next_mask;
+                    mask = entry->second;
+                } else {
+                    mask = next_mask++;
+                }
+            }
+            constants.toon_shadow = {toon.shadow_color_linear[0], toon.shadow_color_linear[1], toon.shadow_color_linear[2], 0};
+            constants.object_and_style = {static_cast<float>(mask), toon.outline_width_px,
+                static_cast<float>(toon.thresholds.size()), 0};
+        }
         const auto maps = bindings(material);
         for (unsigned slot = 0; slot < maps.size(); ++slot) {
             ID3D12Resource* gpu_texture{};
@@ -825,13 +1048,23 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
             device->CreateSampler(&desc, cpu_descriptor(device, work->samplers.Get(), i * samplers_per_draw + slot));
         }
         create_srv(device, state_->targets->shadow.Get(), DXGI_FORMAT_R32_FLOAT,
-            cpu_descriptor(device, work->srvs.Get(), i * srv_per_draw + srv_per_draw - 1));
+            cpu_descriptor(device, work->srvs.Get(), i * srv_per_draw + 5));
+        for (unsigned slot = 0; slot < 3; ++slot) {
+            const bool cube = slot < 2;
+            const auto format = cube ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R32G32_FLOAT;
+            create_srv(device, work->ibl ? work->ibl->maps[slot].resource.Get() : nullptr, format,
+                cpu_descriptor(device, work->srvs.Get(), i * srv_per_draw + slot + 6), cube);
+        }
+        auto ibl_sampling = sampler(RenderTextureBinding{.wrap_s = 33071, .wrap_t = 33071});
+        ibl_sampling.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        device->CreateSampler(&ibl_sampling, cpu_descriptor(device, work->samplers.Get(), i * samplers_per_draw + 5));
 
         GpuDraw result;
         result.vertex_count = static_cast<unsigned>(primitive.vertices.size());
         result.index_count = static_cast<unsigned>(primitive.indices.size());
         result.rasterizer = material.double_sided ? 0 : mirrored ? 2 : 1;
-        result.cast_shadows = material.cast_shadows;
+        result.visible = draw.visible;
+        result.cast_shadows = draw.casts_shadow && material.cast_shadows;
         result.vertices = upload_bytes(device, std::as_bytes(std::span{primitive.vertices}));
         result.indices = upload_bytes(device, std::as_bytes(std::span{primitive.indices}));
         result.constants = upload_bytes(device, std::as_bytes(std::span{&constants, 1}));

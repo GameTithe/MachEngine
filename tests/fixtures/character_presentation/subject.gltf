@@ -1,0 +1,12 @@
+{
+  "asset": {"version":"2.0"},
+  "scene": 0,
+  "scenes": [{"nodes":[0,1,2]}],
+  "nodes": [{"name":"head","mesh":0,"skin":0},{"name":"body","mesh":1,"skin":0},{"name":"root_joint"}],
+  "skins": [{"joints":[2],"skeleton":2}],
+  "meshes": [{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"JOINTS_0":2,"WEIGHTS_0":3},"material":0}]},{"primitives":[{"attributes":{"POSITION":4,"NORMAL":5,"JOINTS_0":6,"WEIGHTS_0":7},"material":1}]}],
+  "materials": [{"name":"head-red","doubleSided":true,"pbrMetallicRoughness":{"baseColorFactor":[1,0.02,0.02,1],"metallicFactor":0,"roughnessFactor":1}},{"name":"body-blue","doubleSided":true,"pbrMetallicRoughness":{"baseColorFactor":[0.055,0.17,1,1],"metallicFactor":0,"roughnessFactor":1}}],
+  "buffers": [{"uri":"data:application/octet-stream;base64,exSuPgrXoz+PwnU/exSuvgrXoz+PwnU/exSuvkjh+j+PwnU/exSuPgrXoz+PwnU/exSuvkjh+j+PwnU/exSuPkjh+j+PwnU/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAj8L1PpqZmT7D9ag/j8L1vpqZmT7D9ag/j8L1vilcrz/D9ag/j8L1PpqZmT7D9ag/j8L1vilcrz/D9ag/j8L1Pilcrz/D9ag/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAA","byteLength":528}],
+  "bufferViews": [{"buffer":0,"byteOffset":0,"byteLength":72},{"buffer":0,"byteOffset":72,"byteLength":72},{"buffer":0,"byteOffset":144,"byteLength":24},{"buffer":0,"byteOffset":168,"byteLength":96},{"buffer":0,"byteOffset":264,"byteLength":72},{"buffer":0,"byteOffset":336,"byteLength":72},{"buffer":0,"byteOffset":408,"byteLength":24},{"buffer":0,"byteOffset":432,"byteLength":96}],
+  "accessors": [{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3","min":[-0.34,1.28,0.96],"max":[0.34,1.96,0.96]},{"bufferView":1,"componentType":5126,"count":6,"type":"VEC3"},{"bufferView":2,"componentType":5121,"count":6,"type":"VEC4"},{"bufferView":3,"componentType":5126,"count":6,"type":"VEC4"},{"bufferView":4,"componentType":5126,"count":6,"type":"VEC3","min":[-0.48,0.3,1.32],"max":[0.48,1.37,1.32]},{"bufferView":5,"componentType":5126,"count":6,"type":"VEC3"},{"bufferView":6,"componentType":5121,"count":6,"type":"VEC4"},{"bufferView":7,"componentType":5126,"count":6,"type":"VEC4"}]
+}

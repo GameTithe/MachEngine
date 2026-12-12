@@ -1,6 +1,7 @@
 #include "engine/platform/win32/window.hpp"
 #include "engine/render/dx12_renderer.hpp"
 #include "engine/render/dx12_scene_shaders.hpp"
+#include "modules/maha.render.toon/toon.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -18,6 +20,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <vector>
+#include <nlohmann/json.hpp>
 
 namespace {
 
@@ -503,13 +506,192 @@ SceneOutput geometry_pixel(Pixel input, bool front : SV_IsFrontFace) {
               << ", ERROR/CORRUPTION=" << errors.size() << '\n';
 }
 
+std::shared_ptr<maha::contracts::RenderAsset> toon_panel(float left, float right, float illumination, float outline)
+{
+    using namespace maha::contracts;
+    auto asset = std::make_shared<RenderAsset>();
+    asset->content_id = "fixture.toon-panel";
+    RenderMaterial material;
+    material.base_color = {0.8F, 0.6F, 0.4F, 1};
+    material.double_sided = true;
+    material.receive_shadows = false;
+    material.toon = RenderToonMaterial{{0.25F, 0.75F}, {0.1F, 0.1F, 0.1F}, outline};
+    asset->materials.push_back(std::move(material));
+    RenderPrimitive panel;
+    panel.vertices = {{{left, -0.46F, 0.3F}}, {{left, 0.46F, 0.3F}}, {{right, 0.46F, 0.3F}}, {{right, -0.46F, 0.3F}}};
+    panel.indices = {0, 1, 2, 0, 2, 3};
+    for (auto& vertex : panel.vertices) {
+        vertex.normal = {std::sqrt(1 - illumination * illumination), 0, illumination};
+    }
+    asset->primitives.push_back(std::move(panel));
+    return asset;
+}
+
+int toon_channel(float linear)
+{
+    const double tone = linear / (1.0 + linear);
+    const double srgb = tone <= 0.0031308 ? 12.92 * tone : 1.055 * std::pow(tone, 1.0 / 2.4) - 0.055;
+    return static_cast<int>(std::lround(srgb * 255));
+}
+
+unsigned inner_border(const Bitmap& image)
+{
+    const auto row = image.height / 2;
+    const auto background = image.at(0, row);
+    unsigned x = 0;
+    while (x < image.width && image.at(x, row) == background) ++x;
+    unsigned count = 0;
+    while (x < image.width && image.at(x, row) == Rgb{0, 0, 0}) {
+        ++x;
+        ++count;
+    }
+    require(x < image.width && image.at(x, row) != background, "Toon fixture has no filled surface after its outline");
+    return count;
+}
+
+void verify_builtin_normals()
+{
+    using namespace maha::contracts;
+    auto window = checked(Window::create(L"MachEngine primitive normals", 128, 96, false));
+    auto renderer = checked(Dx12Renderer::create(window.native_handle(), 128, 96, true));
+    const auto graph = maha::render::scene_render_graph();
+    checked(renderer.install_style_pipeline(graph, {R"hlsl(
+        float3 shade_surface(SurfaceInfo info) { return info.normal * 0.5 + 0.5; }
+    )hlsl", {}}));
+
+    RenderSnapshot snapshot;
+    auto projection = checked(maha::kernel::perspective_lh(maha::kernel::radians_from_degrees(60), 128.0 / 96, 0.1, 20));
+    const auto verify_from = [&](std::string_view mesh, Vec3 side, int index) {
+        const Vec3 eye{3 * side.x, 3 * side.y, 3 * side.z};
+        const auto up = side.z != 0 ? Vec3{0, 1, 0} : Vec3{0, 0, 1};
+        snapshot.view_projection = checked(maha::kernel::look_to_lh(eye, {-side.x, -side.y, -side.z}, up)) * projection;
+        snapshot.draws = {item(mesh, {0, 0, 0}, 1, {1, 1, 1, 1})};
+        checked(renderer.draw(snapshot, false));
+        const auto filename = "dx12-builtin-normal-" + std::to_string(index) + ".bmp";
+        checked(renderer.capture_bmp(filename));
+        const auto color = read_bmp(filename, 128, 96).at(64, 48);
+        const std::array expected{
+            toon_channel(static_cast<float>(side.x * 0.5 + 0.5)),
+            toon_channel(static_cast<float>(side.y * 0.5 + 0.5)),
+            toon_channel(static_cast<float>(side.z * 0.5 + 0.5)),
+        };
+        for (std::size_t channel = 0; channel < expected.size(); ++channel) {
+            require(std::abs(static_cast<int>(color[channel]) - expected[channel]) <= 2,
+                "Builtin mesh did not produce its outward normal in the styled DX12 path");
+        }
+    };
+    constexpr std::array cube_sides{Vec3{-1, 0, 0}, Vec3{1, 0, 0}, Vec3{0, -1, 0}, Vec3{0, 1, 0}, Vec3{0, 0, -1}, Vec3{0, 0, 1}};
+    for (std::size_t i = 0; i < cube_sides.size(); ++i) verify_from(cube_mesh, cube_sides[i], static_cast<int>(i));
+    verify_from(triangle_mesh, {-1, 0, 0}, 6);
+    verify_from(triangle_mesh, {1, 0, 0}, 7);
+    checked(renderer.wait_idle());
+    require(renderer.stats().scene_frames == 8 && renderer.validation_errors().empty(),
+        "Builtin normal validation did not complete on the styled DX12 renderer");
+}
+
+void verify_toon(const std::filesystem::path& directory)
+{
+    using namespace maha::contracts;
+    using namespace maha::render;
+    using nlohmann::json;
+    std::filesystem::create_directories(directory);
+    auto window = checked(Window::create(L"MachEngine Toon GPU chart", 128, 96, false));
+    auto renderer = checked(Dx12Renderer::create(window.native_handle(), 128, 96, true));
+    const auto graph = scene_render_graph();
+    const auto sources = maha::toon::shader_sources();
+    checked(renderer.install_style_pipeline(graph, sources));
+    const auto generation = renderer.stats().pipeline_generation;
+    RenderSnapshot snapshot;
+    snapshot.lighting.light_direction = {0, 0, 1};
+    snapshot.lighting.outline_color = {0, 0, 0};
+    snapshot.mesh_draws = {
+        {toon_panel(-0.85F, -0.45F, 0.1F, 0), 0},
+        {toon_panel(-0.20F, 0.20F, 0.5F, 0), 0},
+        {toon_panel(0.45F, 0.85F, 0.9F, 0), 0},
+    };
+    checked(renderer.draw(snapshot, false));
+    checked(renderer.capture_bmp(directory / "toon-bands.bmp"));
+    const auto bands = read_bmp(directory / "toon-bands.bmp", 128, 96);
+    const std::array red_channels{bands.at(22, 48)[0], bands.at(64, 48)[0], bands.at(105, 48)[0]};
+    const std::array expected{toon_channel(0.1F), toon_channel(0.45F), toon_channel(0.8F)};
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        require(std::abs(static_cast<int>(red_channels[i]) - expected[i]) <= 2, "GPU Toon band differs from the CPU color reference");
+    }
+
+    snapshot.mesh_draws = {{toon_panel(-0.72F, 0.72F, 1, 3), 0}};
+    struct Case { unsigned width, height; double distance; };
+    const std::array cases{Case{128, 96, 1.0}, Case{256, 192, 1.0}, Case{256, 192, 2.0}};
+    json outlines = json::array();
+    std::filesystem::path last;
+    for (const auto [width, height, distance] : cases) {
+        checked(renderer.resize(width, height));
+        snapshot.view_projection = checked(maha::kernel::perspective_lh(
+            maha::kernel::radians_from_degrees(60), static_cast<double>(width) / height, 0.1, 20));
+        auto& panel = snapshot.mesh_draws.front();
+        panel.world.rows[3][2] = distance;
+        checked(renderer.draw(snapshot, false));
+        last = directory / ("toon-outline-" + std::to_string(width) + "-" + std::to_string(static_cast<int>(distance)) + ".bmp");
+        checked(renderer.capture_bmp(last));
+        const auto border = inner_border(read_bmp(last, width, height));
+        require(border == 3, "Outline width depends on framebuffer dimensions or projection distance");
+        outlines.push_back({{"width", width}, {"height", height}, {"distance_m", distance},
+            {"observed_border_px", border}, {"capture", last.filename().string()}});
+    }
+
+    auto ui = snapshot;
+    ui.mesh_draws.front().world_outline = false;
+    RenderMeshDraw hidden{toon_panel(-0.75F, 0.75F, 0.9F, 8), 0};
+    hidden.world.rows[3][2] = 1;
+    hidden.visible = false;
+    ui.mesh_draws.push_back(std::move(hidden));
+    checked(renderer.draw(ui, false));
+    checked(renderer.capture_bmp(directory / "toon-ui-and-hidden.bmp"));
+    const auto excluded = read_bmp(directory / "toon-ui-and-hidden.bmp", 256, 192);
+    require(inner_border(excluded) == 0 && excluded.at(128, 96)[0] >= 170,
+        "UI or hidden world sections created an outline");
+
+    auto invalid = snapshot;
+    const auto wrong_material = toon_panel(-0.6F, 0.6F, 1, 3);
+    wrong_material->materials.front().toon->thresholds = {0.7F, 0.3F};
+    invalid.mesh_draws.front().asset = wrong_material;
+    auto rejected = renderer.draw(invalid, false);
+    require(!rejected && rejected.error().code == "E_RENDER_TOON_MATERIAL", "Reversed Toon thresholds were accepted");
+    invalid = snapshot;
+    invalid.mesh_draws.front().viewmodel = true;
+    rejected = renderer.draw(invalid, false);
+    require(!rejected && rejected.error().code == "E_RENDER_TOON_MATERIAL", "A world-depth Toon pass accepted a viewmodel");
+    auto broken_graph = graph;
+    broken_graph.passes.at(4).uses.clear();
+    const auto bad_graph = renderer.install_style_pipeline(broken_graph, sources);
+    require(!bad_graph && bad_graph.error().code.starts_with("E_RENDER_GRAPH")
+        && renderer.stats().pipeline_generation == generation, "Bad Toon graph replaced the normal pipeline");
+    require(!maha::toon::configure({{"toon", {{"transparent_outline", true}}}}), "Transparent Toon outline was accepted");
+    checked(renderer.capture_bmp(directory / "toon-retained.bmp"));
+    require(read_bmp(directory / "toon-retained.bmp", 256, 192).pixels == excluded.pixels,
+        "Invalid Toon candidates changed the previous valid frame");
+    checked(renderer.wait_idle());
+    const auto errors = renderer.validation_errors();
+    require(errors.empty(), errors.empty() ? "" : errors.front().message);
+    std::ofstream report(directory / "toon-gpu.json");
+    report << json{{"adapter", renderer.stats().adapter}, {"debug_errors", errors.size()},
+        {"actual_red_channels", red_channels}, {"expected_red_channels", expected}, {"outline_cases", outlines},
+        {"ui_and_hidden_outline_px", 0}, {"retained_frame", true},
+        {"invalid_cases", {"reversed_thresholds", "mixed_world_viewmodel", "transparent_outline", "graph"}}}.dump(2) << '\n';
+    require(report.good(), "Cannot save the Toon GPU report");
+}
+
 }
 
 int main(int argc, char** argv)
 try {
+    if (argc == 3 && std::string_view(argv[1]) == "--toon") {
+        verify_toon(argv[2]);
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--scene-graph") {
         verify_scene_graph();
         verify_skinned_frames();
+        verify_builtin_normals();
         return 0;
     }
     verify_hardware_rendering();

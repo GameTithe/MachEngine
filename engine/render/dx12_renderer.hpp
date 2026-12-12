@@ -24,6 +24,8 @@ struct Dx12Stats {
     std::uint64_t scene_frames{};
     std::uint64_t skinned_draws{};
     std::uint64_t pipeline_generation{};
+    std::uint64_t visible_mesh_draws{};
+    std::uint64_t shadow_mesh_draws{};
 };
 
 struct SkinReadback {
@@ -45,6 +47,7 @@ public:
     kernel::Result<void> resize(unsigned width, unsigned height);
     kernel::Result<void> draw(const contracts::RenderSnapshot& snapshot, bool vsync = true);
     kernel::Result<void> install_scene_pipeline(const RenderGraph& graph, std::string_view shader = {});
+    kernel::Result<void> install_style_pipeline(const RenderGraph& graph, SceneStyleShaders shaders);
     kernel::Result<SkinReadback> readback_skin(std::uint64_t expected_tick, std::size_t mesh_draw);
     kernel::Result<void> capture_bmp(const std::filesystem::path& destination);
     kernel::Result<void> wait_idle();

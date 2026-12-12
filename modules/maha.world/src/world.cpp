@@ -699,6 +699,7 @@ Result<contracts::RenderSnapshot> PlayWorld::capture(
         .world_epoch = state_->handles.epoch(),
         .project_revision = project_revision,
     };
+    result.lighting.eye_m = state_->camera.eye;
     result.draws.reserve(state_->entities.size());
     for (std::size_t i = 0; i < state_->entities.size(); ++i) {
         if (const auto& mesh = state_->entities[i].mesh_renderer) {

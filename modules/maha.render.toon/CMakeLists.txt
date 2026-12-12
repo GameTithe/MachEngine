@@ -1,0 +1,10 @@
+set(material_path "${PROJECT_SOURCE_DIR}/shaders/toon/material.hlsl")
+set(outline_path "${PROJECT_SOURCE_DIR}/shaders/outline/resolve.hlsl")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${material_path}" "${outline_path}")
+file(READ "${material_path}" toon_material)
+file(READ "${outline_path}" toon_outline)
+configure_file(src/shaders.hpp.in shaders.hpp @ONLY)
+
+add_library(MahaModule_maha_drender_dtoon STATIC src/module.cpp src/toon.cpp)
+target_include_directories(MahaModule_maha_drender_dtoon PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(MahaModule_maha_drender_dtoon PUBLIC maha_kernel nlohmann_json::nlohmann_json PRIVATE maha_module_host)

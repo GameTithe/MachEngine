@@ -1,11 +1,17 @@
 #include "engine/commands/launch.hpp"
 
 #include "engine/assets/ready.hpp"
+#include "engine/assets/render_asset.hpp"
 #include "engine/commands/journal.hpp"
 #include "engine/kernel/kernel.hpp"
 #include "engine/modules/resolver.hpp"
+#include "engine/render/toon_material.hpp"
 #include "engine/world/world.hpp"
 
+#ifdef MAHA_STYLE_BUILD_PREFLIGHT
+#include "modules/maha.render.pbr/pbr.hpp"
+#include "modules/maha.render.toon/toon.hpp"
+#endif
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -385,6 +391,9 @@ Json primitive_request(const fs::path& root, const ProjectSnapshot& project, con
     Json request{{"scene", path_text(scene)}, {"asset_project", path_text(root)},
                  {"revision", project.revision}, {"movement_speed", speed},
                  {"ticks", options.ticks}, {"headless", options.headless}, {"gpu_debug", options.gpu_debug}};
+    if (settings.contains("character_presentation")) request["character_presentation"] = settings.at("character_presentation");
+    if (settings.contains("pbr")) request["pbr"] = settings.at("pbr");
+    if (settings.contains("toon")) request["toon"] = settings.at("toon");
     if (settings.contains("navigation_goal")) request["navigation_goal"] = settings.at("navigation_goal");
     if (!options.capture.empty()) request["capture"] = path_text(fs::absolute(options.capture));
     if (settings.contains("combat")) request["combat"] = settings.at("combat");
@@ -397,12 +406,47 @@ fs::path request_scene(const Json& request)
     return fs::u8path(request.at("scene").get_ref<const std::string&>());
 }
 
-void validate_scene(const fs::path& scene, const fs::path& asset_project)
+bool validate_style_configuration(const Json& project, const fs::path& root)
 {
+#ifdef MAHA_STYLE_BUILD_PREFLIGHT
+    const auto style = project.at("bindings").value("render.style", "");
+    if (style == pbr::pbr_module) {
+        const auto checked = pbr::configure(project.at("settings"), root);
+        if (!checked) {
+            const auto& error = checked.error();
+            throw ValidationError(error.code, error.path, error.message);
+        }
+    } else if (style == toon::module_id) {
+        const auto checked = toon::configure(project.at("settings"));
+        if (!checked) {
+            const auto& error = checked.error();
+            throw ValidationError(error.code, error.path, error.message);
+        }
+        return true;
+    }
+#endif
+    return false;
+}
+
+void validate_scene(const fs::path& scene, const fs::path& asset_project, const Json* project = nullptr)
+{
+    const auto needs_toon_material = project && validate_style_configuration(*project, asset_project);
     std::map<std::string, bool> ready;
     const auto authored = world::AuthoringWorld::load(scene, [&](const kernel::Uuid& asset) {
         auto [entry, inserted] = ready.try_emplace(asset.str(), false);
-        if (inserted) entry->second = assets::read_ready_asset(asset_project, asset).has_value();
+        if (!inserted) return entry->second;
+        const auto candidate = assets::read_ready_asset(asset_project, asset);
+        if (candidate && needs_toon_material) {
+            const auto instance = assets::load_render_asset(*candidate);
+            const auto& geometry = *instance.geometry;
+            for (const auto& part : instance.parts) {
+                const auto& variant = geometry.materials[geometry.primitives[part.primitive].material].toon;
+                if (!variant || !render::valid_toon_material(*variant)) {
+                    throw ValidationError("E_RENDER_TOON_MATERIAL", asset.str(), "Scene mesh is missing a valid Toon material variant");
+                }
+            }
+        }
+        entry->second = candidate.has_value();
         return entry->second;
     });
     if (!authored) {
@@ -454,7 +498,7 @@ Json build_player(const fs::path& project, const modules::Catalog& catalog, std:
     const auto root = fs::absolute(project);
     const auto primitive = lock.at("project_profile") == "foundation.primitive";
     const auto scene = primitive ? request_scene(primitive_request(root, active, {})) : fs::path{};
-    if (primitive) validate_scene(scene, root);
+    if (primitive) validate_scene(scene, root, &active.document);
     const auto toolchain_file = source_root / "toolchain.lock.json";
     const auto toolchain = read_all(toolchain_file);
     const auto toolchain_hash = modules::sha256(toolchain);
@@ -476,7 +520,7 @@ Json build_player(const fs::path& project, const modules::Catalog& catalog, std:
     if (modules::sha256(read_all(toolchain_file)) != toolchain_hash) {
         throw ValidationError("E_BUILD_STALE", path_text(toolchain_file), "Toolchain changed during the build");
     }
-    if (primitive) validate_scene(request_scene(primitive_request(root, active, {})), root);
+    if (primitive) validate_scene(request_scene(primitive_request(root, active, {})), root, &active.document);
     const auto artifact = artifact_path(build_dir, configuration);
     const auto artifact_hash = modules::sha256(read_all(artifact));
     auto build_lock = lock;

@@ -17,6 +17,12 @@ cbuffer DrawParameters : register(b0) {
     uint4 uv_sets;
     uint4 material_flags;
     float4 auxiliary;
+    float4 camera_exposure;
+    float4 light_direction_lux;
+    float4 toon_thresholds0;
+    float4 toon_thresholds1;
+    float4 toon_shadow;
+    float4 object_and_style;
 };
 Texture2D<float4> base_map : register(t0);
 Texture2D<float4> normal_map : register(t1);
@@ -24,11 +30,15 @@ Texture2D<float4> emission_map : register(t2);
 Texture2D<float4> surface_map : register(t3);
 Texture2D<float4> occlusion_map : register(t4);
 Texture2D<float> shadow_map : register(t5);
+TextureCube<float4> irradiance_map : register(t6);
+TextureCube<float4> prefiltered_map : register(t7);
+Texture2D<float2> brdf_map : register(t8);
 SamplerState base_sampler : register(s0);
 SamplerState normal_sampler : register(s1);
 SamplerState emission_sampler : register(s2);
 SamplerState surface_sampler : register(s3);
 SamplerState occlusion_sampler : register(s4);
+SamplerState ibl_sampler : register(s5);
 
 struct Vertex {
     float3 position : POSITION;
@@ -46,6 +56,7 @@ struct Pixel {
     float2 uv0 : TEXCOORD0;
     float2 uv1 : TEXCOORD1;
     float4 shadow : TEXCOORD2;
+    float3 world_position : TEXCOORD3;
     float4 color : COLOR0;
 };
 
@@ -54,6 +65,7 @@ Pixel geometry_vertex(Vertex input) {
     float4 p = float4(input.position, 1);
     result.position = mul(p, world_to_clip);
     result.shadow = mul(p, world_to_light);
+    result.world_position = mul(p, object_to_world).xyz;
     result.normal = mul(float4(input.normal, 0), normal_transform).xyz;
     result.tangent = float4(mul(float4(input.tangent.xyz, 0), object_to_world).xyz, input.tangent.w * surface.w);
     result.uv0 = input.uv0;
@@ -95,7 +107,28 @@ void shadow_pixel(ShadowPixel input) {
 struct SceneOutput {
     float4 hdr : SV_Target0;
     float4 normal : SV_Target1;
+#ifdef MAHA_OBJECT_MASK
+    uint2 mask : SV_Target2;
+#endif
 };
+
+struct SurfaceInfo {
+    float3 albedo;
+    float3 normal;
+    float3 emission;
+    float3 world_position;
+    float roughness;
+    float metallic;
+    float occlusion;
+    float shadow;
+};
+
+// MAHA_SURFACE_START
+float3 shade_surface(SurfaceInfo info) {
+    float light = max(0, dot(info.normal, normalize(light_direction_lux.xyz))) * info.shadow;
+    return info.albedo * (0.25 * info.occlusion + light * (0.65 - 0.1 * info.metallic + 0.15 * info.roughness)) + info.emission;
+}
+// MAHA_SURFACE_END
 
 float shadow_visibility(float4 light_position) {
     float3 clip_position = light_position.xyz / light_position.w;
@@ -129,11 +162,14 @@ SceneOutput geometry_pixel(Pixel input, bool front : SV_IsFrontFace) {
     }
     float occlusion = has_map(4) ? lerp(1, occlusion_map.Sample(occlusion_sampler,
         uv(material_flags.w, input.uv0, input.uv1)).r, auxiliary.x) : 1;
-    float light = max(0, dot(normal, normalize(float3(-0.4, -0.3, 1))));
-    if (material_flags.z != 0) light *= shadow_visibility(input.shadow);
+    float visibility = material_flags.z == 0 ? 1 : shadow_visibility(input.shadow);
+    SurfaceInfo info = {color.rgb, normal, emission, input.world_position, roughness, metallic, occlusion, visibility};
     SceneOutput result;
-    result.hdr = float4(color.rgb * (0.25 * occlusion + light * (0.65 - 0.1 * metallic + 0.15 * roughness)) + emission, color.a);
+    result.hdr = float4(shade_surface(info), color.a);
     result.normal = float4(normal, 1);
+#ifdef MAHA_OBJECT_MASK
+    result.mask = uint2((uint)object_and_style.x, (uint)round(object_and_style.y * 16));
+#endif
     return result;
 }
 )hlsl";
@@ -202,14 +238,23 @@ void skin(uint3 thread_id : SV_DispatchThreadID) {
 
 inline constexpr std::string_view scene_resolve_shader = R"hlsl(
 Texture2D<float4> hdr : register(t0);
+Texture2D<float4> normals : register(t1);
+Texture2D<float> depth : register(t2);
+Texture2D<uint2> object_mask : register(t3);
+cbuffer ResolveParameters : register(b0) { float4 resolve_settings; };
 float4 resolve_vertex(uint index : SV_VertexID) : SV_Position {
     return float4(index == 2 ? 3 : -1, index == 1 ? -3 : 1, 0, 1);
 }
-float4 resolve_pixel(float4 position : SV_Position) : SV_Target {
-    float4 color = hdr.Load(int3(position.xy, 0));
-    float3 mapped = max(color.rgb, 0);
+float4 tone_map(float4 color) {
+    float3 mapped = max(color.rgb, 0) * exp2(resolve_settings.x);
     mapped /= 1 + mapped;
     return float4(lerp(12.92 * mapped, 1.055 * pow(mapped, 1.0 / 2.4) - 0.055, step(0.0031308, mapped)), color.a);
+}
+// MAHA_RESOLVE_START
+float4 resolve_style(int2 pixel) { return hdr.Load(int3(pixel, 0)); }
+// MAHA_RESOLVE_END
+float4 resolve_pixel(float4 position : SV_Position) : SV_Target {
+    return tone_map(resolve_style(int2(position.xy)));
 }
 )hlsl";
 

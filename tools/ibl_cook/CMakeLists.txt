@@ -1,0 +1,4 @@
+add_library(maha_ibl_cooker STATIC cook.cpp)
+target_link_libraries(maha_ibl_cooker PUBLIC MahaModule_maha_drender_dpbr PRIVATE maha_resolver)
+add_executable(ibl_cook main.cpp)
+target_link_libraries(ibl_cook PRIVATE maha_ibl_cooker)

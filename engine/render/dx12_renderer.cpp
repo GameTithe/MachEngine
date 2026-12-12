@@ -249,6 +249,7 @@ struct Dx12Renderer::State {
     std::array<Frame, frame_count> frames;
     std::array<Mesh, 2> meshes;
     std::unique_ptr<Dx12Scene> scene;
+    bool styled_scene{};
     std::optional<PublishedScene> published_scene;
     std::optional<SkinTransfer> pending_skin_transfer;
     HANDLE event{};
@@ -565,7 +566,7 @@ struct Dx12Renderer::State {
     {
         check_thread();
         if (metrics.suspended) return;
-        if (!snapshot.mesh_draws.empty()) {
+        if (!snapshot.mesh_draws.empty() || (styled_scene && !snapshot.draws.empty())) {
             render_scene(snapshot, vsync);
             return;
         }
@@ -635,7 +636,10 @@ struct Dx12Renderer::State {
         ++metrics.scene_frames;
         metrics.pipeline_generation = backend.pipeline_generation();
         for (const auto& draw : snapshot.mesh_draws) {
-            if (draw.asset->primitives[draw.primitive].skinned) ++metrics.skinned_draws;
+            const auto& primitive = draw.asset->primitives[draw.primitive];
+            if (primitive.skinned) ++metrics.skinned_draws;
+            if (draw.visible) ++metrics.visible_mesh_draws;
+            if (draw.casts_shadow && draw.asset->materials[primitive.material].cast_shadows) ++metrics.shadow_mesh_draws;
         }
     }
 
@@ -777,6 +781,18 @@ Result<void> Dx12Renderer::install_scene_pipeline(const RenderGraph& graph, std:
         state_->check_thread();
         auto& scene = state_->scene_backend();
         scene.install(graph, shader);
+        state_->styled_scene = false;
+        state_->metrics.pipeline_generation = scene.pipeline_generation();
+    });
+}
+
+Result<void> Dx12Renderer::install_style_pipeline(const RenderGraph& graph, SceneStyleShaders shaders)
+{
+    return attempt(state_->stopped, [&] {
+        state_->check_thread();
+        auto& scene = state_->scene_backend();
+        scene.install(graph, {}, shaders);
+        state_->styled_scene = true;
         state_->metrics.pipeline_generation = scene.pipeline_generation();
     });
 }
