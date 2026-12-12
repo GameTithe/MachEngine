@@ -22,8 +22,10 @@
     "version": "0.749",
     "revision": "5d0e79e61d11ac01888802afabf2476d4e18a0f4",
     "url": "https://github.com/luau-lang/luau",
+    "source_url": "https://codeload.github.com/luau-lang/luau/tar.gz/5d0e79e61d11ac01888802afabf2476d4e18a0f4",
+    "source_sha256": "0a2c4e40177a4c46fd471169c1b6585aa76dc0de139ad2d2c3ddf7c020f946b5",
     "license": "MIT",
-    "included_in_build": false
+    "included_in_build": true
   },
   "nlohmann_json": {
     "version": "3.12.0",

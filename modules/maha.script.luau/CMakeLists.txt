@@ -1,0 +1,3 @@
+
+add_library(MahaModule_maha_dscript_dluau STATIC src/registration.cpp)
+target_link_libraries(MahaModule_maha_dscript_dluau PRIVATE maha_module_host maha_script)
