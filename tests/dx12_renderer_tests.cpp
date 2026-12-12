@@ -417,12 +417,99 @@ void verify_scene_graph()
               << ", static_pixels=" << red_pixels << ", skinned_pixels=" << right_green_pixels << '\n';
 }
 
+void verify_skinned_frames()
+{
+    using namespace maha::contracts;
+    using namespace maha::render;
+    auto window = checked(Window::create(L"MachEngine DX12 skin tangent frames", 420, 300, false));
+    const auto hwnd = static_cast<HWND>(window.native_handle());
+    const auto [width, height] = client_size(hwnd);
+    auto renderer = checked(Dx12Renderer::create(hwnd, width, height, true));
+    std::string visualize(scene_shader);
+    visualize.replace(visualize.find("SceneOutput geometry_pixel"), std::string::npos, R"hlsl(
+SceneOutput geometry_pixel(Pixel input, bool front : SV_IsFrontFace) {
+    bool reflected = tint.x > 0.75;
+    bool flattened = tint.x > 0.25 && !reflected;
+    float3 expected_normal = flattened ? float3(1, 0, 0)
+        : normalize(float3(reflected ? -1 : 1, 2, 0));
+    float3 expected_tangent = flattened ? float3(0, -1, 0)
+        : normalize(float3(reflected ? -2 : 2, -1, 0));
+    float hand = reflected ? -1 : 1;
+    float3 normal = normalize(input.normal);
+    float3 tangent = normalize(input.tangent.xyz);
+    float3 bitangent = cross(normal, tangent) * input.tangent.w;
+    bool good = all(isfinite(normal)) && all(isfinite(tangent))
+        && dot(normal, expected_normal) > 0.999 && dot(tangent, expected_tangent) > 0.999
+        && abs(dot(normal, tangent)) < 0.001 && abs(input.tangent.w - hand) < 0.001
+        && dot(bitangent, cross(expected_normal, expected_tangent) * hand) > 0.999;
+    SceneOutput output;
+    output.hdr = good ? float4(0, 1, 0, 1) : float4(1, 0, 0, 1);
+    output.normal = float4(normal, 1);
+    return output;
+}
+)hlsl");
+    checked(renderer.install_scene_pipeline(scene_render_graph(), visualize));
+
+    auto asset = std::make_shared<RenderAsset>();
+    asset->content_id = "fixture.skin-deformed-tangent-frame";
+    RenderMaterial material;
+    material.double_sided = true;
+    asset->materials = {material};
+    RenderPrimitive triangle;
+    triangle.vertices = {{{0.38F, -0.38F, -0.36F}}, {{-0.38F, 0.38F, -0.36F}}, {{0, 0, 0.36F}}};
+    triangle.indices = {0, 1, 2};
+    triangle.skinned = true;
+    for (auto& vertex : triangle.vertices) {
+        vertex.normal = {0.70710678F, 0.70710678F, 0};
+        vertex.tangent = {0.70710678F, -0.70710678F, 0, 1};
+        vertex.joints = {0, 1, 0, 0};
+        vertex.weights = {0.5F, 0.5F, 0, 0};
+    }
+    asset->primitives = {std::move(triangle)};
+    auto snapshot = scene(width, height);
+    snapshot.draws.clear();
+    constexpr std::array cases{"nonuniform", "singular", "reflected"};
+    constexpr std::array<std::array<double, 2>, 3> joint_scales{{{3, 1}, {1, -1}, {-3, -1}}};
+    for (std::size_t i = 0; i < cases.size(); ++i) {
+        auto pose = std::make_shared<RenderPose>();
+        snapshot.tick = i + 1;
+        pose->tick = snapshot.tick;
+        for (double scale_x : joint_scales[i]) {
+            auto joint = maha::kernel::Mat4::identity();
+            joint.rows[0][0] = scale_x;
+            pose->joint_palette.push_back(joint);
+        }
+        snapshot.mesh_draws = {{asset, 0, item("unused", {2, 0, 0}, 1, {}).world, pose,
+            {static_cast<float>(i) / 2, 1, 1, 1}}};
+        checked(renderer.draw(snapshot, false));
+        const auto bmp = std::string("dx12-skinned-frame-") + cases[i] + ".bmp";
+        checked(renderer.capture_bmp(bmp));
+        const auto image = read_bmp(bmp, width, height);
+        const auto green = std::ranges::count_if(image.pixels, [](Rgb pixel) {
+            return pixel[0] < 5 && pixel[1] > 150 && pixel[2] < 5;
+        });
+        const auto red = std::ranges::count_if(image.pixels, [](Rgb pixel) {
+            return pixel[0] > 150 && pixel[1] < 5 && pixel[2] < 5;
+        });
+        require(green > 100 && red == 0, std::string("Incorrect GPU skin normal, tangent or handedness for ") + cases[i]);
+        std::cout << cases[i] << ": correct_frame_pixels=" << green << ", rejected_frame_pixels=" << red << '\n';
+    }
+    checked(renderer.wait_idle());
+    const auto errors = renderer.validation_errors();
+    if (!errors.empty()) throw std::runtime_error(errors.front().message);
+    const auto stats = renderer.stats();
+    require(stats.skinned_draws == cases.size() && stats.scene_frames == cases.size(), "Tangent fixture bypassed production GPU skinning");
+    std::cout << stats.adapter << ", transformed_tangent_frames=" << stats.skinned_draws
+              << ", ERROR/CORRUPTION=" << errors.size() << '\n';
+}
+
 }
 
 int main(int argc, char** argv)
 try {
     if (argc == 2 && std::string_view(argv[1]) == "--scene-graph") {
         verify_scene_graph();
+        verify_skinned_frames();
         return 0;
     }
     verify_hardware_rendering();
