@@ -54,6 +54,12 @@ struct RenderTextureBinding {
     std::uint32_t wrap_t{10497};
 };
 
+struct RenderToonMaterial {
+    std::vector<float> thresholds;
+    std::array<float, 3> shadow_color_linear{0.2F, 0.2F, 0.2F};
+    float outline_width_px{1.0F};
+};
+
 struct RenderMaterial {
     std::array<float, 4> base_color{1, 1, 1, 1};
     std::array<float, 3> emissive{};
@@ -71,6 +77,7 @@ struct RenderMaterial {
     std::optional<RenderTextureBinding> metallic_roughness_texture;
     std::optional<RenderTextureBinding> occlusion_texture;
     float occlusion_strength{1};
+    std::optional<RenderToonMaterial> toon;
 };
 
 struct RenderPrimitive {
@@ -106,6 +113,31 @@ struct RenderMeshDraw {
     std::shared_ptr<const RenderPose> pose;
     std::array<float, 4> tint{1, 1, 1, 1};
     std::optional<kernel::Uuid> entity;
+    bool visible{true};
+    bool casts_shadow{true};
+    bool world_outline{true};
+    bool viewmodel{};
+    std::optional<std::size_t> cooked_node;
+};
+
+struct RenderCubeMip {
+    std::uint32_t size{};
+    std::array<std::vector<std::array<float, 4>>, 6> faces;
+};
+
+struct RenderIbl {
+    std::vector<RenderCubeMip> irradiance, prefiltered;
+    std::uint32_t brdf_width{}, brdf_height{};
+    std::vector<std::array<float, 2>> brdf_rg;
+};
+
+struct RenderSceneLighting {
+    kernel::Vec3 eye_m;
+    kernel::Vec3 light_direction{-0.4, -0.3, 1};
+    float light_lux{1};
+    float exposure_ev{};
+    std::shared_ptr<const RenderIbl> ibl;
+    std::array<float, 3> outline_color{0.02F, 0.02F, 0.03F};
 };
 
 struct RenderSnapshot {
@@ -115,6 +147,7 @@ struct RenderSnapshot {
     std::uint64_t world_epoch{};
     std::uint64_t project_revision{};
     std::vector<RenderMeshDraw> mesh_draws;
+    RenderSceneLighting lighting;
 };
 
 }
