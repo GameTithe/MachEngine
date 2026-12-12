@@ -1,0 +1,290 @@
+#include "modules/maha.combat.melee/melee.hpp"
+
+#include "engine/script/runtime.hpp"
+#include "modules/maha.physics.jolt/adapter.hpp"
+#include "maha/melee_rules_source.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace maha::combat {
+namespace {
+
+constexpr std::string_view rules_module = "melee_rules";
+constexpr std::uint64_t exact_tick_limit = (std::uint64_t{1} << 53) - 1;
+constexpr std::size_t max_combatants = 256;
+
+using kernel::Diagnostic;
+using kernel::Handle;
+using kernel::Result;
+using kernel::Vec3;
+
+Diagnostic fail(std::string_view code, std::string_view message, std::string path = {})
+{
+    return {std::string(code), std::string(message), std::move(path)};
+}
+
+struct Attack {
+    std::uint64_t id;
+    std::uint64_t start;
+    Vec3 direction;
+    std::vector<bool> hit;
+};
+
+struct Fighter {
+    Participant authored;
+    Handle handle;
+    std::uint32_t health;
+    std::uint64_t cooldown{};
+    std::uint64_t immunity{};
+    std::optional<Attack> attack;
+};
+
+std::uint64_t duration(const Rules& rules)
+{
+    return std::uint64_t(rules.windup_ticks) + rules.active_ticks + rules.recovery_ticks;
+}
+
+bool valid(const Rules& rules)
+{
+    return rules.damage > 0 && rules.damage <= 10000 && rules.active_ticks > 0
+        && duration(rules) <= 36000 && rules.immunity_ticks <= 36000
+        && std::isfinite(rules.reach_m) && rules.reach_m > 0 && rules.reach_m <= 10;
+}
+
+Result<void> validate(CombatDecision decision, const CombatFrame& frame)
+{
+    const bool ready = frame.health > 0 && frame.attack_pressed && !frame.attack_tick && frame.tick >= frame.cooldown_until;
+    const bool active = frame.health > 0 && frame.attack_tick && frame.tick - *frame.attack_tick >= frame.windup_ticks
+        && frame.tick - *frame.attack_tick < std::uint64_t(frame.windup_ticks) + frame.active_ticks;
+    if ((decision.begin_attack && !ready) || (decision.strike && !active)) {
+        return std::unexpected(fail("E_COMBAT_RULES", "Combat rule returned an action outside the permitted tick window"));
+    }
+    return {};
+}
+
+Result<Vec3> direction(const contracts::AimIntent& aim)
+{
+    if (!aim.ray || !aim.view_sample_id) return std::unexpected(fail("E_COMBAT_AIM", "Attack requires a current aim sample"));
+    const auto source = aim.ray->origin_m;
+    const auto heading = aim.ray->unit_direction;
+    const auto unit = std::hypot(heading.x, heading.y, heading.z);
+    const auto horizontal = std::hypot(heading.x, heading.y);
+    if (!std::isfinite(source.x) || !std::isfinite(source.y) || !std::isfinite(source.z)
+        || !std::isfinite(unit) || std::abs(unit - 1) > 1e-3 || horizontal < 1e-6) {
+        return std::unexpected(fail("E_COMBAT_AIM", "Attack aim needs a finite normalized direction with a horizontal heading"));
+    }
+    return Vec3{heading.x / horizontal, heading.y / horizontal, 0};
+}
+
+}
+
+struct Melee::Session {
+    Session(world::PlayWorld& world, const physics::QueryWorld& physics, std::span<const std::string> modules, Rules rules)
+        : world(world), physics(physics), modules(modules.begin(), modules.end()), rules(rules) {}
+
+    world::PlayWorld& world;
+    const physics::QueryWorld& physics;
+    std::vector<std::string> modules;
+    Rules rules;
+    std::vector<Fighter> fighters;
+    std::unique_ptr<script::Runtime> program;
+    std::uint64_t tick{};
+    std::uint64_t next_attack{};
+    std::uint64_t rules_revision{};
+};
+
+Melee::Melee(std::unique_ptr<Session> session) : session_(std::move(session)) {}
+Melee::~Melee() = default;
+
+Result<std::unique_ptr<Melee>> Melee::open(world::PlayWorld& world, const physics::QueryWorld& physics,
+    std::span<const Participant> participants, std::span<const std::string> selected_modules, Rules rules)
+{
+    if (!valid(rules) || participants.empty() || participants.size() > max_combatants) {
+        return std::unexpected(fail("E_COMBAT_CONFIG", "Invalid melee rules or participant count"));
+    }
+    auto session = std::make_unique<Session>(world, physics, selected_modules, rules);
+    for (const auto& participant : participants) {
+        auto handle = world.resolve(participant.entity);
+        if (!handle || !participant.health || participant.health > 10000) {
+            return std::unexpected(fail("E_COMBAT_ACTOR", "Combat participant must exist and have positive bounded health", participant.entity.str()));
+        }
+        session->fighters.push_back({participant, *handle, participant.health});
+    }
+    const auto compare = [](const Fighter& a, const Fighter& b) { return a.authored.entity.bytes < b.authored.entity.bytes; };
+    std::ranges::sort(session->fighters, compare);
+    if (std::ranges::adjacent_find(session->fighters, [](const auto& a, const auto& b) {
+        return a.authored.entity == b.authored.entity;
+    }) != session->fighters.end()) {
+        return std::unexpected(fail("E_COMBAT_ACTOR", "Combat participant UUID is duplicated"));
+    }
+    return std::unique_ptr<Melee>(new Melee(std::move(session)));
+}
+
+Result<void> Melee::replace_rules(std::string_view source, std::uint64_t revision)
+{
+    auto& session = *session_;
+    if (!revision || (session.program && revision <= session.rules_revision)) {
+        return std::unexpected(fail("E_COMBAT_REVISION", "Combat script candidate revision is stale"));
+    }
+    const script::ModuleSource module{std::string(rules_module), std::string(source), "melee.luau", {}};
+    const auto& rules = session.rules;
+    const auto active_tick = std::uint64_t(rules.windup_ticks) + 1;
+    const auto make = [&] { return script::Runtime::create(session.world, std::span(&module, 1), session.modules); };
+    auto probe = make();
+    if (!probe) return std::unexpected(std::move(probe.error()));
+    const std::array<CombatFrame, 4> probes{{
+        {1, 100, true, {}, 0, rules.windup_ticks, rules.active_ticks},
+        {active_tick, 100, false, 1, duration(rules) + 1, rules.windup_ticks, rules.active_ticks},
+        {active_tick + rules.active_ticks, 100, false, 1, duration(rules) + 1, rules.windup_ticks, rules.active_ticks},
+        {1, 0, true, {}, 0, rules.windup_ticks, rules.active_ticks},
+    }};
+    for (const auto& frame : probes) {
+        auto decision = (*probe)->combat_update(rules_module, frame);
+        if (!decision) return std::unexpected(std::move(decision.error()));
+        if (auto checked = validate(*decision, frame); !checked) return checked;
+    }
+    // Candidate probes use a separate VM so their private Lua state never enters play.
+    auto candidate = make();
+    if (!candidate) return std::unexpected(std::move(candidate.error()));
+    session.program = std::move(*candidate);
+    session.rules_revision = revision;
+    return {};
+}
+
+Result<std::vector<Event>> Melee::step(std::uint64_t fixed_tick, std::span<const AttackRequest> requests)
+{
+    auto& session = *session_;
+    const auto& rules = session.rules;
+    const auto lock_ticks = duration(rules);
+    if (!session.program || fixed_tick != session.tick + 1
+        || fixed_tick > exact_tick_limit - std::max(lock_ticks, std::uint64_t(rules.immunity_ticks))) {
+        return std::unexpected(fail("E_COMBAT_TICK", "Combat requires the next fixed tick and accepted rules"));
+    }
+    auto staged = session.fighters;
+    std::vector<std::optional<Vec3>> presses(staged.size());
+    std::vector<bool> received(staged.size());
+    for (const auto& request : requests) {
+        const auto found = std::ranges::find(staged, request.attacker, &Fighter::handle);
+        if (found == staged.end() || !session.world.position(request.attacker)) {
+            return std::unexpected(fail("E_COMBAT_STALE", "Attack refers to a stale or unknown world handle"));
+        }
+        const auto index = static_cast<std::size_t>(found - staged.begin());
+        const auto& owner = request.aim.owner;
+        if (received[index] || owner.tick != fixed_tick || owner.player != found->authored.entity
+            || !found->authored.controller || owner.provider != found->authored.controller) {
+            return std::unexpected(fail("E_COMBAT_AUTHORITY", "Attack aim does not belong to the controlled actor and current tick"));
+        }
+        received[index] = true;
+        if (request.aim.attack_requested) {
+            auto heading = direction(request.aim);
+            if (!heading) return std::unexpected(std::move(heading.error()));
+            presses[index] = *heading;
+        }
+    }
+
+    auto next_attack = session.next_attack;
+    std::vector<Event> events;
+    for (std::size_t index = 0; index < staged.size(); ++index) {
+        auto& fighter = staged[index];
+        if (!fighter.health) continue;
+        if (fighter.attack && fixed_tick >= fighter.cooldown) fighter.attack.reset();
+        const auto position = session.world.position(fighter.handle);
+        if (!position) return std::unexpected(fail("E_COMBAT_STALE", "A living participant left its World", fighter.authored.entity.str()));
+        const CombatFrame frame{fixed_tick, fighter.health, presses[index].has_value(),
+            fighter.attack ? std::optional(fighter.attack->start) : std::nullopt, fighter.cooldown,
+            rules.windup_ticks, rules.active_ticks};
+        auto decision = session.program->combat_update(rules_module, frame);
+        if (!decision) return std::unexpected(std::move(decision.error()));
+        if (auto checked = validate(*decision, frame); !checked) return std::unexpected(std::move(checked.error()));
+        bool strike = decision->strike;
+
+        if (decision->begin_attack) {
+            if (next_attack == std::numeric_limits<std::uint64_t>::max()) {
+                return std::unexpected(fail("E_COMBAT_LIMIT", "Attack instance IDs are exhausted"));
+            }
+            fighter.cooldown = fixed_tick + lock_ticks;
+            fighter.attack.emplace(Attack{++next_attack, fixed_tick, *presses[index], std::vector<bool>(staged.size())});
+            events.push_back({fixed_tick, next_attack, fighter.authored.entity, {}, EventKind::attack_started, 0});
+            if (rules.windup_ticks == 0) {
+                const CombatFrame immediate{fixed_tick, fighter.health, false, fixed_tick, fighter.cooldown, 0, rules.active_ticks};
+                const auto phase = session.program->combat_update(rules_module, immediate);
+                if (!phase) return std::unexpected(phase.error());
+                if (auto checked = validate(*phase, immediate); !checked) return std::unexpected(std::move(checked.error()));
+                strike = phase->strike;
+            }
+        }
+        if (!strike) continue;
+        auto& attack = *fighter.attack;
+        const double radius = rules.reach_m * 0.5;
+        const Vec3 center{position->x + radius * attack.direction.x, position->y + radius * attack.direction.y, position->z + 0.9};
+        using namespace contracts::physics;
+        auto overlaps = session.physics.overlap_sphere(center, radius, {attack_layers, fighter.handle}, max_overlap_results);
+        if (!overlaps) return std::unexpected(std::move(overlaps.error()));
+        if (overlaps->truncated) return std::unexpected(fail("E_COMBAT_TRUNCATED", "Attack overlap exceeded the result limit"));
+
+        for (const auto hit : overlaps->entities) {
+            const auto target = std::ranges::find(staged, hit, &Fighter::handle);
+            if (target == staged.end() || target == staged.begin() + index || !target->health || fixed_tick < target->immunity) continue;
+            const auto target_index = static_cast<std::size_t>(target - staged.begin());
+            if (attack.hit[target_index]) continue;
+            attack.hit[target_index] = true;
+            const auto damage = std::min(rules.damage, target->health);
+            target->health -= damage;
+            target->immunity = fixed_tick + rules.immunity_ticks;
+            events.push_back({fixed_tick, attack.id, fighter.authored.entity, target->authored.entity, EventKind::hit, damage});
+            if (!target->health) {
+                target->attack.reset();
+                events.push_back({fixed_tick, attack.id, fighter.authored.entity, target->authored.entity, EventKind::death, 0});
+            }
+        }
+    }
+    session.fighters = std::move(staged);
+    session.next_attack = next_attack;
+    session.tick = fixed_tick;
+    return events;
+}
+
+std::vector<Status> Melee::snapshot() const
+{
+    std::vector<Status> output;
+    output.reserve(session_->fighters.size());
+    for (const auto& fighter : session_->fighters) {
+        output.push_back({fighter.authored.entity, fighter.health, fighter.cooldown, fighter.immunity,
+            fighter.attack ? std::optional(fighter.attack->id) : std::nullopt});
+    }
+    return output;
+}
+
+std::uint64_t Melee::tick() const { return session_->tick; }
+std::uint64_t Melee::rules_revision() const { return session_->rules_revision; }
+
+std::string_view default_rules() { return detail::rules_source; }
+
+std::string_view event_name(EventKind kind)
+{
+    switch (kind) {
+    case EventKind::attack_started: return "attack_started";
+    case EventKind::hit: return "hit";
+    case EventKind::death: return "death";
+    }
+    return {};
+}
+
+Result<void> animate(const AnimationBinding& binding, std::span<const Event> events)
+{
+    for (const auto& event : events) {
+        std::shared_ptr<const animation::Clip> clip;
+        if (event.kind == EventKind::attack_started && event.source == binding.actor) clip = binding.attack;
+        if (event.kind == EventKind::hit && event.target == binding.actor) clip = binding.hit;
+        if (event.kind == EventKind::death && event.target == binding.actor) clip = binding.death;
+        if (clip) {
+            auto accepted = binding.animator.on_event(event.tick, std::move(clip), animation::Playback::once);
+            if (!accepted) return accepted;
+        }
+    }
+    return {};
+}
+
+}
