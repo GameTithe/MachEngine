@@ -11,6 +11,7 @@ struct RunOptions {
     bool gpu_debug{};
     bool reuse_native{};
     bool debug_overlay{};
+    bool software_dx12{};
     std::uint64_t ticks{};
     std::uint64_t benchmark_seconds{};
     std::uint64_t warmup_seconds{};
@@ -24,9 +25,10 @@ modules::Json run_player(const std::filesystem::path& project, const modules::Ca
                          const RunOptions& options = {});
 void validate_action_candidate(const std::filesystem::path& project, const modules::Json& candidate);
 PreparedChange prepare_action_change(const std::filesystem::path& project, const modules::Catalog& catalog,
-    const modules::Json& candidate, const modules::Json& lock, std::uint64_t next_revision);
+    const modules::Json& candidate, const modules::Json& lock, std::uint64_t next_revision,
+    bool software_dx12 = false);
 modules::Json package_player(const std::filesystem::path& project, const modules::Catalog& catalog,
-                             const std::filesystem::path& output);
+                             const std::filesystem::path& output, bool software_dx12 = false);
 modules::Json ask_player(const std::filesystem::path& project, std::wstring_view prompt,
                          std::string_view request_id);
 

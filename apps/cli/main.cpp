@@ -40,7 +40,8 @@ struct Arguments {
                 continue;
             }
             if (value == L"--json") continue;
-            if (value == L"--headless" || value == L"--gpu-debug" || value == L"--reuse-native" || value == L"--debug-overlay") {
+            if (value == L"--headless" || value == L"--gpu-debug" || value == L"--reuse-native" ||
+                value == L"--debug-overlay" || value == L"--software-dx12") {
                 if (!options.emplace(value, L"true").second) {
                     throw ValidationError("E_ARGUMENT", utf8(value), "Option is repeated");
                 }
@@ -127,7 +128,7 @@ Json describe_camera_change(const maha::commands::ProjectSnapshot& active, std::
 {
     constexpr std::string_view prefix = "camera.primary=";
     if (!setting.starts_with(prefix)) {
-        throw ValidationError("E_ARGUMENT", "--set", "Expected camera.primary=<camera module>");
+        throw ValidationError("E_ARGUMENT", "--set", "Expected camera.primary=<camera module> or combat.rules.damage=<damage>");
     }
     const auto provider = setting.substr(prefix.size());
     const auto requirements = maha::modules::camera_binding_requirements(provider);
@@ -228,12 +229,16 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
     }
     if (command == L"run") {
         args.check(1, {L"--project", L"--headless", L"--gpu-debug", L"--reuse-native", L"--ticks",
-                       L"--capture", L"--candidate", L"--benchmark", L"--warmup", L"--debug-overlay"});
+                       L"--capture", L"--candidate", L"--benchmark", L"--warmup", L"--debug-overlay", L"--software-dx12"});
         RunOptions options;
         options.headless = args.options.contains(L"--headless");
         options.gpu_debug = args.options.contains(L"--gpu-debug");
         options.reuse_native = args.options.contains(L"--reuse-native");
         options.debug_overlay = args.options.contains(L"--debug-overlay");
+        options.software_dx12 = args.options.contains(L"--software-dx12");
+        if (options.software_dx12 && !options.headless) {
+            throw ValidationError("E_ARGUMENT", "--software-dx12", "Software DX12 verification requires --headless");
+        }
         if (args.options.contains(L"--capture")) options.capture = args.required_path(L"--capture");
         if (args.options.contains(L"--candidate")) options.candidate = args.required_path(L"--candidate");
         options.ticks = unsigned_argument(args.get(L"--ticks", L"0"), "--ticks");
@@ -258,8 +263,9 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         return result;
     }
     if (command == L"package") {
-        args.check(1, {L"--project", L"--output"});
-        auto result = package_player(args.required_path(L"--project"), catalog, args.required_path(L"--output"));
+        args.check(1, {L"--project", L"--output", L"--software-dx12"});
+        auto result = package_player(args.required_path(L"--project"), catalog, args.required_path(L"--output"),
+            args.options.contains(L"--software-dx12"));
         revision = result.at("revision");
         return result;
     }
@@ -288,10 +294,21 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         } else if (named) {
             candidate = select_preset(active.document, read_document(preset_path(args.required_path(L"--preset")), DocumentKind::preset));
         } else {
-            auto description = describe_camera_change(active, utf8(args.get(L"--set")));
-            if (!description.is_null()) {
-                revision = active.revision;
-                return description;
+            const auto setting = args.get(L"--set");
+            constexpr std::wstring_view damage_key = L"combat.rules.damage=";
+            if (setting.starts_with(damage_key)) {
+                const auto damage = unsigned_argument(setting.substr(damage_key.size()), "--set");
+                if (!is_action_profile(candidate.at("preset").at("id").get_ref<const std::string&>()) ||
+                    !candidate.at("settings").contains("combat") || damage == 0 || damage > 10000) {
+                    throw ValidationError("E_ARGUMENT", "--set", "Choose damage from 1 to 10000 for an action profile");
+                }
+                candidate["settings"]["combat"]["rules"]["damage"] = damage;
+            } else {
+                auto description = describe_camera_change(active, utf8(setting));
+                if (!description.is_null()) {
+                    revision = active.revision;
+                    return description;
+                }
             }
         }
         auto result = plan_change(project, candidate, catalog, &active);
@@ -302,18 +319,22 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         return result;
     }
     if (command == L"change" && verb == L"apply") {
-        args.check(2, {L"--project", L"--plan", L"--expected-revision"});
+        args.check(2, {L"--project", L"--plan", L"--expected-revision", L"--software-dx12"});
         const auto request = args.get(L"--request-id");
         if (request.empty()) throw ValidationError("E_ARGUMENT", "--request-id", "A retryable change requires a request ID");
         const auto project = args.required_path(L"--project");
         const auto plan = read_document(args.required_path(L"--plan"), DocumentKind::plan);
+        const bool software_dx12 = args.options.contains(L"--software-dx12");
+        if (software_dx12 && !is_action_profile(plan.at("target_profile").get_ref<const std::string&>())) {
+            throw ValidationError("E_ARGUMENT", "--software-dx12", "An action profile is required");
+        }
         if (args.options.contains(L"--expected-revision") &&
             plan.at("base_revision") != unsigned_argument(args.get(L"--expected-revision"), "--expected-revision")) {
             throw ValidationError("E_STALE_REVISION", "/base_revision", "Expected revision does not match the plan");
         }
         auto result = apply_change(project, plan, utf8(request), catalog, nullptr,
             [&](const Json& candidate, const Json& lock, std::uint64_t next_revision) {
-                return prepare_action_change(project, catalog, candidate, lock, next_revision);
+                return prepare_action_change(project, catalog, candidate, lock, next_revision, software_dx12);
             });
         revision = result.at("revision");
         return result;

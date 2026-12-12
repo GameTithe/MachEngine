@@ -49,10 +49,10 @@ try {
     const auto& profile = lock.at("project_profile").get_ref<const std::string&>();
     const bool scene = is_scene_profile(profile);
     if (!scene && argc == 3) throw std::invalid_argument("A scene profile is required for a session request");
-    if (argc == 1 && (profile != "foundation.primitive" || lock.at("status") != "built")) {
-        throw std::invalid_argument("Default launch requires a built foundation.primitive package");
+    if (argc == 1 && (!scene || lock.at("status") != "built")) {
+        throw std::invalid_argument("Default launch requires a built scene package");
     }
-    if (is_action_profile(profile) && argc != 3) throw std::invalid_argument("An action profile requires a session request");
+    if (is_action_profile(profile) && argc == 2) throw std::invalid_argument("An action profile requires a session request");
     const auto modules = lock.at("activation_order").get<std::vector<std::string>>();
     const auto registered = linked_modules();
     ModuleHost host{registered};

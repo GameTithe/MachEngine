@@ -28,6 +28,7 @@ struct Dx12Stats {
     std::uint64_t pipeline_generation{};
     std::uint64_t visible_mesh_draws{};
     std::uint64_t shadow_mesh_draws{};
+    bool software_adapter{};
 };
 
 struct SkinReadback {
@@ -55,7 +56,8 @@ struct Dx12Measurement {
 class Dx12Renderer {
 public:
     static kernel::Result<Dx12Renderer> create(void* hwnd, unsigned width, unsigned height,
-                                              bool debug_layer = false, std::string_view shader = {});
+                                              bool debug_layer = false, std::string_view shader = {},
+                                              bool software_dx12 = false);
     Dx12Renderer(Dx12Renderer&&) noexcept;
     Dx12Renderer& operator=(Dx12Renderer&&) noexcept;
     ~Dx12Renderer();
