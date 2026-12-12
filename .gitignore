@@ -19,3 +19,4 @@ ipch/
 /CMakeUserPresets.json
 /reports/doctor.json
 .maha/
+/tools/agent/node_modules/

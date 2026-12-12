@@ -35,3 +35,13 @@ if ($planReply.status -ne 'succeeded') { throw ($planReply.diagnostics | Convert
 $planReply.result | ConvertTo-Json -Depth 64 | Set-Content -Encoding UTF8 'out/change.plan.json'
 & $maha change apply --project 'out/demo' --plan 'out/change.plan.json' --request-id 'demo-change-1' --json
 ```
+
+## OpenAI 제공자 검증
+
+```powershell
+npm --prefix tools/agent ci
+npm --prefix tools/agent run check
+npm --prefix tools/agent test
+```
+
+실제 요청을 검증할 때는 로컬 환경에 `OPENAI_API_KEY` 또는 `MAHA_OPENAI_API_KEY`와 `MAHA_OPENAI_MODEL`을 설정하고 `npm --prefix tools/agent run test:live`를 실행합니다. 검증 로그에는 작업 ID, 제공자 요청·응답 ID, 모델, 소요 시간과 토큰 사용량이 기록됩니다.
