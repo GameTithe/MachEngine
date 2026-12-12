@@ -95,7 +95,12 @@ int main(int argc, char** argv)
         const std::array moved{Mutation{Move{cube, {0, 0.5, 0}}}, Mutation{Spawn{new_id, {2, 0, 0}}}};
         check(play->apply(moved).has_value() && play->position(cube)->y == -0.25, "valid movement failed");
         check(play->position(play->resolve(new_id).value())->x == 2, "valid spawn failed");
-        check(play->state(60, 3)["entities"][0]["position"][1] == -0.25, "play state snapshot missed movement");
+        const auto snapshot = play->state(60, 3);
+        check(snapshot["entities"][0]["position"][1] == -0.25, "play state snapshot missed movement");
+        std::ofstream evidence("world-state.json", std::ios::binary | std::ios::trunc);
+        evidence << snapshot.dump(2) << '\n';
+        evidence.close();
+        check(evidence.good(), "could not write play state snapshot");
         check(play->capture(60, 3, 1)->draws[0].world.rows[3][1] == -0.25, "render snapshot missed movement");
         check(read_bytes(scratch.first) == saved && authored->to_json() == reloaded->to_json(), "play changed authored data");
         check(play->destroy(triangle).has_value(), "live entity could not be destroyed");
