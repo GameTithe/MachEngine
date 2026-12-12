@@ -1,6 +1,10 @@
 #include "engine/modules/catalog.hpp"
 #include "engine/modules/module_host.hpp"
 
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+
 #ifdef MAHA_PLAYER_HAS_LUAU
 #include "engine/script/api_registry.hpp"
 #endif
@@ -12,19 +16,40 @@
 #endif
 
 #include <algorithm>
+#include <array>
+#include <filesystem>
 #include <iostream>
 #include <string_view>
 #include <utility>
 
+namespace {
+
+std::filesystem::path executable_directory()
+{
+    std::array<wchar_t, 32768> path{};
+    const DWORD size = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+    if (size == 0 || size >= path.size()) throw std::runtime_error("Cannot locate the Player executable");
+    return std::filesystem::path(std::wstring_view(path.data(), size)).parent_path();
+}
+
+}
+
 int wmain(int argc, wchar_t** argv)
 try {
     using namespace maha::modules;
-    if (argc < 2 || argc > 3) throw std::invalid_argument("Expected a resolved module lock and optional session request");
-    const auto lock = read_document(argv[1], DocumentKind::lock);
+    namespace fs = std::filesystem;
+    if (argc < 1 || argc > 3) throw std::invalid_argument("Expected a resolved module lock and optional session request");
+    const auto package_root = argc == 1 ? executable_directory() : fs::path{};
+    const auto lock = read_document(argc == 1 ? package_root / "modules.lock.json" : fs::path(argv[1]),
+                                    DocumentKind::lock);
     const bool primitive = lock.at("project_profile") == "foundation.primitive";
     if (!primitive && argc == 3) throw std::invalid_argument("Only foundation.primitive takes a session request");
+    if (argc == 1 && (!primitive || lock.at("status") != "built")) {
+        throw std::invalid_argument("Default launch requires a built foundation.primitive package");
+    }
     const auto modules = lock.at("activation_order").get<std::vector<std::string>>();
-    ModuleHost host{linked_modules()};
+    const auto registered = linked_modules();
+    ModuleHost host{registered};
     const bool started = host.start(modules);
     constexpr std::string_view luau_module = "maha.script.luau";
     const bool has_luau = std::ranges::find(modules, luau_module) != modules.end();
@@ -40,9 +65,8 @@ try {
             !host.invoke(host.owner_of("maha.render.dx12"), "gpu.device")) {
             throw std::runtime_error("The primitive session requires active Luau and DX12 modules");
         }
-        namespace fs = std::filesystem;
         const auto request_file = argc == 3 ? fs::absolute(argv[2])
-                                            : fs::absolute(argv[0]).parent_path() / "session.json";
+            : (argc == 1 ? package_root : executable_directory()) / "session.json";
         std::ifstream input(request_file, std::ios::binary);
         if (!input) throw std::runtime_error("Missing primitive session request");
         result = maha::runtime::run_primitive(Json::parse(input), request_file.parent_path(), modules);
@@ -71,6 +95,9 @@ try {
         events.push_back({{"module", entry.module}, {"event", lifecycle_name(entry.event)}, {"detail", entry.detail}});
     }
     result["activation_order"] = modules;
+    auto registered_ids = Json::array();
+    for (const auto& module : registered) registered_ids.push_back(module.id);
+    result["registered_modules"] = std::move(registered_ids);
     result["service_invoked"] = inspected;
     result["lifecycle"] = std::move(events);
     std::cout << result.dump() << '\n';

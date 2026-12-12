@@ -30,7 +30,8 @@
       "name": "windows-shipping",
       "inherits": "windows-x64",
       "cacheVariables": {
-        "BUILD_TESTING": "OFF"
+        "BUILD_TESTING": "OFF",
+        "MAHA_STATIC_PLAYER_RUNTIME": "ON"
       }
     }
   ],

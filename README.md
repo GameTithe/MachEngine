@@ -63,3 +63,22 @@ $maha = 'out/build/windows-build-test/Debug/maha.exe'
 ```
 
 결과의 작업 저널 경로에서 제안, 설정 diff, 적용 전후 좌표와 실패 시 복구 결과를 확인할 수 있습니다. 같은 요청 ID를 반복하면 기존 결과를 확인할 수 있습니다. 새 변경에 요청 ID를 다시 사용하면 요청이 거부됩니다.
+
+## Windows 독립 실행본
+
+```powershell
+$maha = 'out/build/windows-build-test/Debug/maha.exe'
+& $maha project create 'out/shipping-demo' --preset foundation.primitive --json
+& $maha build --project 'out/shipping-demo' --configuration shipping --json
+& $maha package --project 'out/shipping-demo' --output 'out/MachEngine-Player' --json
+```
+
+패키지 폴더 전체를 복사한 뒤 `MachEngine.exe`를 실행하면 기본 장면이 열립니다. 폴더의 `build.json`에서 소스 리비전, 빌드 ID, 도구체인·모듈 잠금·API 해시를 확인할 수 있습니다. 패키지는 새 폴더에 게시됩니다.
+
+첫 통합 인수 검사에는 PowerShell 7과 DX12 장치가 필요합니다. 실제 AI 변경까지 검증하려면 Codex CLI에 ChatGPT로 로그인한 상태에서 다음 명령을 실행합니다.
+
+```powershell
+pwsh -File tools/verify-mg1.ps1 -MahaCli $maha -LiveCodex
+```
+
+각 실행은 `out/mg1` 아래 새 폴더에 패키지, GPU 캡처, 상태, 변경 저널과 `reports/MG1.json`을 저장합니다. `-LiveCodex`를 생략하면 독립 실행본 등 오프라인 검사 결과를 확인할 수 있고, 실제 변경 검사가 미실행으로 기록됩니다.
