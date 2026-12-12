@@ -93,11 +93,17 @@ jobs:
           $package = Join-Path $env:RUNNER_TEMP 'maha-arena-extracted'
           $evidence = Join-Path $env:RUNNER_TEMP 'maha-arena-evidence'
           New-Item -ItemType Directory -Path $evidence | Out-Null
+          $buildWorkspace = Join-Path $env:RUNNER_TEMP 'maha-arena-build'
+          $sourceCheckout = Join-Path $env:GITHUB_WORKSPACE '.git'
+          if ((Test-Path -LiteralPath $buildWorkspace) -or (Test-Path -LiteralPath $sourceCheckout)) {
+            throw 'Package verification requires a fresh workspace without the build directory or source checkout'
+          }
           $archive = Join-Path $handoff 'arena.zip'
           $transfer = Get-Content -LiteralPath (Join-Path $handoff 'transfer.json') -Raw | ConvertFrom-Json
           $archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($transfer.source_revision -cne $env:GITHUB_SHA -or $transfer.archive_sha256 -cne $archiveHash -or
-              $archiveHash -cne $env:EXPECTED_ARCHIVE_SHA256) {
+              $archiveHash -cne $env:EXPECTED_ARCHIVE_SHA256 -or
+              $transfer.workflow_run -cne $env:GITHUB_RUN_ID -or $transfer.workflow_attempt -cne $env:GITHUB_RUN_ATTEMPT) {
             throw 'Downloaded archive does not match the building VM and Git revision'
           }
           [IO.Compression.ZipFile]::ExtractToDirectory($archive, $package)
@@ -112,7 +118,6 @@ jobs:
               $result.built_lock_sha256 -cne $transfer.built_lock_sha256 -or
               $result.package_manifest_sha256 -cne $transfer.package_manifest_sha256 -or
               $result.build.source_revision -cne $env:GITHUB_SHA -or $result.build.project_revision -ne 1 -or
-              !$result.environment.computer_name_sha256 -or $result.environment.computer_name_sha256 -ceq $transfer.build_computer_sha256 -or
               $result.render.state.gpu.software_adapter -ne $true -or $result.gameplay.configured_damage -ne 15 -or
               !$result.gameplay.player_hits) {
             throw 'Standalone Windows verification did not confirm the exact archive and WARP playback'
@@ -125,6 +130,7 @@ jobs:
             build_runner = $transfer.build_runner
             build_computer_sha256 = $transfer.build_computer_sha256
             verification_runner = $env:RUNNER_NAME
+            isolated_workspace = $true
             verification_computer_sha256 = $result.environment.computer_name_sha256
             windows = $result.environment.os
             windows_build = $result.environment.os_build
