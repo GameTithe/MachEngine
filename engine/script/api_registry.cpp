@@ -2,6 +2,11 @@
 #include "engine/script/detail/bindings.hpp"
 #include "engine/modules/resolver.hpp"
 
+#ifdef MAHA_HAS_INPUT_TYPES
+#include "engine/input/actions.hpp"
+#include <map>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <set>
@@ -41,6 +46,25 @@ kernel::Result<ApiSurface> build_api_surface(std::span<const std::string> select
     if (std::ranges::find(selected_modules, "maha.world") != selected_modules.end()) {
         declarations += "declare extern type Entity with\nend\n";
     }
+#ifdef MAHA_HAS_INPUT_TYPES
+    auto input_types = input::selected_luau_metadata(selected_modules);
+    if (!input_types.empty()) {
+        std::map<std::string, std::string> aliases;
+        for (const auto& module : input_types) {
+            for (const auto& [name, definition] : module.at("types").items()) {
+                const auto& body = definition.get_ref<const std::string&>();
+                const auto [alias, inserted] = aliases.try_emplace(name, body);
+                if (!inserted && alias->second != body) {
+                    return std::unexpected(kernel::Diagnostic{"E_SCRIPT_API", "Conflicting input type declaration", name});
+                }
+            }
+        }
+        for (const auto& [name, body] : aliases) {
+            declarations += "export type " + name + " = " + body + "\n";
+        }
+        metadata["types"] = std::move(input_types);
+    }
+#endif
     declarations += "declare maha: {\n";
     for (const auto& binding : detail::bindings()) {
         if (!detail::selected(binding, selected_modules)) {

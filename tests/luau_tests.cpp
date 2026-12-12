@@ -99,6 +99,30 @@ return { number = validated })", {"dep"}),
     check_result(runtime->stop());
 }
 
+#ifdef MAHA_HAS_INPUT_TYPES
+void verify_selected_input_types(const world::AuthoringWorld& authoring)
+{
+    const std::array<std::string, 5> with_input{
+        "maha.world", "maha.script.luau", "maha.input", "maha.control.look", "maha.control.orbit"};
+    const std::array reversed{with_input[4], with_input[3], with_input[2], with_input[1], with_input[0]};
+    const auto api = take(script::build_api_surface(with_input));
+    check(api.metadata.at("types").size() == 3, "input metadata included an unselected provider");
+    check(api.sha256 == take(script::build_api_surface(reversed)).sha256, "input provider order changed API hash");
+    check(!take(script::build_api_surface(selected)).metadata.contains("types"), "input data escaped selected modules");
+
+    auto play = authoring.create_play_world();
+    const std::array sources{module(R"(
+local function sample(frame: ActionFrame, aim: AimIntent): number
+    return frame.tick + aim.viewSampleId
+end
+return { sample = sample }
+)")};
+    take(script::Runtime::create(*play, sources, with_input));
+    const auto missing = script::Runtime::create(*play, sources, selected);
+    check(!missing && missing.error().code == "E_SCRIPT_TYPE", "unselected input types escaped analysis");
+}
+#endif
+
 void verify_transaction(const world::AuthoringWorld& authoring)
 {
     auto play = authoring.create_play_world();
@@ -257,6 +281,9 @@ int main(int argc, char** argv)
         const auto authoring = take(world::AuthoringWorld::load(argv[1]));
         verify_registry();
         verify_analysis(authoring);
+#ifdef MAHA_HAS_INPUT_TYPES
+        verify_selected_input_types(authoring);
+#endif
         verify_transaction(authoring);
         verify_native_failures(authoring);
         verify_limits_and_timers(authoring);

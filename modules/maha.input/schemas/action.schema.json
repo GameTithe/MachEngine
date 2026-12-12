@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MachEngine action mapping v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "move_dead_zone",
+    "look_dead_zone",
+    "mouse_rad_per_pixel",
+    "pad_rad_per_second",
+    "bindings"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "move_dead_zone": {
+      "type": "number",
+      "minimum": 0,
+      "exclusiveMaximum": 1
+    },
+    "look_dead_zone": {
+      "type": "number",
+      "minimum": 0,
+      "exclusiveMaximum": 1
+    },
+    "mouse_rad_per_pixel": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 10
+    },
+    "pad_rad_per_second": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "bindings": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 128,
+      "items": {
+        "type": "object",
+        "required": [
+          "device",
+          "control",
+          "action",
+          "weight"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "enum": [
+              "keyboard",
+              "mouse",
+              "gamepad"
+            ]
+          },
+          "control": {
+            "type": "string",
+            "minLength": 1
+          },
+          "action": {
+            "enum": [
+              "move",
+              "look",
+              "attack",
+              "dodge",
+              "interact"
+            ]
+          },
+          "weight": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "number",
+              "minimum": -1,
+              "maximum": 1
+            }
+          }
+        }
+      }
+    }
+  }
+}

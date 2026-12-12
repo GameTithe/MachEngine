@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "runs": [
+    {
+      "events": [
+        [
+          "keyboard",
+          "W",
+          1
+        ],
+        [
+          "keyboard",
+          "D",
+          1
+        ],
+        [
+          "mouse",
+          "DX",
+          5
+        ],
+        [
+          "mouse",
+          "LEFT",
+          1
+        ]
+      ],
+      "action_ticks": [
+        10,
+        11
+      ],
+      "expected": {
+        "move": [
+          0.7071067811865475,
+          0.7071067811865475
+        ],
+        "look": [
+          0.05,
+          0
+        ],
+        "first_attack_pressed": true
+      }
+    },
+    {
+      "events": [
+        [
+          "gamepad",
+          "LY",
+          1
+        ],
+        [
+          "gamepad",
+          "LX",
+          1
+        ],
+        [
+          "gamepad",
+          "RX",
+          1
+        ],
+        [
+          "gamepad",
+          "X",
+          1
+        ]
+      ],
+      "action_ticks": [
+        10,
+        11
+      ],
+      "expected": {
+        "move": [
+          0.7071067811865475,
+          0.7071067811865475
+        ],
+        "look": [
+          0.05,
+          0
+        ],
+        "first_attack_pressed": true
+      }
+    }
+  ]
+}
