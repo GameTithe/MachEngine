@@ -57,7 +57,7 @@ struct VmState {
     bool interrupted{};
     bool allocation_failed{};
     std::string binding_error;
-    LoadedModule* owner{};
+    bool in_callback{};
     std::map<std::string, LoadedModule*, std::less<>> modules;
     std::vector<std::unique_ptr<LoadedModule>> load_order;
     std::vector<world::Mutation> staged_mutations;
@@ -162,7 +162,7 @@ kernel::Handle entity_argument(lua_State* vm, int index)
 VmState& mutation_session(lua_State* vm)
 {
     auto& session = state(vm);
-    if (!session.owner) {
+    if (!session.in_callback) {
         reject(vm, "World mutations must be inside a lifecycle or timer callback");
     }
     if (session.staged_mutations.size() + session.staged_timers.size() >= session.limits.commands_per_call) {
@@ -232,7 +232,8 @@ int load_module(lua_State* vm)
         if (!detail::selected(binding, call.selected)) {
             continue;
         }
-        lua_pushcfunction(vm, binding.invoke, binding.name);
+        lua_pushlightuserdata(vm, &call.module);
+        lua_pushcclosure(vm, binding.invoke, binding.name, 1);
         lua_setfield(vm, -2, binding.name);
     }
     lua_setreadonly(vm, -1, true);
@@ -309,10 +310,10 @@ kernel::Result<void> protected_call(VmState& session, lua_State* vm, lua_CFuncti
 
 kernel::Result<void> run_callback(VmState& session, LoadedModule& module, const char* name, bool fixed_update = false)
 {
-    session.owner = &module;
+    session.in_callback = true;
     CallbackCall call{module, name, fixed_update};
     const auto ran = protected_call(session, module.thread, invoke_callback, &call, module.file(), "E_SCRIPT_RUNTIME");
-    session.owner = nullptr;
+    session.in_callback = false;
     kernel::Result<void> result = ran;
     if (ran && !session.staged_mutations.empty()) {
         result = session.world.apply(session.staged_mutations);
@@ -391,6 +392,7 @@ int schedule_timer(lua_State* vm)
 {
     expect_arguments(vm, 2);
     auto& session = mutation_session(vm);
+    auto* owner = static_cast<LoadedModule*>(lua_touserdata(vm, lua_upvalueindex(1)));
     const auto ticks = number_argument(vm, 1);
     const auto callback = string_argument(vm, 2);
     if (ticks <= 0 || ticks != std::floor(ticks) || ticks > 4294967295.0
@@ -406,12 +408,12 @@ int schedule_timer(lua_State* vm)
         reject(vm, "Timer tick overflow");
     }
     const std::string name(callback);
-    push_export_field(vm, *session.owner, name.c_str());
+    push_export_field(vm, *owner, name.c_str());
     if (!lua_isfunction(vm, -1)) {
         reject(vm, "Timer callback is not exported by its owner");
     }
     lua_pop(vm, 1);
-    session.staged_timers.push_back({session.owner, session.owner->generation, session.tick + delay, name});
+    session.staged_timers.push_back({owner, owner->generation, session.tick + delay, name});
     return 0;
 }
 

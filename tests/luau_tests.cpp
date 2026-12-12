@@ -256,6 +256,59 @@ return {
     check(scheduled->pending_timers() == 0, "stop kept a module timer alive");
 }
 
+void verify_imported_timer_scope(const world::AuthoringWorld& authoring)
+{
+    auto play = authoring.create_play_world();
+    const auto id = handle(*play);
+    const auto before = play->state(0, 0);
+    const auto original = take(play->position(id)).x;
+    const std::array sources{
+        module(bind_object() + R"(
+local helper = require("helper")
+local calls = 0
+return {
+    fixed_update = function(dt: number)
+        calls += 1
+        if calls <= 2 then
+            helper.schedule()
+        end
+        if calls == 1 then
+            maha.move(entity, 10, 0, 0)
+            error("imported timer rollback")
+        end
+    end,
+    timer = function()
+        maha.move(entity, 100, 0, 0)
+    end,
+}
+)", {"helper"}),
+        script::ModuleSource{"helper", "--!strict\n" + bind_object() + R"(
+return {
+    schedule = function()
+        maha.after(1, "timer")
+    end,
+    timer = function()
+        maha.move(entity, 3, 0, 0)
+    end,
+}
+)", "tests/helper.luau", {}},
+    };
+    auto runtime = take(script::Runtime::create(*play, sources, selected));
+    check_result(runtime->start());
+    const auto failed = runtime->fixed_update();
+    check(!failed && failed.error().code == "E_SCRIPT_RUNTIME"
+        && failed.error().message.find("imported timer rollback") != std::string::npos
+        && play->state(0, 0) == before && runtime->pending_timers() == 0,
+        "failed caller did not roll back its imported helper's timer and world mutation");
+    check_result(runtime->fixed_update());
+    check(take(play->position(id)).x == original && runtime->pending_timers() == 1,
+        "imported helper did not stage one timer for its due tick");
+    check_result(runtime->fixed_update());
+    check(take(play->position(id)).x == original + 3 && runtime->pending_timers() == 0,
+        "imported helper scheduled the caller's timer instead of its own");
+    check_result(runtime->stop());
+}
+
 }
 
 int main(int argc, char** argv)
@@ -268,6 +321,7 @@ int main(int argc, char** argv)
         verify_transaction(authoring);
         verify_native_failures(authoring);
         verify_limits_and_timers(authoring);
+        verify_imported_timer_scope(authoring);
         std::cout << "Luau strict analysis, VM bindings, 60 Hz lifecycle and transactional replay passed.\n";
         return 0;
     }
