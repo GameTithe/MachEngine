@@ -1,0 +1,2 @@
+add_library(MahaModule_maha_daim_dcamera_uray STATIC src/camera_ray.cpp src/module.cpp)
+target_link_libraries(MahaModule_maha_daim_dcamera_uray PUBLIC maha_camera_view PRIVATE maha_module_host)

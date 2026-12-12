@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "mapping": {
+    "schema_version": 1,
+    "move_dead_zone": 0,
+    "look_dead_zone": 0,
+    "mouse_rad_per_pixel": 0.01,
+    "pad_rad_per_second": 60,
+    "bindings": [
+      {"device": "keyboard", "control": "W", "action": "move", "weight": [1, 0]},
+      {"device": "mouse", "control": "DX", "action": "look", "weight": [1, 0]},
+      {"device": "mouse", "control": "DY", "action": "look", "weight": [0, -1]},
+      {"device": "gamepad", "control": "LY", "action": "move", "weight": [1, 0]},
+      {"device": "gamepad", "control": "RX", "action": "look", "weight": [1, 0]},
+      {"device": "gamepad", "control": "RY", "action": "look", "weight": [0, 1]}
+    ]
+  },
+  "expected_angles_rad": [[0.25, 0.10], [0.25, 0.10], [0.15, 0.05], [0.15, 0.05]],
+  "runs": [
+    {
+      "name": "keyboard_mouse",
+      "samples": [
+        [["keyboard", "W", 1], ["mouse", "DX", 25], ["mouse", "DY", -10]],
+        [],
+        [["mouse", "DX", -10], ["mouse", "DY", 5]],
+        []
+      ]
+    },
+    {
+      "name": "gamepad",
+      "samples": [
+        [["gamepad", "LY", 1], ["gamepad", "RX", 0.25], ["gamepad", "RY", 0.10]],
+        [["gamepad", "RX", 0], ["gamepad", "RY", 0]],
+        [["gamepad", "RX", -0.10], ["gamepad", "RY", -0.05]],
+        [["gamepad", "RX", 0], ["gamepad", "RY", 0]]
+      ]
+    }
+  ]
+}
