@@ -69,7 +69,7 @@ int main(int argc, char** argv)
         const auto triangle_id = kernel::Uuid::parse("10000000-0000-4000-8000-000000000002").value();
         const auto new_id = kernel::Uuid::parse("10000000-0000-4000-8000-000000000003").value();
         const auto asset = AssetId::parse(contracts::cube_mesh);
-        check(asset && asset->mesh().vertices.size() == 8 && asset->mesh().indices.size() == 36,
+        check(asset && asset->primitive_mesh()->vertices.size() == 8 && asset->primitive_mesh()->indices.size() == 36,
             "cube did not resolve to indexed CPU mesh");
         check(!AssetId::parse("builtin.missing"), "unknown primitive resolved");
 

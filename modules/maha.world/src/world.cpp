@@ -143,12 +143,12 @@ kernel::Transform parse_transform(const Json& input, const std::string& path)
     };
 }
 
-MeshRenderer parse_mesh(const Json& input, const std::string& path)
+MeshRenderer parse_mesh(const Json& input, const std::string& path, const AssetResolver& resolve)
 {
     fields(input, path, {"asset_id", "color"});
     const auto& id = required(input, "asset_id", path);
-    if (!id.is_string()) reject("E_SCENE_FORMAT", "Expected a primitive asset ID", path + "/asset_id");
-    auto asset = AssetId::parse(id.get_ref<const std::string&>());
+    if (!id.is_string()) reject("E_SCENE_FORMAT", "Expected an asset ID", path + "/asset_id");
+    auto asset = AssetId::parse(id.get_ref<const std::string&>(), resolve);
     if (!asset) reject(asset.error().code, asset.error().message, path + "/asset_id");
     const auto color = numbers<4>(required(input, "color", path), path + "/color");
     if (!std::ranges::all_of(color, [](double channel) { return channel >= 0 && channel <= 1; })) {
@@ -204,7 +204,7 @@ Json collider_json(const physics::Collider& collider)
     return result;
 }
 
-SceneEntity parse_entity(const Json& value, const std::string& path)
+SceneEntity parse_entity(const Json& value, const std::string& path, const AssetResolver& resolve)
 {
     fields(value, path, {"id", "parent", "components"});
     auto id = uuid(required(value, "id", path), path + "/id");
@@ -219,7 +219,7 @@ SceneEntity parse_entity(const Json& value, const std::string& path)
     auto transform = parse_transform(required(components, "transform", component_path), component_path + "/transform");
     std::optional<MeshRenderer> mesh;
     if (const auto entry = components.find("mesh_renderer"); entry != components.end()) {
-        mesh = parse_mesh(*entry, component_path + "/mesh_renderer");
+        mesh = parse_mesh(*entry, component_path + "/mesh_renderer", resolve);
     }
     std::optional<physics::Collider> collider;
     if (const auto entry = components.find("collider"); entry != components.end()) {
@@ -282,7 +282,7 @@ std::vector<SceneEntity>::const_iterator by_uuid(const std::vector<SceneEntity>&
 
 }
 
-Result<AuthoringWorld> AuthoringWorld::from_json(const Json& document)
+Result<AuthoringWorld> AuthoringWorld::from_json(const Json& document, const AssetResolver& resolve)
 {
     try {
         fields(document, "", {"schema_version", "camera", "entities"});
@@ -296,7 +296,7 @@ Result<AuthoringWorld> AuthoringWorld::from_json(const Json& document)
         if (!entities.is_array()) reject("E_SCENE_FORMAT", "Expected an entity array", "/entities");
         scene.entities_.reserve(entities.size());
         for (std::size_t i = 0; i < entities.size(); ++i) {
-            scene.entities_.push_back(parse_entity(entities[i], "/entities/" + std::to_string(i)));
+            scene.entities_.push_back(parse_entity(entities[i], "/entities/" + std::to_string(i), resolve));
         }
         if (auto checked = matrices(scene.entities_); !checked) return std::unexpected(checked.error());
 
@@ -307,7 +307,7 @@ Result<AuthoringWorld> AuthoringWorld::from_json(const Json& document)
     }
 }
 
-Result<AuthoringWorld> AuthoringWorld::load(const std::filesystem::path& path)
+Result<AuthoringWorld> AuthoringWorld::load(const std::filesystem::path& path, const AssetResolver& resolve)
 {
     std::ifstream file(path, std::ios::binary);
     const auto source = path_text(path);
@@ -327,7 +327,7 @@ Result<AuthoringWorld> AuthoringWorld::load(const std::filesystem::path& path)
             }
             return true;
         });
-        auto scene = from_json(parsed);
+        auto scene = from_json(parsed, resolve);
         if (!scene) scene.error().path = source + "#" + scene.error().path;
         return scene;
     } catch (const SceneValidation& e) {
