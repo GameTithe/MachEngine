@@ -170,8 +170,12 @@ void add_variants(Json& materials, const Json& source, std::size_t default_index
             fail("E_ASSET_STYLE", material_path, "Toon override has an unknown or duplicate material index");
         }
         const auto& toon = entry.at("toon");
+        const auto& thresholds = toon.at("bands");
+        if (thresholds.empty() || thresholds.size() > 7) {
+            fail("E_ASSET_STYLE", material_path, "Toon requires one to seven thresholds");
+        }
         double previous = 0;
-        for (const auto& threshold : toon.at("bands")) {
+        for (const auto& threshold : thresholds) {
             const auto value = threshold.get<double>();
             if (!(value > previous && value < 1)) fail("E_ASSET_STYLE", material_path, "Toon bands must increase within (0, 1)");
             previous = value;
@@ -179,7 +183,8 @@ void add_variants(Json& materials, const Json& source, std::size_t default_index
         for (const auto& channel : toon.at("shadow_color")) {
             if (!unit(channel.get<double>())) fail("E_ASSET_STYLE", material_path, "Toon shadow color must be linear [0, 1]");
         }
-        if (!std::isfinite(toon.at("outline_width").get<double>())) fail("E_ASSET_STYLE", material_path, "Invalid toon outline width");
+        const auto outline_width = toon.at("outline_width").get<double>();
+        if (!(outline_width >= 0 && outline_width <= 8)) fail("E_ASSET_STYLE", material_path, "Toon outlines use [0, 8] pixels");
         materials[index]["variants"]["toon"] = toon;
     }
 }
