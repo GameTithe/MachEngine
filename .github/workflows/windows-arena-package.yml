@@ -113,7 +113,8 @@ jobs:
             throw 'Extracted Player does not match the packaged executable'
           }
           & (Join-Path $handoff 'verify.ps1') -Package $package -Evidence $evidence -SoftwareDx12
-          $result = Get-Content -LiteralPath (Join-Path $evidence 'package-validation.json') -Raw | ConvertFrom-Json
+          $playbackReport = Join-Path $evidence 'package-validation.json'
+          $result = Get-Content -LiteralPath $playbackReport -Raw | ConvertFrom-Json
           if ($result.status -cne 'passed' -or $result.artifact_sha256 -cne $playerHash -or
               $result.built_lock_sha256 -cne $transfer.built_lock_sha256 -or
               $result.package_manifest_sha256 -cne $transfer.package_manifest_sha256 -or
@@ -137,6 +138,7 @@ jobs:
             workflow_run = $env:GITHUB_RUN_ID
             workflow_attempt = $env:GITHUB_RUN_ATTEMPT
             evidence = 'package-validation.json'
+            evidence_sha256 = (Get-FileHash -LiteralPath $playbackReport -Algorithm SHA256).Hash.ToLowerInvariant()
           } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'separate-windows.json') -Encoding utf8NoBOM
       - name: Upload Windows playback evidence
         if: always()
