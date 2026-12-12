@@ -88,11 +88,11 @@ function Measure-Preset([pscustomobject]$Case, [int]$Repeat, [int]$Warmup, [int]
     $native = Invoke-Native $cliPath $arguments $label
     $result = $native.Result
     $metrics = $result.benchmark
-    $profile = $Case.preset.Split('.')
+    $presetParts = $Case.preset.Split('.')
     if ($result.engine_build_id -ne $Case.artifact_sha256 -or $result.build_id -ne $Case.build_id -or
         $result.built_lock_sha256 -ne $Case.built_lock_sha256 -or $result.source_revision -ne $Case.source_revision -or
-        $result.source_dirty -ne $false -or $result.camera.provider -ne "maha.camera.$($profile[1])" -or
-        $result.render_style.provider -ne "maha.render.$($profile[2])") {
+        $result.source_dirty -ne $false -or $result.camera.provider -ne "maha.camera.$($presetParts[1])" -or
+        $result.render_style.provider -ne "maha.render.$($presetParts[2])") {
         throw "Unexpected Player identity for $label"
     }
     if ($metrics.width -ne 1920 -or $metrics.height -ne 1080 -or $metrics.vsync -ne $false -or
@@ -207,8 +207,8 @@ try {
             $camera = $cameras[($index + $repeat - 1) % $cameras.Count]
             $pair = @{}
             foreach ($style in $styles) {
-                $profile = "action.$camera.$style"
-                $measured = Measure-Preset $cases[$profile] $repeat $WarmupSeconds $MeasureSeconds
+                $presetName = "action.$camera.$style"
+                $measured = Measure-Preset $cases[$presetName] $repeat $WarmupSeconds $MeasureSeconds
                 $report.runs.Add($measured)
                 $pair[$style] = $measured
                 Save-Report
