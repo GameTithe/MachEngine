@@ -158,12 +158,6 @@ constexpr std::array binding_contracts{
     BindingContract{"rules.main", "rules.main", "world"},
 };
 
-struct CameraBindings {
-    std::string_view camera;
-    std::string_view control;
-    std::string_view aim;
-};
-
 constexpr std::array camera_bindings{
     CameraBindings{"maha.camera.first_person", "maha.control.look", "maha.aim.camera_ray"},
     CameraBindings{"maha.camera.third_person", "maha.control.orbit", "maha.aim.camera_ray"},
@@ -336,8 +330,7 @@ private:
             bindings_[slot] = {{"provider", provider}, {"contract", contract->capability},
                 {"contract_version", 1}, {"instance_scope", contract->instance_scope}};
         }
-        const auto camera = std::ranges::find(camera_bindings, definitions.value("camera.primary", ""), &CameraBindings::camera);
-        if (camera != camera_bindings.end()) {
+        if (const auto camera = camera_binding_requirements(definitions.value("camera.primary", ""))) {
             if (definitions.value("control.player", "") != camera->control) {
                 throw ValidationError("E_CAMERA_BINDING", "/bindings/control.player",
                     std::string(camera->camera) + " requires " + std::string(camera->control));
@@ -421,6 +414,13 @@ private:
 }
 
 } // namespace
+
+std::optional<CameraBindings> camera_binding_requirements(std::string_view provider)
+{
+    const auto camera = std::ranges::find(camera_bindings, provider, &CameraBindings::camera);
+    if (camera == camera_bindings.end()) return std::nullopt;
+    return *camera;
+}
 
 Json resolve(const Catalog& catalog, const Json& project)
 {

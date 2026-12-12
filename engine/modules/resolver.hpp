@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -8,6 +9,13 @@
 
 namespace maha::modules {
 
+struct CameraBindings {
+    std::string_view camera;
+    std::string_view control;
+    std::string_view aim;
+};
+
+std::optional<CameraBindings> camera_binding_requirements(std::string_view provider);
 Json resolve(const Catalog& catalog, const Json& project);
 std::string sha256(std::string_view bytes);
 void replace_file_atomically(const std::filesystem::path& path, std::string_view bytes);

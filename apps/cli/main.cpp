@@ -2,11 +2,16 @@
 #include "engine/commands/launch.hpp"
 #include "engine/commands/project.hpp"
 #include "engine/kernel/kernel.hpp"
+#include "engine/modules/player_profile.hpp"
+#include "engine/modules/resolver.hpp"
 
 #include <algorithm>
 #include <charconv>
+#include <cstdint>
 #include <iostream>
 #include <map>
+#include <set>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -78,6 +83,87 @@ struct Arguments {
     }
 };
 
+fs::path preset_path(fs::path path)
+{
+    if (!path.has_parent_path() && !fs::exists(path)) {
+        return fs::u8path(MAHA_SOURCE_ROOT) / "presets" / (path.native() + L".preset.json");
+    }
+    return path;
+}
+
+Json select_preset(const Json& active, const Json& preset)
+{
+    if (!maha::modules::is_action_profile(preset.at("id").get_ref<const std::string&>()) ||
+        active.at("target") != preset.at("target")) {
+        throw ValidationError("E_PROFILE_PRESET", "/preset", "Choose a supported action preset for the current target");
+    }
+    auto candidate = active;
+    candidate["preset"] = {{"id", preset.at("id")}, {"version", preset.at("version")}};
+    const auto& next_bindings = preset.at("bindings");
+    std::set<std::string> replaced_providers;
+    for (const auto& [slot, owner] : active.at("bindings").items()) {
+        if (next_bindings.contains(slot) && next_bindings.at(slot) != owner) {
+            replaced_providers.insert(owner.get<std::string>());
+        }
+    }
+    auto roots = preset.at("modules");
+    const auto& next_roots = preset.at("modules");
+    for (const auto& root : active.at("modules")) {
+        const auto& id = root.at("id").get_ref<const std::string&>();
+        if (!replaced_providers.contains(id) &&
+            std::ranges::none_of(next_roots, [&](const Json& target) { return target.at("id") == id; })) {
+            roots.push_back(root);
+        }
+    }
+    candidate["modules"] = std::move(roots);
+    candidate["bindings"] = next_bindings;
+    auto settings = preset.at("settings");
+    settings.update(active.at("settings"), true);
+    candidate["settings"] = std::move(settings);
+    return candidate;
+}
+
+Json describe_camera_change(const maha::commands::ProjectSnapshot& active, std::string_view setting)
+{
+    constexpr std::string_view prefix = "camera.primary=";
+    if (!setting.starts_with(prefix)) {
+        throw ValidationError("E_ARGUMENT", "--set", "Expected camera.primary=<camera module>");
+    }
+    const auto provider = setting.substr(prefix.size());
+    const auto requirements = maha::modules::camera_binding_requirements(provider);
+    if (!requirements) {
+        throw ValidationError("E_CAMERA_BINDING", "/bindings/camera.primary", "Unknown camera provider: " + std::string(provider));
+    }
+    const auto& bindings = active.document.at("bindings");
+    const auto current_camera = bindings.value("camera.primary", "");
+    if (current_camera == provider) return nullptr;
+
+    Json changes = Json::array();
+    for (const auto& [slot, next] : {std::pair{"camera.primary", requirements->camera},
+                                     std::pair{"control.player", requirements->control},
+                                     std::pair{"aim.player", requirements->aim}}) {
+        const auto current = bindings.contains(slot) ? bindings.at(slot) : Json(nullptr);
+        if (current != Json(next)) changes.push_back({{"slot", slot}, {"from", current}, {"to", next}});
+    }
+    constexpr auto first_person = "maha.camera.first_person";
+    return {{"status", "blocked"}, {"base_revision", active.revision}, {"binding_changes", std::move(changes)},
+        {"presentation", {{"module", "maha.presentation.character"}, {"required", true},
+            {"owner_head_before", current_camera == first_person ? "hidden" : "visible"},
+            {"owner_head_after", provider == first_person ? "hidden" : "visible"}}},
+        {"reason", "Camera selection requires confirming its matching control, aim and character presentation. Choose an action preset."}};
+}
+
+std::uint64_t revision_argument(std::wstring_view value)
+{
+    const auto bytes = utf8(value);
+    std::uint64_t revision{};
+    const auto parsed = std::from_chars(bytes.data(), bytes.data() + bytes.size(), revision);
+    if (parsed.ec != std::errc{} || parsed.ptr != bytes.data() + bytes.size()) {
+        throw ValidationError("E_ARGUMENT", "--expected-revision", "Expected a nonnegative revision number");
+    }
+    return revision;
+}
+
 Json dispatch(const Arguments& args, Json& revision, const std::string& request_id)
 {
     using namespace maha::modules;
@@ -92,11 +178,7 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         if (args.get(L"--target", L"windows-x64") != L"windows-x64") {
             throw ValidationError("E_ARGUMENT", "--target", "Only windows-x64 is supported");
         }
-        auto preset = args.required_path(L"--preset");
-        if (!preset.has_parent_path() && !fs::exists(preset)) {
-            preset = fs::u8path(MAHA_SOURCE_ROOT) / "presets" / (preset.native() + L".preset.json");
-        }
-        auto result = create_project(fs::path(args.position[2]), preset, catalog);
+        auto result = create_project(fs::path(args.position[2]), preset_path(args.required_path(L"--preset")), catalog);
         revision = 0;
         return result;
     }
@@ -178,18 +260,48 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         return result;
     }
     if (command == L"profile" && verb == L"plan") {
-        args.check(2, {L"--project", L"--candidate"});
-        auto result = plan_change(args.required_path(L"--project"),
-                                  read_document(args.required_path(L"--candidate"), DocumentKind::project), catalog);
+        args.check(2, {L"--project", L"--candidate", L"--preset", L"--set"});
+        const auto project = args.required_path(L"--project");
+        const bool external = args.options.contains(L"--candidate");
+        const bool named = args.options.contains(L"--preset");
+        const bool camera = args.options.contains(L"--set");
+        if (external + named + camera != 1) {
+            throw ValidationError("E_ARGUMENT", "/profile", "Choose one of --candidate, --preset or --set");
+        }
+        const auto active = snapshot_project(project);
+        auto candidate = active.document;
+        if (external) {
+            candidate = read_document(args.required_path(L"--candidate"), DocumentKind::project);
+        } else if (named) {
+            candidate = select_preset(active.document, read_document(preset_path(args.required_path(L"--preset")), DocumentKind::preset));
+        } else {
+            auto description = describe_camera_change(active, utf8(args.get(L"--set")));
+            if (!description.is_null()) {
+                revision = active.revision;
+                return description;
+            }
+        }
+        auto result = plan_change(project, candidate, catalog, &active);
+        if (is_action_profile(candidate.at("preset").at("id").get_ref<const std::string&>())) {
+            validate_action_candidate(project, candidate);
+        }
         revision = result.at("base_revision");
         return result;
     }
     if (command == L"change" && verb == L"apply") {
-        args.check(2, {L"--project", L"--plan"});
+        args.check(2, {L"--project", L"--plan", L"--expected-revision"});
         const auto request = args.get(L"--request-id");
         if (request.empty()) throw ValidationError("E_ARGUMENT", "--request-id", "A retryable change requires a request ID");
-        auto result = apply_change(args.required_path(L"--project"),
-                                   read_document(args.required_path(L"--plan"), DocumentKind::plan), utf8(request), catalog);
+        const auto project = args.required_path(L"--project");
+        const auto plan = read_document(args.required_path(L"--plan"), DocumentKind::plan);
+        if (args.options.contains(L"--expected-revision") &&
+            plan.at("base_revision") != revision_argument(args.get(L"--expected-revision"))) {
+            throw ValidationError("E_STALE_REVISION", "/base_revision", "Expected revision does not match the plan");
+        }
+        auto result = apply_change(project, plan, utf8(request), catalog, nullptr,
+            [&](const Json& candidate, const Json& lock, std::uint64_t next_revision) {
+                return prepare_action_change(project, catalog, candidate, lock, next_revision);
+            });
         revision = result.at("revision");
         return result;
     }
