@@ -304,7 +304,39 @@ struct Dx12Renderer::State {
         if (GetCurrentThreadId() != owner_thread) fail("E_DX12_THREAD", "renderer used outside its owner thread");
     }
 
-    void initialize(HWND hwnd, unsigned w, unsigned h, bool debug, std::string_view shader)
+    void select_adapter(IDXGIFactory6& factory, bool software_dx12)
+    {
+        ComPtr<IDXGIAdapter1> selected;
+        DXGI_ADAPTER_DESC1 descriptor{};
+        if (software_dx12) {
+            check(factory.EnumWarpAdapter(IID_PPV_ARGS(&selected)), "enumerate WARP adapter", nullptr, "E_DX12_GPU");
+            check(selected->GetDesc1(&descriptor), "inspect WARP adapter", nullptr, "E_DX12_GPU");
+            if ((descriptor.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0) fail("E_DX12_GPU", "WARP adapter is not reported as software");
+            check(D3D12CreateDevice(selected.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)),
+                  "create WARP device", nullptr, "E_DX12_GPU");
+        } else {
+            for (UINT index = 0; ; ++index) {
+                ComPtr<IDXGIAdapter1> adapter;
+                const auto result = factory.EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                                                                       IID_PPV_ARGS(&adapter));
+                if (result == DXGI_ERROR_NOT_FOUND) break;
+                check(result, "enumerate adapters");
+                check(adapter->GetDesc1(&descriptor), "inspect adapter");
+                if (descriptor.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
+                if (SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))) {
+                    selected = std::move(adapter);
+                    break;
+                }
+            }
+            if (!device) fail("E_DX12_GPU", "no hardware D3D12 adapter was available");
+        }
+        metrics.adapter = to_utf8(descriptor.Description);
+        metrics.software_adapter = (descriptor.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+        driver = driver_version(*selected.Get());
+        static_cast<void>(selected.As(&memory_adapter));
+    }
+
+    void initialize(HWND hwnd, unsigned w, unsigned h, bool debug, std::string_view shader, bool software_dx12)
     {
         validate_extent(w, h);
         if (!hwnd || GetWindowThreadProcessId(hwnd, nullptr) != owner_thread) {
@@ -323,23 +355,7 @@ struct Dx12Renderer::State {
         ComPtr<IDXGIFactory6> factory;
         check(CreateDXGIFactory2(debug ? DXGI_CREATE_FACTORY_DEBUG : 0,
                                  IID_PPV_ARGS(&factory)), "CreateDXGIFactory2");
-        for (UINT index = 0; ; ++index) {
-            ComPtr<IDXGIAdapter1> adapter;
-            const auto result = factory->EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
-                                                                    IID_PPV_ARGS(&adapter));
-            if (result == DXGI_ERROR_NOT_FOUND) break;
-            check(result, "enumerate adapters");
-            DXGI_ADAPTER_DESC1 descriptor{};
-            check(adapter->GetDesc1(&descriptor), "inspect adapter");
-            if (descriptor.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
-            if (SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))) {
-                metrics.adapter = to_utf8(descriptor.Description);
-                driver = driver_version(*adapter.Get());
-                static_cast<void>(adapter.As(&memory_adapter));
-                break;
-            }
-        }
-        if (!device) fail("E_DX12_GPU", "no hardware D3D12 adapter was available");
+        select_adapter(*factory.Get(), software_dx12);
         if (debug) {
             check(device.As(&info_queue), "open D3D12 info queue", device.Get());
             metrics.debug_layer = true;
@@ -866,11 +882,11 @@ Dx12Renderer& Dx12Renderer::operator=(Dx12Renderer&&) noexcept = default;
 Dx12Renderer::~Dx12Renderer() = default;
 
 Result<Dx12Renderer> Dx12Renderer::create(void* hwnd, unsigned width, unsigned height,
-                                        bool debug_layer, std::string_view source)
+                                        bool debug_layer, std::string_view source, bool software_dx12)
 {
     try {
         auto state = std::make_unique<State>();
-        state->initialize(static_cast<HWND>(hwnd), width, height, debug_layer, source);
+        state->initialize(static_cast<HWND>(hwnd), width, height, debug_layer, source, software_dx12);
         return Dx12Renderer{std::move(state)};
     } catch (const Failure& failure) {
         return std::unexpected(failure.info);

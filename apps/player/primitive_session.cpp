@@ -117,7 +117,7 @@ struct Display {
     unsigned height;
 };
 
-Display create_display(bool visible, bool debug, std::wstring_view title, [[maybe_unused]] bool benchmark)
+Display create_display(bool visible, bool debug, std::wstring_view title, [[maybe_unused]] bool benchmark, bool software_dx12)
 {
 #ifdef MAHA_DEVELOPMENT_OVERLAY
     auto window = benchmark ? require(platform::Window::create_client(title, Benchmark::width, Benchmark::height))
@@ -131,7 +131,7 @@ Display create_display(bool visible, bool debug, std::wstring_view title, [[mayb
     }
     const auto width = static_cast<unsigned>(bounds.right - bounds.left);
     const auto height = static_cast<unsigned>(bounds.bottom - bounds.top);
-    auto renderer = require(render::Dx12Renderer::create(window.native_handle(), width, height, debug));
+    auto renderer = require(render::Dx12Renderer::create(window.native_handle(), width, height, debug, {}, software_dx12));
     return {std::move(window), std::move(renderer), width, height};
 }
 
@@ -670,6 +670,13 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     const bool headless = request.value("headless", false);
     const bool debug = request.value("gpu_debug", false);
     const bool capture = request.contains("capture");
+    if (request.contains("software_dx12") && !request.at("software_dx12").is_boolean()) {
+        throw ValidationError("E_SOFTWARE_DX12", "software_dx12", "Expected a boolean software DX12 switch");
+    }
+    const bool software_dx12 = request.value("software_dx12", false);
+    if (software_dx12 && (!headless || request.contains("benchmark_seconds") || request.contains("warmup_seconds"))) {
+        throw ValidationError("E_SOFTWARE_DX12", "software_dx12", "Software DX12 is available only for headless playback tests");
+    }
     if (request.contains("debug_overlay") && !request.at("debug_overlay").is_boolean()) {
         throw ValidationError("E_DEBUG_OVERLAY", "debug_overlay", "Expected a boolean overlay switch");
     }
@@ -859,8 +866,9 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #endif
 
     std::optional<Display> display;
-    if (!headless || capture || debug || debug_overlay) {
-        display.emplace(create_display(!headless, debug, has_character ? L"MachEngine - Character Motor" : L"MachEngine - Foundation", measured));
+    if (!headless || capture || debug || debug_overlay || software_dx12) {
+        const auto* title = has_character ? L"MachEngine - Character Motor" : L"MachEngine - Foundation";
+        display.emplace(create_display(!headless, debug, title, measured, software_dx12));
         if (scene_style) {
             require(display->renderer.install_style_pipeline(render::scene_render_graph(), scene_style->shaders));
         }
@@ -1087,7 +1095,8 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
         const auto errors = display->renderer.validation_errors();
         const auto stats = display->renderer.stats();
         result["gpu"] = {{"adapter", stats.adapter}, {"submitted_frames", stats.submitted_frames},
-                         {"debug_layer", stats.debug_layer}, {"errors", errors.size()}};
+                         {"debug_layer", stats.debug_layer}, {"errors", errors.size()},
+                         {"software_adapter", stats.software_adapter}};
         if (stats.scene_frames != 0) {
             result["gpu"]["shared_scene"] = {{"frames", stats.scene_frames}, {"skinned_draws", stats.skinned_draws},
                 {"pipeline_generation", stats.pipeline_generation},
