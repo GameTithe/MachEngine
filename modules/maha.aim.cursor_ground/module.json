@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "id": "maha.aim.cursor_ground",
+  "version": "0.1.0",
+  "implementation_status": "implemented",
+  "kind": "native",
+  "scope": "runtime",
+  "engine_api": 1,
+  "platforms": ["windows-x64"],
+  "provides": [{"contract": "aim.query", "version": 1}],
+  "requires": [
+    {"contract": "camera.strategy", "version": 1},
+    {"contract": "control.intent", "version": 1},
+    {"contract": "movement.intent", "version": 1},
+    {"contract": "physics.query", "version": 1}
+  ],
+  "dependencies": [
+    {"id": "maha.camera.top_down", "version": "0.1.0"},
+    {"id": "maha.control.top_down", "version": "0.1.0"},
+    {"id": "maha.move.character", "version": "0.1.0"},
+    {"id": "maha.physics.jolt", "version": "0.1.0"}
+  ],
+  "conflicts": [],
+  "schemas": {},
+  "reload": {"configuration": "session", "implementation": "rebuild", "state": "session"},
+  "tests": ["T-M2-03"]
+}
