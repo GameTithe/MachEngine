@@ -269,7 +269,7 @@ same("${after_impact}" "${original}" "checkpoint after reporting camera impact")
 record_case(camera_impact "${impact}")
 
 set(case_name provider_rejections)
-string(REPLACE "\"camera.primary\":" "\"camera.primary\": \"maha.camera.top_down\", \"camera.primary\":"
+string(REGEX REPLACE "\"camera[.]primary\"[ \t]*:" "\"camera.primary\": \"maha.camera.top_down\", \"camera.primary\":"
     duplicate "${original_profile}")
 if(duplicate STREQUAL original_profile)
     fail_test("Failed to prepare the duplicate binding candidate")
