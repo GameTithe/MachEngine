@@ -346,6 +346,10 @@ private:
                     throw ValidationError("E_BINDING", "/bindings/" + std::string(contract.slot), "Action profile requires this binding");
                 }
             }
+            if (project_.at("settings").contains("character_presentation") && !nodes_.contains("maha.presentation.character")) {
+                throw ValidationError("E_MODULE_REFERENCED", "/settings/character_presentation",
+                    "The scene still uses maha.presentation.character. Migrate the head sections before removing the provider.");
+            }
         }
     }
 
