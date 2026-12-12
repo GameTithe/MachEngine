@@ -255,6 +255,7 @@ ImportedAsset import_gltf(const fs::path& root, const fs::path& source, std::str
     auto meshes = cook_meshes(*data, materials);
     auto skins = cook_skins(*data);
     auto nodes = cook_nodes(*data, meshes, skins);
+    output.document["animation"] = cook_animation(*data, nodes, skins);
     Json scenes = Json::array();
     for (std::size_t index = 0; index < data->scenes_count; ++index) {
         std::vector<std::size_t> roots;

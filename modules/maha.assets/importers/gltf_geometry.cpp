@@ -398,6 +398,7 @@ Json cook_nodes(const cgltf_data& data, const Json& meshes, const Json& skins)
         const auto parity = determinant(transform);
         if (!std::isfinite(parity)) fail("E_ASSET_TRANSFORM", path, "Node determinant is not finite");
         Json output{{"local", transform.rows}, {"local_mirrored", parity < 0}};
+        if (!node.has_matrix) output["rest_trs"] = rest_transform(node, path);
         if (node.parent) output["parent"] = cgltf_node_index(&data, node.parent);
         else roots.push(index);
         if (node.mesh) output["mesh"] = cgltf_mesh_index(&data, node.mesh);
