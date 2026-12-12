@@ -92,6 +92,18 @@ json native_paths(const std::filesystem::path& fixture)
     const auto blocked = take(grid->find_path(start, {0, -2, 0}));
     check(blocked.status == Status::unreachable && blocked.reason == Reason::blocked_goal, "Blocked goal did not get a distinct reason");
 
+    const Vec3 narrow_start{-3.75, -3.25, 0};
+    const Vec3 narrow_goal{3.75, -3.25, 0};
+    navigation::GridSettings narrow{.origin_m = {-4, -3.5, 0}, .columns = 16, .rows = 1};
+    auto normal_capsule = take(navigation::Grid::create(*rig.motor.queries(), narrow));
+    check(take(normal_capsule->find_path(narrow_start, narrow_goal)).reason == Reason::no_path,
+        "Default capsule fit into a lane narrower than its radius");
+    narrow.capsule_radius_m = .20;
+    narrow.capsule_height_m = .40;
+    auto spherical_capsule = take(navigation::Grid::create(*rig.motor.queries(), narrow));
+    check(take(spherical_capsule->find_path(narrow_start, narrow_goal)).status == Status::complete,
+        "A capsule with height equal to its diameter could not use the available lane");
+
     auto wide = take(navigation::Grid::create(*rig.motor.queries(), {.origin_m = {20, 20, 0}, .columns = 80, .rows = 80}));
     const auto expansions = take(wide->find_path({20.25, 20.25, 0}, {59.75, 59.75, 0}));
     check(expansions.status == Status::partial && expansions.reason == Reason::expansion_limit

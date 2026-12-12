@@ -585,8 +585,6 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
         if (character) queries = character->motor.queries();
 #endif
         if (!queries) throw ValidationError("E_NAVIGATION_PROVIDER", "", "Navigation requires a live physics scene");
-        navigation = require(navigation::Grid::create(*queries));
-        navigation_context.provider = navigation.get();
         if (request.contains("navigation_goal")) {
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
             if (!character) {
@@ -597,6 +595,14 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                 throw ValidationError("E_NAVIGATION_GOAL", "/settings/navigation_goal/entity",
                     "Navigation goal actor already belongs to the player control provider");
             }
+            const auto actors = require(authoring.character_motors());
+            const auto authored_actor = std::ranges::find(actors, plan.entity, &contracts::movement::AuthoredMotor::entity);
+            if (authored_actor == actors.end()) {
+                throw ValidationError("E_NAVIGATION_GOAL", "/settings/navigation_goal/entity",
+                    "Navigation goal requires an authored CharacterMotor actor");
+            }
+            navigation = require(navigation::Grid::create(*queries,
+                {.capsule_radius_m = authored_actor->radius_m, .capsule_height_m = authored_actor->height_m}));
             const auto actor = require(play->resolve(plan.entity));
             require(character->motor.set_control_owner(actor, provider));
             sources.push_back(navigation_source(plan));
@@ -605,7 +611,10 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #else
             throw ValidationError("E_NAVIGATION_GOAL", "/settings/navigation_goal", "Navigation goal requires the CharacterMotor module");
 #endif
+        } else {
+            navigation = require(navigation::Grid::create(*queries));
         }
+        navigation_context.provider = navigation.get();
     }
 #endif
     auto script = require(script::Runtime::create(*play, sources, activated, {}, navigation_context));

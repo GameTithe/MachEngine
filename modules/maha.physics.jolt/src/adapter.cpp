@@ -703,27 +703,32 @@ Result<bool> QueryWorld::capsule_clear(
     const Vec3 displacement{end.x - start.x, end.y - start.y, end.z - start.z};
     const Vec3 center{start.x, start.y, start.z + height / 2};
     if (!representable(center) || !representable(end) || !representable(displacement)
-        || !positive_extent(radius) || !positive_extent(half_cylinder)) {
+        || !positive_extent(radius) || !representable(height) || half_cylinder < 0) {
         return fail("E_PHYSICS_QUERY", "Capsule clearance requires finite segment endpoints and capsule dimensions");
     }
     if (auto synced = state_->synchronize(); !synced) return std::unexpected(synced.error());
     const auto start_center = jolt_vector(center);
-    const JPH::CapsuleShape shape(static_cast<float>(half_cylinder), static_cast<float>(radius));
     const auto pose = JPH::RMat44::sTranslation(start_center);
     const auto layers = LayerFilter(filter.layers);
     const auto bodies = State::Filter(*state_, filter.excluded_owner, true);
     const auto& query = state_->system.GetNarrowPhaseQuery();
-    JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> initial;
-    query.CollideShape(&shape, JPH::Vec3::sOne(), pose, {}, start_center, initial, {}, layers, bodies);
-    if (initial.HadHit()) return false;
-    if (displacement.x == 0 && displacement.y == 0 && displacement.z == 0) return true;
+    const auto clear = [&](const JPH::Shape& shape) {
+        JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> initial;
+        query.CollideShape(&shape, JPH::Vec3::sOne(), pose, {}, start_center, initial, {}, layers, bodies);
+        if (initial.HadHit()) return false;
+        if (displacement.x == 0 && displacement.y == 0 && displacement.z == 0) return true;
 
-    const auto sweep = JPH::RShapeCast::sFromWorldTransform(&shape, JPH::Vec3::sOne(), pose, jolt_vector(displacement));
-    JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> hit;
-    JPH::ShapeCastSettings settings;
-    settings.mBackFaceModeConvex = JPH::EBackFaceMode::CollideWithBackFaces;
-    query.CastShape(sweep, settings, start_center, hit, {}, layers, bodies);
-    return !hit.HadHit();
+        const auto sweep = JPH::RShapeCast::sFromWorldTransform(&shape, JPH::Vec3::sOne(), pose, jolt_vector(displacement));
+        JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> hit;
+        JPH::ShapeCastSettings settings;
+        settings.mBackFaceModeConvex = JPH::EBackFaceMode::CollideWithBackFaces;
+        query.CastShape(sweep, settings, start_center, hit, {}, layers, bodies);
+        return !hit.HadHit();
+    };
+    const auto jolt_half_cylinder = static_cast<float>(half_cylinder);
+    const auto jolt_radius = static_cast<float>(radius);
+    if (jolt_half_cylinder == 0) return clear(JPH::SphereShape(jolt_radius));
+    return clear(JPH::CapsuleShape(jolt_half_cylinder, jolt_radius));
 }
 
 Result<std::uint64_t> QueryWorld::static_geometry_revision() const

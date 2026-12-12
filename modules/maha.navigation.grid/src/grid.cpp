@@ -207,7 +207,7 @@ Result<std::unique_ptr<Grid>> Grid::create(const physics::QueryWorld& physics, G
 {
     if (!finite(settings.origin_m) || !std::isfinite(settings.cell_m) || settings.cell_m <= 0
         || !std::isfinite(settings.capsule_radius_m) || settings.capsule_radius_m <= 0
-        || !std::isfinite(settings.capsule_height_m) || settings.capsule_height_m <= 2 * settings.capsule_radius_m
+        || !std::isfinite(settings.capsule_height_m) || settings.capsule_height_m < 2 * settings.capsule_radius_m
         || settings.columns == 0 || settings.rows == 0
         || static_cast<std::uint64_t>(settings.columns) * settings.rows > max_cells) {
         return fail("E_NAVIGATION_SETTINGS", "Invalid planar navigation grid or capsule dimensions");
