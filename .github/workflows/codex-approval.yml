@@ -53,6 +53,12 @@ jobs:
             const summary = issueComments.findLast(comment =>
               comment.user?.id === codexId && comment.body?.startsWith(summaryMarker));
             if (!summary) return core.info('No Codex review summary is available.');
+            const requestMarker = '<!-- machengine-codex-review-request:' + pull.head.sha + ':';
+            const latestRequest = issueComments.findLast(comment =>
+              comment.user?.login === 'github-actions[bot]' && comment.body?.includes(requestMarker));
+            if (latestRequest && latestRequest.created_at >= summary.updated_at) {
+              return core.info('Waiting for Codex to finish the latest requested review.');
+            }
 
             // The connector edits this comment in place as reviews start and complete.
             const body = summary.body.match(/^<!-- codex-review-state:v1 (\{[^\r\n]+\}) -->\r?$/m);
