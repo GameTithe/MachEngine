@@ -205,6 +205,12 @@ if(BUILD_TESTING)
         add_test(NAME jolt_physics_queries COMMAND physics_query_tests
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/physics_arena/query.scene.json")
     endif()
+    if(TARGET assetcook)
+        add_test(NAME asset_cook COMMAND "${CMAKE_COMMAND}"
+            "-DASSETCOOK=$<TARGET_FILE:assetcook>" "-DMAHA=$<TARGET_FILE:maha>"
+            "-DPLAYER=$<TARGET_FILE:maha_foundation_player>" "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
+             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/assetcook.cmake")
+    endif()
     add_executable(world_tests tests/world_tests.cpp)
     target_link_libraries(world_tests PRIVATE maha_world_core)
     add_test(NAME world_assets COMMAND world_tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/foundation/primitive.scene.json")
