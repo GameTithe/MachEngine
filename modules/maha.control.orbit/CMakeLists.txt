@@ -1,0 +1,2 @@
+add_library(MahaModule_maha_dcontrol_dorbit STATIC src/module.cpp)
+target_link_libraries(MahaModule_maha_dcontrol_dorbit PUBLIC maha_input_core PRIVATE maha_module_host)

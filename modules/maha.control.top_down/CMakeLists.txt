@@ -1,0 +1,2 @@
+add_library(MahaModule_maha_dcontrol_dtop_udown STATIC src/module.cpp)
+target_link_libraries(MahaModule_maha_dcontrol_dtop_udown PUBLIC maha_input_core PRIVATE maha_module_host)

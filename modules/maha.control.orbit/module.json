@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "version": "0.1.0",
+  "kind": "native",
+  "scope": "runtime",
+  "engine_api": 1,
+  "platforms": [
+    "windows-x64"
+  ],
+  "conflicts": [],
+  "schemas": {},
+  "reload": {
+    "configuration": "session",
+    "implementation": "rebuild",
+    "state": "session"
+  },
+  "tests": [
+    "T-M2-01"
+  ],
+  "implementation_status": "implemented",
+  "id": "maha.control.orbit",
+  "provides": [
+    {
+      "contract": "control.intent",
+      "version": 1
+    }
+  ],
+  "requires": [
+    {
+      "contract": "input.actions",
+      "version": 1
+    }
+  ],
+  "dependencies": [
+    {
+      "id": "maha.input",
+      "version": "0.1.0"
+    }
+  ]
+}

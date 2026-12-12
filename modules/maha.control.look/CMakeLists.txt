@@ -1,0 +1,2 @@
+add_library(MahaModule_maha_dcontrol_dlook STATIC src/module.cpp)
+target_link_libraries(MahaModule_maha_dcontrol_dlook PUBLIC maha_input_core PRIVATE maha_module_host)
