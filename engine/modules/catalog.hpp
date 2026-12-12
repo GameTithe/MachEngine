@@ -13,7 +13,7 @@ namespace maha::modules {
 
 using Json = nlohmann::json;
 
-enum class DocumentKind { module, project, preset, lock, plan };
+enum class DocumentKind { module, project, preset, lock, plan, material_variants };
 
 class ValidationError : public std::runtime_error {
 public:

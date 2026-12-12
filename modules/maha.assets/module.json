@@ -17,14 +17,17 @@
   "requires": [],
   "dependencies": [],
   "conflicts": [],
-  "schemas": {},
+  "schemas": {
+    "material_variants": 1
+  },
   "reload": {
     "configuration": "session",
     "implementation": "rebuild",
     "state": "session"
   },
   "tests": [
-    "T-M1-08"
+    "T-M1-08",
+    "T-M2-04"
   ],
   "implementation_status": "implemented"
 }

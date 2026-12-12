@@ -52,8 +52,8 @@ class PlayWorld;
 
 class AuthoringWorld {
 public:
-    static kernel::Result<AuthoringWorld> load(const std::filesystem::path& path);
-    static kernel::Result<AuthoringWorld> from_json(const nlohmann::json& document);
+    static kernel::Result<AuthoringWorld> load(const std::filesystem::path& path, const AssetResolver& resolve = {});
+    static kernel::Result<AuthoringWorld> from_json(const nlohmann::json& document, const AssetResolver& resolve = {});
 
     nlohmann::json to_json() const;
     kernel::Result<void> save(const std::filesystem::path& path) const;

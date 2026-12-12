@@ -56,6 +56,9 @@ target_link_libraries(maha_module_host PUBLIC maha_kernel)
 
 add_subdirectory(modules/maha.assets)
 add_subdirectory(modules/maha.world)
+if(WIN32 AND NOT MAHA_STATIC_PLAYER_RUNTIME)
+    add_subdirectory(tools/assetcook)
+endif()
 
 set(MAHA_PLAYER_LOCK "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/module_host/lifecycle.lock.json"
     CACHE FILEPATH "Resolved module lock for the native registration table")
@@ -201,6 +204,12 @@ if(BUILD_TESTING)
         target_link_libraries(physics_query_tests PRIVATE MahaModule_maha_dphysics_djolt)
         add_test(NAME jolt_physics_queries COMMAND physics_query_tests
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/physics_arena/query.scene.json")
+    endif()
+    if(TARGET assetcook)
+        add_test(NAME asset_cook COMMAND "${CMAKE_COMMAND}"
+            "-DASSETCOOK=$<TARGET_FILE:assetcook>" "-DMAHA=$<TARGET_FILE:maha>"
+            "-DPLAYER=$<TARGET_FILE:maha_foundation_player>" "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
+             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/assetcook.cmake")
     endif()
     add_executable(world_tests tests/world_tests.cpp)
     target_link_libraries(world_tests PRIVATE maha_world_core)
