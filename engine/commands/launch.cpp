@@ -26,6 +26,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <set>
 #include <system_error>
 #include <vector>
 
@@ -404,6 +405,7 @@ Json primitive_request(const fs::path& root, const ProjectSnapshot& project, con
         request["warmup_seconds"] = options.warmup_seconds;
     }
     if (options.debug_overlay) request["debug_overlay"] = true;
+    if (options.software_dx12) request["software_dx12"] = true;
     if (settings.contains("character_presentation")) request["character_presentation"] = settings.at("character_presentation");
     if (settings.contains("pbr")) request["pbr"] = settings.at("pbr");
     if (settings.contains("toon")) request["toon"] = settings.at("toon");
@@ -441,7 +443,8 @@ bool validate_style_configuration(const Json& project, const fs::path& root)
     return false;
 }
 
-void validate_scene(const fs::path& scene, const fs::path& asset_project, const Json* project = nullptr)
+void validate_scene(const fs::path& scene, const fs::path& asset_project, const Json* project = nullptr,
+    std::set<std::string>* referenced_assets = nullptr)
 {
     const auto needs_toon_material = project && validate_style_configuration(*project, asset_project);
     std::map<std::string, bool> ready;
@@ -460,6 +463,7 @@ void validate_scene(const fs::path& scene, const fs::path& asset_project, const 
             }
         }
         entry->second = candidate.has_value();
+        if (candidate && referenced_assets) referenced_assets->insert(asset.str());
         return entry->second;
     });
     if (!authored) {
@@ -482,14 +486,63 @@ struct PackageStage {
     {
         if (directory.empty()) return;
         std::error_code ignored;
-        for (const auto* name : {"MachEngine.exe", "modules.lock.json", "primitive.scene.json", "session.json",
-                                 "build.json", "LICENSE-Luau.txt", "LICENSE-nlohmann-json.txt", "LICENSE-Jolt.txt",
-                                 ".verify-session.json", ".verify-result.json", ".verify-errors.log"}) {
-            fs::remove(directory / name, ignored);
-        }
-        fs::remove(directory, ignored);
+        fs::remove_all(directory, ignored);
     }
 };
+
+void copy_package_assets(const fs::path& root, const fs::path& stage, const std::set<std::string>& ids)
+{
+    fs::path cache = ".maha/assets";
+    std::set<std::string> objects;
+    for (const auto& id : ids) {
+        const auto asset_id = kernel::Uuid::parse(id);
+        if (!asset_id) throw ValidationError("E_PACKAGE_ASSET", id, "Invalid referenced asset UUID");
+        const auto source = assets::read_ready_asset(root, *asset_id);
+        if (!source) throw ValidationError("E_PACKAGE_ASSET", id, "Referenced cooked asset is missing");
+        const auto record = cache / "records" / (id + ".json");
+        const auto key = source->record.at("key").get<std::string>();
+        fs::create_directories(stage / record.parent_path());
+        fs::copy_file(root / record, stage / record);
+        if (objects.insert(key).second) {
+            const auto object = cache / "objects" / key;
+            fs::create_directories(stage / object);
+            for (const auto* name : {"asset.json", "textures.rgba"}) {
+                fs::copy_file(root / object / name, stage / object / name);
+            }
+        }
+        const auto packaged = assets::read_ready_asset(stage, *asset_id);
+        if (!packaged || packaged->record != source->record) {
+            throw ValidationError("E_PACKAGE_ASSET", id, "Staged asset does not match the verified ready record");
+        }
+    }
+}
+
+void copy_package_ibl(const fs::path& root, const fs::path& stage, const Json& project, Json& session)
+{
+    if (project.at("bindings").value("render.style", "") != "maha.render.pbr" ||
+        !session.contains("pbr") || !session.at("pbr").contains("ibl")) return;
+    const auto relative = fs::u8path(session.at("pbr").at("ibl").get<std::string>());
+    const auto original = fs::canonical(root / relative);
+    const auto within = original.lexically_relative(fs::canonical(root));
+    if (within.empty() || within.has_root_path() || *within.begin() == "..") {
+        throw ValidationError("E_PACKAGE_ASSET", "settings.pbr.ibl", "Cooked IBL must belong to the project");
+    }
+    const fs::path packaged = "lighting/environment.ibl.json";
+    fs::create_directories(stage / packaged.parent_path());
+    fs::copy_file(original, stage / packaged);
+    session["pbr"]["ibl"] = path_text(packaged);
+}
+
+Json package_files(const fs::path& stage)
+{
+    std::map<std::string, Json> files;
+    for (const auto& entry : fs::recursive_directory_iterator(stage)) {
+        if (!entry.is_regular_file()) continue;
+        const auto relative = path_text(entry.path().lexically_relative(stage));
+        files.emplace(relative, Json{{"sha256", modules::sha256(read_all(entry.path()))}, {"bytes", entry.file_size()}});
+    }
+    return files;
+}
 
 struct NativeBuildDirectory {
     fs::path path;
@@ -627,7 +680,7 @@ Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active,
         modules::replace_file_atomically(request_path, request.dump() + '\n');
         arguments.push_back(request_path.native());
     } else if (options.ticks || options.gpu_debug || !options.capture.empty() || options.benchmark_seconds ||
-               options.debug_overlay) {
+               options.debug_overlay || options.software_dx12) {
         throw ValidationError("E_ARGUMENT", "", "Rendering options require a scene profile");
     }
     const auto log = build_dir / ("run-" + run_id + ".json");
@@ -732,7 +785,7 @@ void validate_action_candidate(const fs::path& project, const Json& candidate)
 }
 
 PreparedChange prepare_action_change(const fs::path& project, const modules::Catalog& catalog, const Json& candidate,
-                                     const Json& lock, std::uint64_t next_revision)
+                                     const Json& lock, std::uint64_t next_revision, bool software_dx12)
 {
     const auto& profile = candidate.at("preset").at("id").get_ref<const std::string&>();
     if (!modules::is_action_profile(profile) || lock.at("project_profile") != profile) {
@@ -746,7 +799,7 @@ PreparedChange prepare_action_change(const fs::path& project, const modules::Cat
     const auto capture = verified.directory / "candidate.bmp";
     constexpr std::uint64_t smoke_ticks = 2;
     auto player = launch_prepared_player(root, active, lock, verified,
-        {.headless = true, .ticks = smoke_ticks, .capture = capture}, 30'000);
+        {.headless = true, .software_dx12 = software_dx12, .ticks = smoke_ticks, .capture = capture}, 30'000);
     const auto& log = player.at("run_log").get_ref<const std::string&>();
     const auto gpu = player.value("gpu", Json::object());
     const auto shared = gpu.value("shared_scene", Json::object());
@@ -759,6 +812,7 @@ PreparedChange prepare_action_change(const fs::path& project, const modules::Cat
         snapshot.value("project_revision", std::uint64_t{}) != next_revision ||
         capture_error || capture_bytes <= 54 ||
         gpu.value("adapter", std::string{}).empty() || gpu.value("errors", -1) != 0 ||
+        gpu.value("software_adapter", false) != software_dx12 ||
         gpu.value("submitted_frames", std::uint64_t{}) != smoke_ticks ||
         shared.value("frames", std::uint64_t{}) != smoke_ticks ||
         shared.value("visible_mesh_draws", std::uint64_t{}) == 0 || arena.value("process_id", std::uint32_t{}) == 0) {
@@ -770,7 +824,7 @@ PreparedChange prepare_action_change(const fs::path& project, const modules::Cat
     return {std::move(build), std::move(player)};
 }
 
-Json package_player(const fs::path& project, const modules::Catalog& catalog, const fs::path& output)
+Json package_player(const fs::path& project, const modules::Catalog& catalog, const fs::path& output, bool software_dx12)
 {
     const auto root = fs::absolute(project);
     const auto destination = fs::absolute(output).lexically_normal();
@@ -779,16 +833,19 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     }
     const auto active = snapshot_project(root);
     const auto lock = modules::resolve(catalog, active.document);
-    if (lock.at("project_profile") != "foundation.primitive") {
-        throw ValidationError("E_PACKAGE", "", "Packaging requires foundation.primitive");
+    const auto& profile = lock.at("project_profile").get_ref<const std::string&>();
+    if (!modules::is_scene_profile(profile)) {
+        throw ValidationError("E_PACKAGE", "", "Packaging requires a scene profile");
     }
+    const auto action = modules::is_action_profile(profile);
+    if (software_dx12 && !action) throw ValidationError("E_ARGUMENT", "--software-dx12", "Action packaging is required");
     const auto player = cached_player(root);
     const auto& receipt = player.receipt;
     if (receipt.at("configuration") != "shipping" || receipt.value("static_crt", false) != true
         || !receipt.contains("source_revision") || !receipt.at("source_revision").is_string()
         || !receipt.contains("source_dirty") || !receipt.at("source_dirty").is_boolean()
         || (!matches_build(player, active, lock) && !reusable_movement_build(player, active, lock))) {
-        throw ValidationError("E_BUILD_STALE", path_text(root), "Build this primitive project with the current shipping configuration");
+        throw ValidationError("E_BUILD_STALE", path_text(root), "Build this scene profile with the current shipping configuration");
     }
 
     const auto built_lock_file = player.directory / "built.lock.json";
@@ -814,9 +871,19 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     const auto scene = request_scene(session);
     session["scene"] = "primitive.scene.json";
     session["asset_project"] = ".";
-    const auto session_bytes = session.dump(2) + '\n';
     fs::create_directories(destination.parent_path());
     PackageStage stage(destination.parent_path());
+    std::set<std::string> referenced_assets;
+    if (action) {
+        validate_scene(scene, root, &active.document, &referenced_assets);
+        if (session.contains("combat") && session.at("combat").contains("animation")) {
+            referenced_assets.insert(session.at("combat").at("animation").at("asset_id").get<std::string>());
+        }
+        copy_package_assets(root, stage.directory, referenced_assets);
+        copy_package_ibl(root, stage.directory, active.document, session);
+        session["arena"].erase("replays");
+    }
+    const auto session_bytes = session.dump(2) + '\n';
     const auto executable = stage.directory / "MachEngine.exe";
     const auto packaged_lock = stage.directory / "modules.lock.json";
     const auto packaged_scene = stage.directory / "primitive.scene.json";
@@ -837,7 +904,12 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     }
 
     session["headless"] = true;
-    session["ticks"] = 1;
+    const unsigned verification_ticks = action ? 2 : 1;
+    session["ticks"] = verification_ticks;
+    if (action) {
+        session["capture"] = ".verify-frame.bmp";
+        if (software_dx12) session["software_dx12"] = true;
+    }
     const auto verify_session = stage.directory / ".verify-session.json";
     const auto verify_result = stage.directory / ".verify-result.json";
     const auto verify_errors = stage.directory / ".verify-errors.log";
@@ -848,11 +920,21 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     auto api = reported.at("api");
     const auto api_hash = api.at("sha256").get<std::string>();
     api.erase("sha256");
-    if (reported.at("ticks") != 1 || reported.at("state").at("project_revision") != active.revision
+    if (reported.at("ticks") != verification_ticks || reported.at("state").at("project_revision") != active.revision
         || reported.at("service_invoked") != true || reported.at("activation_order") != activated
         || reported.at("registered_modules") != activated || reported.at("api_sha256") != api_hash
         || modules::sha256(api.dump() + '\n' + reported.at("api_declarations").get<std::string>()) != api_hash) {
         throw ValidationError("E_PACKAGE", path_text(destination), "Staged Player does not match the selected runtime and API");
+    }
+    if (action) {
+        const auto& gpu = reported.at("gpu");
+        const auto frame = stage.directory / ".verify-frame.bmp";
+        if (gpu.at("submitted_frames") != verification_ticks || gpu.at("errors") != 0 ||
+            gpu.at("software_adapter") != software_dx12 || reported.at("capture_tick") != verification_ticks ||
+            gpu.at("shared_scene").at("visible_mesh_draws") == 0 || fs::file_size(frame) <= 54) {
+            throw ValidationError("E_PACKAGE", path_text(destination), "Staged action Player did not render its cooked scene");
+        }
+        fs::remove(frame);
     }
     for (const auto& file : {verify_session, verify_result, verify_errors}) fs::remove(file);
 
@@ -865,6 +947,14 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
         provenance[key] = receipt.at(key);
     }
     modules::replace_file_atomically(stage.directory / "build.json", provenance.dump(2) + '\n');
+    if (action) {
+        const Json manifest{{"schema_version", 1}, {"profile", profile}, {"build", provenance},
+            {"asset_ids", referenced_assets}, {"files", package_files(stage.directory)},
+            {"native_verification", reported.at("gpu")}};
+        const auto bytes = manifest.dump(2) + '\n';
+        modules::replace_file_atomically(stage.directory / "package_manifest.json", bytes);
+        provenance["package_manifest_sha256"] = modules::sha256(bytes);
+    }
     const auto latest = snapshot_project(root);
     if (latest.revision != active.revision || latest.document != active.document
         || Json::parse(read_all(root / ".maha" / "build.json")) != receipt) {
