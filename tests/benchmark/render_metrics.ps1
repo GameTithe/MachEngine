@@ -29,7 +29,7 @@ function Invoke-Native([string]$Executable, [string[]]$Arguments, [string]$Label
     $stderrPath = Join-Path $runDirectory "$Label.stderr.log"
     $stdoutPath = Join-Path $runDirectory "$Label.json"
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    $response = & $Executable @Arguments --json 2> $stderrPath
+    $response = & $Executable @Arguments 2> $stderrPath
     $exitCode = $LASTEXITCODE
     $timer.Stop()
     $json = $response -join [Environment]::NewLine
