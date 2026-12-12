@@ -51,6 +51,9 @@ endif()
 add_library(maha_kernel STATIC engine/kernel/kernel.cpp)
 target_include_directories(maha_kernel PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 
+add_library(maha_camera_view STATIC engine/camera/view.cpp)
+target_link_libraries(maha_camera_view PUBLIC maha_kernel)
+
 add_library(maha_module_host STATIC engine/modules/module_host.cpp)
 target_link_libraries(maha_module_host PUBLIC maha_kernel)
 
