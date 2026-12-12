@@ -4,11 +4,16 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <format>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
@@ -22,6 +27,7 @@ using maha::kernel::Transform;
 using maha::kernel::Vec3;
 using maha::platform::Window;
 using maha::render::Dx12Renderer;
+using Microsoft::WRL::ComPtr;
 using Rgb = std::array<unsigned char, 3>;
 
 void require(bool condition, std::string_view text)
@@ -125,10 +131,8 @@ void verify_orientation(const Bitmap& image)
             "triangle's upper-left apex and widened bottom edge have the wrong orientation");
 }
 
-}
-
-int main()
-try {
+void verify_hardware_rendering()
+{
     auto window = checked(Window::create(L"MachEngine DX12 hardware smoke", 390, 300, false));
     const auto hwnd = static_cast<HWND>(window.native_handle());
     require(SetWindowPos(hwnd, nullptr, -20000, -20000, 390, 300, SWP_NOACTIVATE | SWP_NOZORDER),
@@ -238,6 +242,72 @@ try {
               << ", signaled_fences=" << stats.signaled_fences << ", completed_fence=" << stats.completed_fence
               << ", allocator_reuses=" << stats.allocator_reuses << ", resizes=" << stats.resize_count
               << ", ERROR/CORRUPTION=" << diagnostics.size() << ", captures=dx12-primitives.bmp;dx12-resized.bmp\n";
+}
+
+ComPtr<ID3D12Device> acquire_renderer_device()
+{
+    ComPtr<IDXGIFactory6> factory;
+    require(SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))), "create device loss test factory failed");
+    for (UINT index = 0; ; ++index) {
+        ComPtr<IDXGIAdapter1> adapter;
+        const auto result = factory->EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                                                                IID_PPV_ARGS(&adapter));
+        if (result == DXGI_ERROR_NOT_FOUND) break;
+        require(SUCCEEDED(result), "enumerate device loss test adapters failed");
+        DXGI_ADAPTER_DESC1 descriptor{};
+        require(SUCCEEDED(adapter->GetDesc1(&descriptor)), "inspect device loss test adapter failed");
+        if (descriptor.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
+        ComPtr<ID3D12Device> device;
+        // D3D12 shares one device per adapter in a process. Match the renderer's hardware selection.
+        if (SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))) return device;
+    }
+    throw std::runtime_error("no hardware D3D12 device was available for removal");
+}
+
+void verify_device_loss()
+{
+    auto window = checked(Window::create(L"DX12 device loss", 80, 80, false));
+    const auto hwnd = static_cast<HWND>(window.native_handle());
+    const auto [width, height] = client_size(hwnd);
+    std::string adapter;
+    {
+        auto renderer = checked(Dx12Renderer::create(hwnd, width, height));
+        checked(renderer.draw(RenderSnapshot{}, false));
+        checked(renderer.wait_idle());
+        adapter = renderer.stats().adapter;
+        const auto frames = renderer.stats().submitted_frames;
+
+        const auto device = acquire_renderer_device();
+        ComPtr<ID3D12Device5> removable;
+        require(SUCCEEDED(device.As(&removable)), "hardware D3D12 device does not expose ID3D12Device5");
+        removable->RemoveDevice();
+        const auto reason = device->GetDeviceRemovedReason();
+        require(FAILED(reason), "D3D12 device remained usable after explicit removal");
+        const auto reason_text = std::format("removal reason 0x{:08X}", static_cast<std::uint32_t>(reason));
+        const auto lost = renderer.draw(RenderSnapshot{}, false);
+        require(!lost && lost.error().code == "E_DX12_DEVICE_REMOVED" && lost.error().message.ends_with(reason_text),
+                "device loss did not report a distinct diagnostic with the native reason");
+        const auto stopped = renderer.wait_idle();
+        require(!stopped && stopped.error().code == lost.error().code && stopped.error().message == lost.error().message &&
+                    renderer.stats().submitted_frames == frames,
+                "removed device did not keep the session stopped with its original diagnostic");
+        std::cout << lost.error().code << ": " << lost.error().message << '\n';
+    }
+
+    auto recovered = checked(Dx12Renderer::create(hwnd, width, height));
+    checked(recovered.draw(RenderSnapshot{}, false));
+    checked(recovered.wait_idle());
+    const auto stats = recovered.stats();
+    require(stats.adapter == adapter && stats.submitted_frames == 1 && stats.completed_fence == stats.signaled_fences,
+            "renderer could not render again on the same adapter after teardown");
+}
+
+}
+
+int main()
+try {
+    verify_hardware_rendering();
+    verify_device_loss();
     return 0;
 } catch (const std::exception& failure) {
     std::cerr << failure.what() << "\n";
