@@ -388,6 +388,7 @@ Json primitive_request(const fs::path& root, const ProjectSnapshot& project, con
     if (settings.contains("navigation_goal")) request["navigation_goal"] = settings.at("navigation_goal");
     if (!options.capture.empty()) request["capture"] = path_text(fs::absolute(options.capture));
     if (settings.contains("combat")) request["combat"] = settings.at("combat");
+    if (settings.contains("arena")) request["arena"] = settings.at("arena");
     return request;
 }
 
