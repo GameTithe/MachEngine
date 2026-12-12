@@ -9,6 +9,7 @@ param(
     [Parameter(Mandatory)][string]$ArchiveProvenance,
     [Parameter(Mandatory)][string]$LocalValidation,
     [Parameter(Mandatory)][string]$SeparateWindowsValidation,
+    [Parameter(Mandatory)][string]$SeparateWindowsReceipt,
     [Parameter(Mandatory)][string]$Output
 )
 
@@ -92,17 +93,31 @@ Check separate_windows_package {
     $manifest = Read-Json $manifestFile
     $local = Read-Json $LocalValidation
     $separate = Read-Json $SeparateWindowsValidation
+    $receipt = Read-Json $SeparateWindowsReceipt
     $archiveRecord = Read-Json $ArchiveProvenance
     $archiveSha = Digest $Archive
     $manifestSha = Digest $manifestFile
     $exeSha = Digest (Join-Path $Package 'MachEngine.exe')
     $lockSha = Digest (Join-Path $Package 'modules.lock.json')
+    $separateProofSha = Digest $SeparateWindowsValidation
     Require ($manifest.profile -eq 'action.third_person.pbr' -and $manifest.build.static_crt -eq $true -and
         $manifest.build.artifact_sha256 -eq $exeSha -and $manifest.build.built_lock_sha256 -eq $lockSha) 'Invalid packaged Player build or lock'
-    Require ($archiveRecord.archive_sha256 -eq $archiveSha) 'The Windows archive changed after the build'
+    Require ($archiveRecord.archive_sha256 -eq $archiveSha -and $archiveRecord.executable_sha256 -eq $exeSha -and
+        $archiveRecord.built_lock_sha256 -eq $lockSha -and $archiveRecord.package_manifest_sha256 -eq $manifestSha -and
+        $archiveRecord.source_revision -match '^[0-9a-f]{40}$' -and
+        $archiveRecord.source_revision -eq $manifest.build.source_revision) 'The Windows package does not match its archive build record'
+    Require ($receipt.status -eq 'passed' -and $receipt.isolated_workspace -eq $true -and
+        $receipt.archive_sha256 -eq $archiveSha -and $receipt.executable_sha256 -eq $exeSha -and
+        $receipt.source_revision -eq $archiveRecord.source_revision -and
+        $receipt.evidence_sha256 -eq $separateProofSha) 'The isolated Windows playback receipt does not match this archive and report'
+    Require ($archiveRecord.workflow_run -match '^\d+$' -and $archiveRecord.workflow_attempt -match '^\d+$' -and
+        $receipt.workflow_run -eq $archiveRecord.workflow_run -and $receipt.workflow_attempt -eq $archiveRecord.workflow_attempt -and
+        $receipt.build_runner -eq $archiveRecord.build_runner -and
+        $receipt.verification_computer_sha256 -eq $separate.environment.computer_name_sha256) 'The isolated Windows receipt does not match the building and verification jobs'
     foreach ($verified in @($local, $separate)) {
         Require ($verified.status -eq 'passed' -and $verified.artifact_sha256 -eq $exeSha -and
             $verified.built_lock_sha256 -eq $lockSha -and $verified.package_manifest_sha256 -eq $manifestSha -and
+            $verified.build.source_revision -eq $archiveRecord.source_revision -and
             $verified.gameplay.configured_damage -eq 15 -and
             $verified.gameplay.state.arena.completed[0].enemy_health -eq 0 -and
             $verified.gameplay.state.arena.restarts.Count -eq 1) 'Standalone movement, combat and restart proof does not match the package'
@@ -118,7 +133,11 @@ Check separate_windows_package {
         built_lock_sha256 = $lockSha
         local = $local.environment
         separate_windows = $separate.environment
-        separate_proof_sha256 = Digest $SeparateWindowsValidation
+        source_revision = $archiveRecord.source_revision
+        workflow_run = $receipt.workflow_run
+        workflow_attempt = $receipt.workflow_attempt
+        separate_proof_sha256 = $separateProofSha
+        separate_receipt_sha256 = Digest $SeparateWindowsReceipt
     }
 }
 
