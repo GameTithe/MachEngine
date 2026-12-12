@@ -4,6 +4,8 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -19,12 +21,90 @@ struct DrawInstance {
     std::array<float, 4> color{1, 1, 1, 1};
 };
 
+struct RenderVertex {
+    std::array<float, 3> position{};
+    std::array<float, 3> normal{0, 0, 1};
+    std::array<float, 4> tangent{1, 0, 0, 1};
+    std::array<float, 2> uv0{};
+    std::array<float, 2> uv1{};
+    std::array<std::uint32_t, 4> joints{};
+    std::array<float, 4> weights{};
+    std::array<float, 4> color{1, 1, 1, 1};
+};
+
+struct RenderTextureMip {
+    std::uint32_t width{};
+    std::uint32_t height{};
+    std::vector<std::uint8_t> rgba;
+};
+
+struct RenderTexture {
+    bool srgb{};
+    std::vector<RenderTextureMip> mips;
+};
+
+struct RenderTextureBinding {
+    std::uint32_t texture{};
+    std::uint32_t uv_set{};
+    std::uint32_t min_filter{};
+    std::uint32_t mag_filter{};
+    std::uint32_t wrap_s{10497};
+    std::uint32_t wrap_t{10497};
+};
+
+struct RenderMaterial {
+    std::array<float, 4> base_color{1, 1, 1, 1};
+    std::array<float, 3> emissive{};
+    float metallic{1};
+    float roughness{1};
+    float normal_scale{1};
+    float alpha_cutoff{0.5F};
+    bool alpha_mask{};
+    bool double_sided{};
+    bool cast_shadows{true};
+    bool receive_shadows{true};
+    std::optional<RenderTextureBinding> base_color_texture;
+    std::optional<RenderTextureBinding> normal_texture;
+    std::optional<RenderTextureBinding> emissive_texture;
+    std::optional<RenderTextureBinding> metallic_roughness_texture;
+    std::optional<RenderTextureBinding> occlusion_texture;
+    float occlusion_strength{1};
+};
+
+struct RenderPrimitive {
+    std::vector<RenderVertex> vertices;
+    std::vector<std::uint32_t> indices;
+    std::uint32_t material{};
+    bool skinned{};
+};
+
+struct RenderAsset {
+    std::string content_id;
+    std::vector<RenderPrimitive> primitives;
+    std::vector<RenderMaterial> materials;
+    std::vector<RenderTexture> textures;
+};
+
+struct RenderPose {
+    std::uint64_t tick{};
+    std::vector<kernel::Mat4> joint_palette;
+};
+
+struct RenderMeshDraw {
+    std::shared_ptr<const RenderAsset> asset;
+    std::uint32_t primitive{};
+    kernel::Mat4 world = kernel::Mat4::identity();
+    std::shared_ptr<const RenderPose> pose;
+    std::array<float, 4> tint{1, 1, 1, 1};
+};
+
 struct RenderSnapshot {
     std::vector<DrawInstance> draws;
     kernel::Mat4 view_projection = kernel::Mat4::identity();
     std::uint64_t tick{};
     std::uint64_t world_epoch{};
     std::uint64_t project_revision{};
+    std::vector<RenderMeshDraw> mesh_draws;
 };
 
 }
