@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "maha.render.core",
+  "version": "0.1.0",
+  "kind": "native",
+  "scope": "runtime",
+  "engine_api": 1,
+  "platforms": [
+    "windows-x64"
+  ],
+  "provides": [
+    {
+      "contract": "render.submission",
+      "version": 1
+    }
+  ],
+  "requires": [
+    {
+      "contract": "world.read",
+      "version": 1
+    },
+    {
+      "contract": "gpu.device",
+      "version": 1
+    }
+  ],
+  "dependencies": [
+    {
+      "id": "maha.world",
+      "version": "0.1.0"
+    },
+    {
+      "id": "maha.render.dx12",
+      "version": "0.1.0"
+    }
+  ],
+  "conflicts": [],
+  "schemas": {},
+  "reload": {
+    "configuration": "session",
+    "implementation": "rebuild",
+    "state": "session"
+  },
+  "tests": [
+    "T-M1-07",
+    "T-M1-12"
+  ],
+  "implementation_status": "implemented"
+}
