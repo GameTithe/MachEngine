@@ -35,7 +35,7 @@ $maha = 'out/build/windows-build-test/Debug/maha.exe'
 & $maha package --project 'out/primitive' --output 'out/primitive-player'
 ```
 
-`run`은 DX12 창에서 삼각형과 Luau로 위로 움직이는 큐브를 표시합니다. 패키지의 `MachEngine.exe`로 같은 장면을 실행할 수 있습니다. `--headless --capture`를 지정하면 숨겨진 창에서 GPU로 렌더링하고 해당 tick의 BMP와 상태를 기록합니다. `tests/primitive_integration.cmake`를 빌드된 `maha.exe`의 절대 경로로 `cmake -DMAHA_CLI=<경로> -P <스크립트 경로>`로 실행하면 Windows 실행본, 프레임과 상태, 복구 검증 결과를 현재 디렉터리의 `primitive-integration-*` 아래에 저장합니다.
+`run`은 DX12 창에서 삼각형과 Luau로 Y축을 따라 움직이는 큐브를 표시합니다. 패키지의 `MachEngine.exe`로 같은 장면을 실행할 수 있습니다. `--headless --capture`를 지정하면 숨겨진 창에서 GPU로 렌더링하고 해당 tick의 BMP와 상태를 기록합니다. `tests/primitive_integration.cmake`를 빌드된 `maha.exe`의 절대 경로로 `cmake -DMAHA_CLI=<경로> -P <스크립트 경로>`로 실행하면 Windows 실행본, 프레임과 상태, 복구 검증 결과를 현재 디렉터리의 `primitive-integration-*` 아래에 저장합니다.
 
 ## 프로젝트 변경 적용
 
