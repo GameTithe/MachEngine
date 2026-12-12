@@ -24,7 +24,7 @@ using maha::modules::Json;
 constexpr std::string_view player_id = "60000000-0000-4000-8000-000000000001";
 constexpr std::string_view enemy_id = "60000000-0000-4000-8000-000000000020";
 const std::vector<std::string> modules{"maha.world", "maha.script.luau", "maha.input", "maha.control.look",
-    "maha.physics.jolt", "maha.move.character", "maha.animation", "maha.combat.melee"};
+    "maha.physics.jolt", "maha.move.character", "maha.animation", "maha.combat.melee", "maha.navigation.grid"};
 
 void require(bool condition, std::string_view message)
 {
@@ -75,11 +75,13 @@ AttackRequest press(maha::kernel::Handle actor, const Uuid& id, maha::kernel::Ow
 void check_failed_candidates(Melee& melee)
 {
     constexpr std::string_view bad_type = "--!strict\nlocal broken: number = 'invalid'\nreturn {}";
+    constexpr std::string_view unrelated_api = "--!strict\nlocal find = ctx.navigation.findPath\nreturn {}";
     constexpr std::string_view bad_call = "--!strict\nreturn { combat_update = function(frame: CombatFrame): CombatDecision\n"
         "  error('reject candidate')\nend }\n";
     constexpr std::string_view out_of_window = "--!strict\nreturn { combat_update = function(frame: CombatFrame): CombatDecision\n"
         "  return { begin_attack = false, strike = true }\nend }\n";
     reject(melee.replace_rules(bad_type, 2), "E_SCRIPT_TYPE");
+    reject(melee.replace_rules(unrelated_api, 2), "E_SCRIPT_TYPE");
     reject(melee.replace_rules(bad_call, 2), "E_COMBAT_SCRIPT");
     reject(melee.replace_rules(out_of_window, 2), "E_COMBAT_RULES");
     require(melee.rules_revision() == 1 && melee.tick() == 2, "Candidate affected an accepted live revision");

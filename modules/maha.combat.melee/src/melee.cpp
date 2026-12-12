@@ -5,6 +5,7 @@
 #include "maha/melee_rules_source.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -12,6 +13,7 @@ namespace maha::combat {
 namespace {
 
 constexpr std::string_view rules_module = "melee_rules";
+const std::array<std::string, 2> rule_modules{"maha.script.luau", std::string(module_id)};
 constexpr std::uint64_t exact_tick_limit = (std::uint64_t{1} << 53) - 1;
 constexpr std::size_t max_combatants = 256;
 
@@ -81,12 +83,11 @@ Result<Vec3> direction(const contracts::AimIntent& aim)
 }
 
 struct Melee::Session {
-    Session(world::PlayWorld& world, const physics::QueryWorld& physics, std::span<const std::string> modules, Rules rules)
-        : world(world), physics(physics), modules(modules.begin(), modules.end()), rules(rules) {}
+    Session(world::PlayWorld& world, const physics::QueryWorld& physics, Rules rules)
+        : world(world), physics(physics), rules(rules) {}
 
     world::PlayWorld& world;
     const physics::QueryWorld& physics;
-    std::vector<std::string> modules;
     Rules rules;
     std::vector<Fighter> fighters;
     std::unique_ptr<script::Runtime> program;
@@ -104,7 +105,12 @@ Result<std::unique_ptr<Melee>> Melee::open(world::PlayWorld& world, const physic
     if (!valid(rules) || participants.empty() || participants.size() > max_combatants) {
         return std::unexpected(fail("E_COMBAT_CONFIG", "Invalid melee rules or participant count"));
     }
-    auto session = std::make_unique<Session>(world, physics, selected_modules, rules);
+    for (const auto& module : rule_modules) {
+        if (std::ranges::find(selected_modules, module) == selected_modules.end()) {
+            return std::unexpected(fail("E_COMBAT_MODULE", "Melee requires both the Luau and combat providers", module));
+        }
+    }
+    auto session = std::make_unique<Session>(world, physics, rules);
     for (const auto& participant : participants) {
         auto handle = world.resolve(participant.entity);
         if (!handle || !participant.health || participant.health > 10000) {
@@ -131,7 +137,7 @@ Result<void> Melee::replace_rules(std::string_view source, std::uint64_t revisio
     const script::ModuleSource module{std::string(rules_module), std::string(source), "melee.luau", {}};
     const auto& rules = session.rules;
     const auto active_tick = std::uint64_t(rules.windup_ticks) + 1;
-    const auto make = [&] { return script::Runtime::create(session.world, std::span(&module, 1), session.modules); };
+    const auto make = [&] { return script::Runtime::create(session.world, std::span(&module, 1), rule_modules); };
     auto probe = make();
     if (!probe) return std::unexpected(std::move(probe.error()));
     const std::array<CombatFrame, 4> probes{{
