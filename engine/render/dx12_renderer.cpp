@@ -65,7 +65,7 @@ std::string hresult_text(HRESULT value)
     return result;
 }
 
-void check(HRESULT result, std::string_view operation, ID3D12Device* device = nullptr)
+void check(HRESULT result, std::string_view operation, ID3D12Device* device = nullptr, const char* code = "E_DX12")
 {
     if (SUCCEEDED(result)) return;
     const HRESULT removal = device ? device->GetDeviceRemovedReason() : S_OK;
@@ -75,7 +75,7 @@ void check(HRESULT result, std::string_view operation, ID3D12Device* device = nu
     if (device_removed) {
         message += "; removal reason " + hresult_text(FAILED(removal) ? removal : result);
     }
-    fail(device_removed ? "E_DX12_DEVICE_REMOVED" : "E_DX12", std::move(message));
+    fail(device_removed ? "E_DX12_DEVICE_REMOVED" : code, std::move(message));
 }
 
 std::string to_utf8(const wchar_t* value)
@@ -226,6 +226,14 @@ struct Dx12Renderer::State {
         UINT64 fence{};
         std::shared_ptr<Dx12Scene::Work> scene_resources;
     };
+    struct PublishedScene {
+        Frame* frame;
+        std::uint64_t tick;
+    };
+    struct SkinTransfer {
+        Frame frame;
+        ComPtr<ID3D12Resource> output;
+    };
 
     ComPtr<ID3D12Device> device;
     ComPtr<IDXGISwapChain3> swap_chain;
@@ -241,6 +249,8 @@ struct Dx12Renderer::State {
     std::array<Frame, frame_count> frames;
     std::array<Mesh, 2> meshes;
     std::unique_ptr<Dx12Scene> scene;
+    std::optional<PublishedScene> published_scene;
+    std::optional<SkinTransfer> pending_skin_transfer;
     HANDLE event{};
     UINT64 fence_number{};
     unsigned width{};
@@ -343,21 +353,22 @@ struct Dx12Renderer::State {
         meshes[1] = create_mesh(*contracts::primitive_mesh("builtin.triangle"));
     }
 
-    void open_commands(Frame& frame)
+    void open_commands(Frame& frame, const char* code = "E_DX12")
     {
         check(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&frame.allocator)),
-              "create allocator", device.Get());
+              "create allocator", device.Get(), code);
         check(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, frame.allocator.Get(), nullptr,
-                                        IID_PPV_ARGS(&frame.commands)), "create command list", device.Get());
+                                        IID_PPV_ARGS(&frame.commands)), "create command list", device.Get(), code);
     }
 
     ComPtr<ID3D12Resource> resource(D3D12_HEAP_TYPE type, const D3D12_RESOURCE_DESC& descriptor,
-                                    D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear = nullptr)
+                                    D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear = nullptr,
+                                    const char* code = "E_DX12")
     {
         auto properties = heap(type);
         ComPtr<ID3D12Resource> created;
         check(device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &descriptor, state, clear,
-                                               IID_PPV_ARGS(&created)), "create GPU resource", device.Get());
+                                               IID_PPV_ARGS(&created)), "create GPU resource", device.Get(), code);
         return created;
     }
 
@@ -501,11 +512,13 @@ struct Dx12Renderer::State {
         if (!w || !h) {
             metrics.suspended = true;
             has_image = false;
+            published_scene.reset();
             return;
         }
         validate_extent(w, h);
         if (w != width || h != height) {
             flush();
+            published_scene.reset();
             for (auto& frame : frames) {
                 frame.back_buffer.Reset();
                 frame.scene_resources.reset();
@@ -595,6 +608,7 @@ struct Dx12Renderer::State {
         };
         commands->ResourceBarrier(2, out_of_copy);
         submit(frame, vsync);
+        published_scene.reset();
     }
 
     Dx12Scene& scene_backend()
@@ -617,6 +631,7 @@ struct Dx12Renderer::State {
         backend.record(*frame.scene_resources, frame.commands.Get(), color.Get(),
             views->GetCPUDescriptorHandleForHeapStart(), frame.back_buffer.Get());
         submit(frame, vsync);
+        published_scene = PublishedScene{&frame, snapshot.tick};
         ++metrics.scene_frames;
         metrics.pipeline_generation = backend.pipeline_generation();
         for (const auto& draw : snapshot.mesh_draws) {
@@ -637,8 +652,59 @@ struct Dx12Renderer::State {
     void execute(ID3D12GraphicsCommandList* commands)
     {
         check(commands->Close(), "close command list", device.Get());
+        execute_closed(commands);
+    }
+
+    void execute_closed(ID3D12GraphicsCommandList* commands)
+    {
         ID3D12CommandList* lists[]{commands};
         queue->ExecuteCommandLists(1, lists);
+    }
+
+    SkinReadback readback_skin(std::uint64_t expected_tick, std::size_t mesh_draw)
+    {
+        check_thread();
+        if (!published_scene || published_scene->tick != expected_tick) {
+            fail("E_SKIN_READBACK_FRAME", "Skin readback requires the latest submitted scene and its tick");
+        }
+        const auto& frame = *published_scene->frame;
+        const auto source = Dx12Scene::skin_buffer(*frame.scene_resources, mesh_draw);
+        const auto bytes = static_cast<UINT64>(source.vertex_count) * sizeof(contracts::RenderVertex);
+        SkinTransfer transfer{{}, resource(D3D12_HEAP_TYPE_READBACK, buffer_description(bytes),
+            D3D12_RESOURCE_STATE_COPY_DEST, nullptr, "E_SKIN_READBACK_GPU")};
+        open_commands(transfer.frame, "E_SKIN_READBACK_GPU");
+        auto* commands = transfer.frame.commands.Get();
+        constexpr auto rendered = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
+        const auto into_copy = transition(source.resource, rendered, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        commands->ResourceBarrier(1, &into_copy);
+        commands->CopyBufferRegion(transfer.output.Get(), 0, source.resource, 0, bytes);
+        const auto restore = transition(source.resource, D3D12_RESOURCE_STATE_COPY_SOURCE, rendered);
+        commands->ResourceBarrier(1, &restore);
+        check(commands->Close(), "close skinned vertex readback list", device.Get(), "E_SKIN_READBACK_GPU");
+        // Keep the copy resources alive if signaling or waiting fails.
+        pending_skin_transfer.emplace(std::move(transfer));
+        execute_closed(commands);
+        const auto copy_fence = signal();
+        wait(copy_fence);
+
+        auto readback = std::move(pending_skin_transfer->output);
+        pending_skin_transfer.reset();
+        MappedReadback map{readback.Get()};
+        const D3D12_RANGE read{0, static_cast<SIZE_T>(bytes)};
+        void* mapped{};
+        check(readback->Map(0, &read, &mapped), "map skinned vertex GPU readback", device.Get(), "E_SKIN_READBACK_GPU");
+        map.data = static_cast<const std::byte*>(mapped);
+        SkinReadback result{expected_tick, mesh_draw, frame.fence, copy_fence};
+        result.positions_m.resize(source.vertex_count);
+        for (std::size_t i = 0; i < result.positions_m.size(); ++i) {
+            auto& position = result.positions_m[i];
+            std::memcpy(position.data(), map.data + i * sizeof(contracts::RenderVertex)
+                + offsetof(contracts::RenderVertex, position), position.size() * sizeof(float));
+            if (!std::isfinite(position[0]) || !std::isfinite(position[1]) || !std::isfinite(position[2])) {
+                fail("E_SKIN_READBACK_GPU", "GPU skinned output contains a non-finite position");
+            }
+        }
+        return result;
     }
 
     void capture(const std::filesystem::path& path)
@@ -713,6 +779,14 @@ Result<void> Dx12Renderer::install_scene_pipeline(const RenderGraph& graph, std:
         scene.install(graph, shader);
         state_->metrics.pipeline_generation = scene.pipeline_generation();
     });
+}
+
+Result<SkinReadback> Dx12Renderer::readback_skin(std::uint64_t expected_tick, std::size_t mesh_draw)
+{
+    SkinReadback result;
+    const auto status = attempt(state_->stopped, [&] { result = state_->readback_skin(expected_tick, mesh_draw); });
+    if (!status) return std::unexpected(status.error());
+    return result;
 }
 
 Result<void> Dx12Renderer::capture_bmp(const std::filesystem::path& destination)

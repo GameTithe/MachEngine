@@ -326,6 +326,9 @@ if(BUILD_TESTING)
         if(NOT TARGET MahaModule_maha_drender_ddx12)
             add_subdirectory(modules/maha.render.dx12)
         endif()
+        if(NOT TARGET MahaModule_maha_drender_dcore)
+            add_subdirectory(modules/maha.render.core)
+        endif()
         if(NOT TARGET MahaModule_maha_dcombat_dmelee)
             add_subdirectory(modules/maha.combat.melee)
         endif()
@@ -355,6 +358,15 @@ if(BUILD_TESTING)
         set_tests_properties(dx12_renderer_hardware PROPERTIES TIMEOUT 180)
         add_test(NAME dx12_scene_graph_hardware COMMAND dx12_renderer_tests --scene-graph)
         set_tests_properties(dx12_scene_graph_hardware PROPERTIES TIMEOUT 180)
+        add_executable(gpu_skin_parity_tests tests/gpu_skin_parity_tests.cpp)
+        target_link_libraries(gpu_skin_parity_tests PRIVATE maha_asset_ready maha_module_host maha_platform_win32
+            MahaModule_maha_dassets MahaModule_maha_danimation MahaModule_maha_dworld
+            MahaModule_maha_drender_ddx12 MahaModule_maha_drender_dcore)
+        add_test(NAME dx12_gpu_skin_parity COMMAND "${CMAKE_COMMAND}"
+            "-DASSETCOOK=$<TARGET_FILE:assetcook>" "-DMAHA=$<TARGET_FILE:maha>"
+            "-DGPU_TEST=$<TARGET_FILE:gpu_skin_parity_tests>" "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
+            "-DBUILD_CONFIGURATION=$<CONFIG>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/gpu_skin_parity.cmake")
+        set_tests_properties(dx12_gpu_skin_parity PROPERTIES TIMEOUT 360)
         add_executable(resolver_tests tests/resolver_tests.cpp)
         target_link_libraries(resolver_tests PRIVATE maha_resolver)
         add_test(NAME module_resolver COMMAND resolver_tests)

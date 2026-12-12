@@ -3,6 +3,8 @@
 #include "engine/contracts/render_snapshot.hpp"
 #include "engine/render/render_graph.hpp"
 
+#include <array>
+#include <cstddef>
 #include <filesystem>
 #include <memory>
 #include <string_view>
@@ -24,6 +26,14 @@ struct Dx12Stats {
     std::uint64_t pipeline_generation{};
 };
 
+struct SkinReadback {
+    std::uint64_t tick{};
+    std::size_t mesh_draw{};
+    std::uint64_t scene_fence{};
+    std::uint64_t copy_fence{};
+    std::vector<std::array<float, 3>> positions_m;
+};
+
 class Dx12Renderer {
 public:
     static kernel::Result<Dx12Renderer> create(void* hwnd, unsigned width, unsigned height,
@@ -35,6 +45,7 @@ public:
     kernel::Result<void> resize(unsigned width, unsigned height);
     kernel::Result<void> draw(const contracts::RenderSnapshot& snapshot, bool vsync = true);
     kernel::Result<void> install_scene_pipeline(const RenderGraph& graph, std::string_view shader = {});
+    kernel::Result<SkinReadback> readback_skin(std::uint64_t expected_tick, std::size_t mesh_draw);
     kernel::Result<void> capture_bmp(const std::filesystem::path& destination);
     kernel::Result<void> wait_idle();
     Dx12Stats stats() const;
