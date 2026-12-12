@@ -56,6 +56,7 @@ target_link_libraries(maha_module_host PUBLIC maha_kernel)
 
 add_subdirectory(modules/maha.assets)
 add_subdirectory(modules/maha.world)
+add_subdirectory(modules/maha.animation)
 if(WIN32 AND NOT MAHA_STATIC_PLAYER_RUNTIME)
     add_subdirectory(tools/assetcook)
 endif()

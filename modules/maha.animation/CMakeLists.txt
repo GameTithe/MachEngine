@@ -1,0 +1,5 @@
+add_library(maha_animation_core STATIC src/pose.cpp src/read_cooked.cpp)
+target_link_libraries(maha_animation_core PUBLIC maha_kernel nlohmann_json::nlohmann_json)
+
+add_library(MahaModule_maha_danimation STATIC src/module.cpp)
+target_link_libraries(MahaModule_maha_danimation PUBLIC maha_animation_core PRIVATE maha_module_host)
