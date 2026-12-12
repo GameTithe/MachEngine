@@ -140,6 +140,14 @@ struct RenderSceneLighting {
     std::array<float, 3> outline_color{0.02F, 0.02F, 0.03F};
 };
 
+struct RenderDebugOverlay {
+    std::uint64_t tick{};
+    unsigned player_hp{};
+    unsigned enemy_hp{};
+    unsigned cooldown_ticks{};
+    std::string phase;
+};
+
 struct RenderSnapshot {
     std::vector<DrawInstance> draws;
     kernel::Mat4 view_projection = kernel::Mat4::identity();
@@ -148,6 +156,7 @@ struct RenderSnapshot {
     std::uint64_t project_revision{};
     std::vector<RenderMeshDraw> mesh_draws;
     RenderSceneLighting lighting;
+    std::optional<RenderDebugOverlay> overlay;
 };
 
 }

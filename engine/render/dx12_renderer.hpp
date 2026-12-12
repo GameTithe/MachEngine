@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -36,6 +38,20 @@ struct SkinReadback {
     std::vector<std::array<float, 3>> positions_m;
 };
 
+struct Dx12GpuFrame {
+    std::uint64_t submitted_frame{};
+    double gpu_ms{};
+};
+
+struct Dx12Measurement {
+    std::vector<Dx12GpuFrame> frames;
+    std::uint64_t local_memory_peak_bytes{};
+    bool local_memory_available{};
+    double shader_compile_ms{};
+    std::string adapter;
+    std::optional<std::string> driver;
+};
+
 class Dx12Renderer {
 public:
     static kernel::Result<Dx12Renderer> create(void* hwnd, unsigned width, unsigned height,
@@ -51,6 +67,8 @@ public:
     kernel::Result<SkinReadback> readback_skin(std::uint64_t expected_tick, std::size_t mesh_draw);
     kernel::Result<void> capture_bmp(const std::filesystem::path& destination);
     kernel::Result<void> wait_idle();
+    kernel::Result<void> begin_measurement();
+    kernel::Result<Dx12Measurement> end_measurement();
     Dx12Stats stats() const;
     std::vector<kernel::Diagnostic> validation_errors() const;
 

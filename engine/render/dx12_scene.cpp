@@ -12,6 +12,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -102,11 +103,14 @@ D3D12_GPU_DESCRIPTOR_HANDLE gpu_descriptor(ID3D12Device* device, ID3D12Descripto
     return handle;
 }
 
-ComPtr<ID3DBlob> compile(std::string_view source, const char* entry, const char* target)
+ComPtr<ID3DBlob> compile(std::string_view source, const char* entry, const char* target, double& compile_ms)
 {
     ComPtr<ID3DBlob> blob, errors;
-    if (FAILED(D3DCompile(source.data(), source.size(), "maha-scene.hlsl", nullptr, nullptr, entry, target,
-            D3DCOMPILE_ENABLE_STRICTNESS, 0, &blob, &errors))) {
+    const auto start = std::chrono::steady_clock::now();
+    const auto status = D3DCompile(source.data(), source.size(), "maha-scene.hlsl", nullptr, nullptr, entry, target,
+        D3DCOMPILE_ENABLE_STRICTNESS, 0, &blob, &errors);
+    compile_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    if (FAILED(status)) {
         const auto message = errors ? std::string(static_cast<const char*>(errors->GetBufferPointer()),
             errors->GetBufferSize()) : std::string("compile failed");
         fail("E_DX12_SHADER", message, entry);
@@ -315,7 +319,7 @@ void verify_resolve(ID3DBlob* bytecode)
 }
 
 std::shared_ptr<Programs> create_programs(ID3D12Device* device, const RenderGraph& graph, std::string_view source,
-    SceneStyleShaders style)
+    SceneStyleShaders style, double& compile_ms)
 {
     auto result = std::make_shared<Programs>();
     result->graph = validate_scene_graph(graph);
@@ -325,10 +329,10 @@ std::shared_ptr<Programs> create_programs(ID3D12Device* device, const RenderGrap
     if (style.requires_toon) styled.insert(0, "#define MAHA_OBJECT_MASK 1\n");
     if (source.empty()) source = styled;
     const auto color_targets = style.requires_toon ? 3u : 2u;
-    const auto vertex = compile(source, "geometry_vertex", "vs_5_1");
-    const auto pixel = compile(source, "geometry_pixel", "ps_5_1");
-    const auto shadow_vertex = compile(source, "shadow_vertex", "vs_5_1");
-    const auto shadow_pixel = compile(source, "shadow_pixel", "ps_5_1");
+    const auto vertex = compile(source, "geometry_vertex", "vs_5_1", compile_ms);
+    const auto pixel = compile(source, "geometry_pixel", "ps_5_1", compile_ms);
+    const auto shadow_vertex = compile(source, "shadow_vertex", "vs_5_1", compile_ms);
+    const auto shadow_pixel = compile(source, "shadow_pixel", "ps_5_1", compile_ms);
     verify_shader(vertex.Get(), true, true, 0);
     verify_shader(pixel.Get(), false, false, color_targets);
     verify_shader(shadow_vertex.Get(), true, false, 0);
@@ -377,8 +381,8 @@ std::shared_ptr<Programs> create_programs(ID3D12Device* device, const RenderGrap
     resolve_parameters[0].ShaderVisibility = resolve_parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     result->resolve_root = root_signature(device, resolve_parameters, D3D12_ROOT_SIGNATURE_FLAG_NONE);
     const auto resolve_source = shader_with_section(scene_resolve_shader, "// MAHA_RESOLVE_START", "// MAHA_RESOLVE_END", style.resolve);
-    const auto resolve_vs = compile(resolve_source, "resolve_vertex", "vs_5_1");
-    const auto resolve_ps = compile(resolve_source, "resolve_pixel", "ps_5_1");
+    const auto resolve_vs = compile(resolve_source, "resolve_vertex", "vs_5_1", compile_ms);
+    const auto resolve_ps = compile(resolve_source, "resolve_pixel", "ps_5_1", compile_ms);
     verify_resolve(resolve_ps.Get());
     auto resolve = pipeline_desc(result->resolve_root.Get(), resolve_vs.Get(), resolve_ps.Get());
     resolve.NumRenderTargets = 1;
@@ -395,7 +399,7 @@ std::shared_ptr<Programs> create_programs(ID3D12Device* device, const RenderGrap
     skin[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     skin[3].Constants = {0, 0, 1};
     result->skin_root = root_signature(device, skin, D3D12_ROOT_SIGNATURE_FLAG_NONE);
-    const auto skin_cs = compile(scene_skin_shader, "skin", "cs_5_1");
+    const auto skin_cs = compile(scene_skin_shader, "skin", "cs_5_1", compile_ms);
     D3D12_COMPUTE_PIPELINE_STATE_DESC compute{};
     compute.pRootSignature = result->skin_root.Get();
     compute.CS = {skin_cs->GetBufferPointer(), skin_cs->GetBufferSize()};
@@ -753,6 +757,78 @@ void viewport(ID3D12GraphicsCommandList* commands, unsigned width, unsigned heig
     commands->RSSetScissorRects(1, &scissor);
 }
 
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+constexpr std::string_view hud_symbols = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+constexpr std::array<std::array<unsigned char, 7>, hud_symbols.size()> hud_font{{
+    {{14, 17, 19, 21, 25, 17, 14}}, {{4, 12, 4, 4, 4, 4, 14}}, {{14, 17, 1, 2, 4, 8, 31}},
+    {{30, 1, 1, 14, 1, 1, 30}}, {{2, 6, 10, 18, 31, 2, 2}}, {{31, 16, 16, 30, 1, 1, 30}},
+    {{14, 16, 16, 30, 17, 17, 14}}, {{31, 1, 2, 4, 8, 8, 8}}, {{14, 17, 17, 14, 17, 17, 14}},
+    {{14, 17, 17, 15, 1, 1, 14}},
+    {{14, 17, 17, 31, 17, 17, 17}}, {{30, 17, 17, 30, 17, 17, 30}}, {{14, 17, 16, 16, 16, 17, 14}},
+    {{30, 17, 17, 17, 17, 17, 30}}, {{31, 16, 16, 30, 16, 16, 31}}, {{31, 16, 16, 30, 16, 16, 16}},
+    {{14, 17, 16, 23, 17, 17, 14}}, {{17, 17, 17, 31, 17, 17, 17}}, {{14, 4, 4, 4, 4, 4, 14}},
+    {{7, 2, 2, 2, 2, 18, 12}}, {{17, 18, 20, 24, 20, 18, 17}}, {{16, 16, 16, 16, 16, 16, 31}},
+    {{17, 27, 21, 21, 17, 17, 17}}, {{17, 25, 21, 19, 17, 17, 17}}, {{14, 17, 17, 17, 17, 17, 14}},
+    {{30, 17, 17, 30, 16, 16, 16}}, {{14, 17, 17, 17, 21, 18, 13}}, {{30, 17, 17, 30, 20, 18, 17}},
+    {{15, 16, 16, 14, 1, 1, 30}}, {{31, 4, 4, 4, 4, 4, 4}}, {{17, 17, 17, 17, 17, 17, 14}},
+    {{17, 17, 17, 17, 17, 10, 4}}, {{17, 17, 17, 21, 21, 21, 10}}, {{17, 17, 10, 4, 10, 17, 17}},
+    {{17, 17, 10, 4, 4, 4, 4}}, {{31, 1, 2, 4, 8, 16, 31}},
+}};
+
+void record_debug_overlay(ID3D12GraphicsCommandList* commands, D3D12_CPU_DESCRIPTOR_HANDLE target,
+                          unsigned width, unsigned height, const RenderDebugOverlay& overlay)
+{
+    constexpr LONG margin = 8, padding = 6;
+    if (width <= 2 * margin || height <= 2 * margin) return;
+    const LONG scale = width >= 512 ? 2 : 1;
+    const std::array lines{
+        "HP " + std::to_string(overlay.player_hp) + "  ENEMY " + std::to_string(overlay.enemy_hp),
+        "TICK " + std::to_string(overlay.tick) + "  CD " + std::to_string(overlay.cooldown_ticks),
+        "PHASE " + overlay.phase.substr(0, 16),
+    };
+    std::size_t columns = 0;
+    for (const auto& line : lines) columns = std::max(columns, line.size());
+    const auto line_width = static_cast<LONG>(columns) * 6 * scale;
+    const D3D12_RECT panel{margin, margin,
+        std::min(static_cast<LONG>(width) - margin, margin + 2 * padding + line_width),
+        std::min(static_cast<LONG>(height) - margin, margin + 2 * padding + 29 * scale)};
+    constexpr float panel_color[]{0.035F, 0.05F, 0.08F, 1};
+    commands->ClearRenderTargetView(target, panel_color, 1, &panel);
+
+    std::vector<D3D12_RECT> pixels;
+    pixels.reserve(columns * lines.size() * 20);
+    LONG y = panel.top + padding;
+    for (const auto& line : lines) {
+        LONG x = panel.left + padding;
+        for (const auto c : line) {
+            const char letter = c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+            const auto index = hud_symbols.find(letter);
+            if (x >= panel.right) break;
+            if (index != std::string_view::npos) {
+                const auto& glyph = hud_font[index];
+                for (LONG row = 0; row < 7 && y + row * scale < panel.bottom; ++row) {
+                    for (LONG col = 0; col < 5 && x + col * scale < panel.right; ++col) {
+                        if ((glyph[row] & (1u << (4 - col))) == 0) continue;
+                        const auto left = x + col * scale;
+                        const auto top = y + row * scale;
+                        pixels.push_back({left, top, std::min(left + scale, panel.right), std::min(top + scale, panel.bottom)});
+                    }
+                }
+            }
+            x += 6 * scale;
+        }
+        y += 10 * scale;
+    }
+    constexpr float text_color[]{0.87F, 0.94F, 1, 1};
+    // Large rectangle clears can fail fast in the driver when recording the HUD.
+    constexpr std::size_t clear_batch_size = 16;
+    for (std::size_t start = 0; start < pixels.size(); start += clear_batch_size) {
+        const auto count = std::min(clear_batch_size, pixels.size() - start);
+        commands->ClearRenderTargetView(target, text_color, static_cast<UINT>(count), pixels.data() + start);
+    }
+}
+#endif
+
 }
 
 struct Dx12Scene::Work {
@@ -768,6 +844,7 @@ struct Dx12Scene::Work {
 
 struct Dx12Scene::State {
     explicit State(ID3D12Device* device) : device(device) {}
+    double shader_compile_ms{};
 
     ID3D12Device* device;
     std::optional<Targets> targets;
@@ -895,12 +972,13 @@ void Dx12Scene::resize(unsigned width, unsigned height)
 
 void Dx12Scene::install(const RenderGraph& graph, std::string_view shader, SceneStyleShaders style)
 {
-    auto candidate = create_programs(state_->device, graph, shader, style);
+    auto candidate = create_programs(state_->device, graph, shader, style, state_->shader_compile_ms);
     state_->programs = std::move(candidate);
     ++state_->generation;
 }
 
 std::uint64_t Dx12Scene::pipeline_generation() const noexcept { return state_->generation; }
+double Dx12Scene::shader_compile_ms() const noexcept { return state_->shader_compile_ms; }
 
 std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapshot)
 {
@@ -1091,7 +1169,8 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
 }
 
 void Dx12Scene::record(const Work& work, ID3D12GraphicsCommandList* commands, ID3D12Resource* sdr,
-                       D3D12_CPU_DESCRIPTOR_HANDLE sdr_view, ID3D12Resource* swap_buffer)
+                       D3D12_CPU_DESCRIPTOR_HANDLE sdr_view, ID3D12Resource* swap_buffer,
+                       [[maybe_unused]] const contracts::RenderDebugOverlay* overlay)
 {
     ID3D12DescriptorHeap* heaps[]{work.srvs.Get(), work.samplers.Get()};
     commands->SetDescriptorHeaps(2, heaps);
@@ -1101,7 +1180,12 @@ void Dx12Scene::record(const Work& work, ID3D12GraphicsCommandList* commands, ID
         else if (pass.name == "skin") state_->record_skin(work, commands);
         else if (pass.name == "shadow") state_->record_geometry(work, commands, true);
         else if (pass.name == "geometry") state_->record_geometry(work, commands, false);
-        else if (pass.name == "resolve") state_->record_resolve(work, commands, sdr_view);
+        else if (pass.name == "resolve") {
+            state_->record_resolve(work, commands, sdr_view);
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+            if (overlay) record_debug_overlay(commands, sdr_view, state_->targets->width, state_->targets->height, *overlay);
+#endif
+        }
         else if (pass.name == "present") commands->CopyResource(swap_buffer, sdr);
     }
     state_->barriers(work, commands, work.programs->graph.final_transitions, sdr, swap_buffer);

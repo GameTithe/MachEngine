@@ -12,6 +12,8 @@
 
 #include "engine/render/dx12_scene.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -88,6 +90,19 @@ std::string to_utf8(const wchar_t* value)
     return result;
 }
 
+std::optional<std::string> driver_version(IDXGIAdapter& adapter)
+{
+    LARGE_INTEGER version{};
+    if (FAILED(adapter.CheckInterfaceSupport(__uuidof(IDXGIDevice), &version)) || version.QuadPart == 0) return {};
+    const auto bits = static_cast<std::uint64_t>(version.QuadPart);
+    std::string text;
+    for (const auto shift : {48, 32, 16, 0}) {
+        if (!text.empty()) text.push_back('.');
+        text += std::to_string((bits >> shift) & 0xFFFF);
+    }
+    return text;
+}
+
 void validate_extent(unsigned width, unsigned height)
 {
     if (!width || !height || width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
@@ -127,12 +142,14 @@ D3D12_RESOURCE_BARRIER transition(ID3D12Resource* resource, D3D12_RESOURCE_STATE
     return barrier;
 }
 
-ComPtr<ID3DBlob> compile(std::string_view shader, const char* entry, const char* profile)
+ComPtr<ID3DBlob> compile(std::string_view shader, const char* entry, const char* profile, double& compile_ms)
 {
     ComPtr<ID3DBlob> bytecode, errors;
+    const auto start = std::chrono::steady_clock::now();
     const auto result = D3DCompile(shader.data(), shader.size(), "maha-primitives.hlsl", nullptr,
                                    nullptr, entry, profile, D3DCOMPILE_ENABLE_STRICTNESS, 0,
                                    &bytecode, &errors);
+    compile_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     if (FAILED(result)) {
         const auto details = errors ? std::string(static_cast<const char*>(errors->GetBufferPointer()),
                                                   errors->GetBufferSize()) : hresult_text(result);
@@ -225,6 +242,13 @@ struct Dx12Renderer::State {
         ComPtr<ID3D12GraphicsCommandList> commands;
         UINT64 fence{};
         std::shared_ptr<Dx12Scene::Work> scene_resources;
+        std::uint64_t measured_submission{};
+    };
+    struct Timing {
+        ComPtr<ID3D12QueryHeap> queries;
+        ComPtr<ID3D12Resource> readback;
+        UINT64 frequency{};
+        Dx12Measurement data;
     };
     struct PublishedScene {
         Frame* frame;
@@ -236,6 +260,7 @@ struct Dx12Renderer::State {
     };
 
     ComPtr<ID3D12Device> device;
+    ComPtr<IDXGIAdapter3> memory_adapter;
     ComPtr<IDXGISwapChain3> swap_chain;
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12Fence> fence;
@@ -252,6 +277,9 @@ struct Dx12Renderer::State {
     bool styled_scene{};
     std::optional<PublishedScene> published_scene;
     std::optional<SkinTransfer> pending_skin_transfer;
+    std::optional<Timing> timing;
+    std::optional<std::string> driver;
+    double shader_compile_ms{};
     HANDLE event{};
     UINT64 fence_number{};
     unsigned width{};
@@ -306,6 +334,8 @@ struct Dx12Renderer::State {
             if (descriptor.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
             if (SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))) {
                 metrics.adapter = to_utf8(descriptor.Description);
+                driver = driver_version(*adapter.Get());
+                static_cast<void>(adapter.As(&memory_adapter));
                 break;
             }
         }
@@ -401,8 +431,8 @@ struct Dx12Renderer::State {
 
     void create_pipeline(std::string_view shader)
     {
-        const auto vertex = compile(shader, "vertex_main", "vs_5_1");
-        const auto pixel = compile(shader, "pixel_main", "ps_5_1");
+        const auto vertex = compile(shader, "vertex_main", "vs_5_1", shader_compile_ms);
+        const auto pixel = compile(shader, "pixel_main", "ps_5_1", shader_compile_ms);
 
         D3D12_ROOT_PARAMETER uniform{};
         uniform.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
@@ -507,6 +537,76 @@ struct Dx12Renderer::State {
 
     void flush() { wait(signal()); }
 
+    void sample_memory()
+    {
+        if (!timing || !memory_adapter) return;
+        DXGI_QUERY_VIDEO_MEMORY_INFO sample{};
+        if (SUCCEEDED(memory_adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &sample))) {
+            timing->data.local_memory_available = true;
+            timing->data.local_memory_peak_bytes = std::max(timing->data.local_memory_peak_bytes, sample.CurrentUsage);
+        }
+    }
+
+    void begin_measurement()
+    {
+        check_thread();
+        if (timing) fail("E_DX12_MEASUREMENT", "GPU measurement is already active");
+        Timing candidate;
+        check(queue->GetTimestampFrequency(&candidate.frequency), "read GPU timestamp frequency", device.Get(), "E_DX12_MEASUREMENT");
+        if (!candidate.frequency) fail("E_DX12_MEASUREMENT", "GPU timestamp frequency is zero");
+        const D3D12_QUERY_HEAP_DESC queries{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, frame_count * 2, 0};
+        check(device->CreateQueryHeap(&queries, IID_PPV_ARGS(&candidate.queries)),
+              "create GPU timestamp queries", device.Get(), "E_DX12_MEASUREMENT");
+        candidate.readback = resource(D3D12_HEAP_TYPE_READBACK, buffer_description(queries.Count * sizeof(UINT64)),
+            D3D12_RESOURCE_STATE_COPY_DEST, nullptr, "E_DX12_MEASUREMENT");
+        timing.emplace(std::move(candidate));
+        sample_memory();
+    }
+
+    unsigned first_query(const Frame& frame) const
+    {
+        return 2 * static_cast<unsigned>(&frame - frames.data());
+    }
+
+    void collect_timing(Frame& frame)
+    {
+        if (!timing || !frame.measured_submission) return;
+        // Each readback slot is read only after its frame's submission fence has completed.
+        std::array<UINT64, 2> ticks{};
+        const auto offset = first_query(frame) * sizeof(UINT64);
+        const D3D12_RANGE range{offset, offset + sizeof(ticks)};
+        void* mapped{};
+        const auto& readback = timing->readback;
+        check(readback->Map(0, &range, &mapped), "map GPU timestamp results", device.Get(), "E_DX12_MEASUREMENT");
+        const MappedReadback view{readback.Get(), static_cast<const std::byte*>(mapped)};
+        std::memcpy(ticks.data(), view.data + offset, sizeof(ticks));
+        if (ticks[1] < ticks[0]) fail("E_DX12_MEASUREMENT", "GPU timestamp pair is out of order");
+        const auto elapsed_ms = static_cast<double>(ticks[1] - ticks[0]) * 1000.0 / timing->frequency;
+        timing->data.frames.push_back({frame.measured_submission, elapsed_ms});
+        frame.measured_submission = 0;
+    }
+
+    void record_start_timestamp(Frame& frame)
+    {
+        if (timing) frame.commands->EndQuery(timing->queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, first_query(frame));
+    }
+
+    Dx12Measurement end_measurement()
+    {
+        check_thread();
+        if (!timing) fail("E_DX12_MEASUREMENT", "GPU measurement is not active");
+        flush();
+        for (auto& frame : frames) collect_timing(frame);
+        sample_memory();
+        auto result = std::move(timing->data);
+        timing.reset();
+        std::ranges::sort(result.frames, {}, &Dx12GpuFrame::submitted_frame);
+        result.shader_compile_ms = shader_compile_ms + (scene ? scene->shader_compile_ms() : 0.0);
+        result.adapter = metrics.adapter;
+        result.driver = driver;
+        return result;
+    }
+
     void resize(unsigned w, unsigned h)
     {
         check_thread();
@@ -573,11 +673,13 @@ struct Dx12Renderer::State {
         const auto draws = prepare(snapshot);
         auto& frame = frames[swap_chain->GetCurrentBackBufferIndex()];
         wait(frame.fence);
+        collect_timing(frame);
         if (frame.fence) ++metrics.allocator_reuses;
         frame.scene_resources.reset();
         check(frame.allocator->Reset(), "reset frame allocator", device.Get());
         auto* commands = frame.commands.Get();
         check(commands->Reset(frame.allocator.Get(), pipeline.Get()), "reset frame list", device.Get());
+        record_start_timestamp(frame);
         const auto rtv = views->GetCPUDescriptorHandleForHeapStart();
         const auto dsv = depth_view->GetCPUDescriptorHandleForHeapStart();
         const D3D12_VIEWPORT viewport{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
@@ -625,12 +727,14 @@ struct Dx12Renderer::State {
         auto work = backend.prepare(snapshot);
         auto& frame = frames[swap_chain->GetCurrentBackBufferIndex()];
         wait(frame.fence);
+        collect_timing(frame);
         if (frame.fence) ++metrics.allocator_reuses;
         frame.scene_resources = std::move(work);
         check(frame.allocator->Reset(), "reset scene allocator", device.Get());
         check(frame.commands->Reset(frame.allocator.Get(), nullptr), "reset scene command list", device.Get());
+        record_start_timestamp(frame);
         backend.record(*frame.scene_resources, frame.commands.Get(), color.Get(),
-            views->GetCPUDescriptorHandleForHeapStart(), frame.back_buffer.Get());
+            views->GetCPUDescriptorHandleForHeapStart(), frame.back_buffer.Get(), snapshot.overlay ? &*snapshot.overlay : nullptr);
         submit(frame, vsync);
         published_scene = PublishedScene{&frame, snapshot.tick};
         ++metrics.scene_frames;
@@ -645,11 +749,21 @@ struct Dx12Renderer::State {
 
     void submit(Frame& frame, bool vsync)
     {
+        if (timing) {
+            const auto first = first_query(frame);
+            frame.commands->EndQuery(timing->queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, first + 1);
+            frame.commands->ResolveQueryData(timing->queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, first, 2,
+                timing->readback.Get(), first * sizeof(UINT64));
+        }
         execute(frame.commands.Get());
         const auto presented = swap_chain->Present(vsync ? 1 : 0, 0);
         frame.fence = signal();
         check(presented, "Present", device.Get());
         ++metrics.submitted_frames;
+        if (timing) {
+            frame.measured_submission = metrics.submitted_frames;
+            sample_memory();
+        }
         has_image = true;
     }
 
@@ -821,6 +935,19 @@ Result<void> Dx12Renderer::wait_idle()
         state_->check_thread();
         state_->flush();
     });
+}
+
+Result<void> Dx12Renderer::begin_measurement()
+{
+    return attempt(state_->stopped, [&] { state_->begin_measurement(); });
+}
+
+Result<Dx12Measurement> Dx12Renderer::end_measurement()
+{
+    Dx12Measurement measurement;
+    const auto status = attempt(state_->stopped, [&] { measurement = state_->end_measurement(); });
+    if (!status) return std::unexpected(status.error());
+    return measurement;
 }
 
 Dx12Stats Dx12Renderer::stats() const
