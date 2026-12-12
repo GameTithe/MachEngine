@@ -1,4 +1,5 @@
 
+#include "engine/modules/resolver.hpp"
 #include "engine/script/api_registry.hpp"
 #include "engine/script/runtime.hpp"
 #include "engine/world/world.hpp"
@@ -56,6 +57,10 @@ void verify_registry()
 {
     const auto surface = take(script::build_api_surface(selected));
     check(surface.sha256.size() == 64 && surface.metadata["sha256"] == surface.sha256, "invalid API hash");
+    auto metadata = surface.metadata;
+    metadata.erase("sha256");
+    check(modules::sha256(metadata.dump() + "\n" + surface.declarations) == surface.sha256,
+        "API hash did not cover both generated outputs");
     const auto reverse = std::array{selected[1], selected[0]};
     check(take(script::build_api_surface(reverse)).sha256 == surface.sha256, "module order changed metadata hash");
     check(surface.metadata["functions"].size() == 5, "native registration surface is incomplete");
@@ -63,6 +68,9 @@ void verify_registry()
     const auto limited = take(script::build_api_surface(no_world));
     check(limited.metadata["functions"].size() == 1, "unselected world appeared in API metadata");
     check(limited.declarations.find("move:") == std::string::npos, "unselected world appeared in type declarations");
+    const auto empty = take(script::build_api_surface({}));
+    check(empty.metadata["functions"].empty() && empty.declarations.find("Entity") == std::string::npos,
+        "empty selection exposed native bindings");
 }
 
 void verify_analysis(const world::AuthoringWorld& authoring)

@@ -1,7 +1,14 @@
 #include "engine/modules/catalog.hpp"
 #include "engine/modules/module_host.hpp"
 
+#ifdef MAHA_PLAYER_HAS_LUAU
+#include "engine/script/api_registry.hpp"
+#endif
+
+#include <algorithm>
 #include <iostream>
+#include <string_view>
+#include <utility>
 
 int wmain(int argc, wchar_t** argv)
 try {
@@ -11,13 +18,35 @@ try {
     const auto modules = lock.at("activation_order").get<std::vector<std::string>>();
     ModuleHost host{linked_modules()};
     const bool started = host.start(modules);
-    const bool inspected = started && host.invoke("foundation.lifecycle");
+    constexpr std::string_view luau_module = "maha.script.luau";
+    const bool has_luau = std::ranges::find(modules, luau_module) != modules.end();
+    const bool inspected = started && (has_luau
+        ? host.invoke(host.owner_of(luau_module), "script.runtime")
+        : host.invoke("foundation.lifecycle"));
+
+    Json result{{"activation_order", modules}, {"service_invoked", inspected}};
+    if (started && has_luau) {
+#ifdef MAHA_PLAYER_HAS_LUAU
+        if (!inspected) throw std::runtime_error("Selected Luau service could not be invoked");
+        auto surface = maha::script::build_api_surface(modules);
+        if (!surface) {
+            const auto& error = surface.error();
+            throw std::runtime_error(error.code + " " + error.path + ": " + error.message);
+        }
+        result["api"] = std::move(surface->metadata);
+        result["api_sha256"] = std::move(surface->sha256);
+        result["api_declarations"] = std::move(surface->declarations);
+#else
+        throw std::runtime_error("The selected Player cannot export the Luau API");
+#endif
+    }
     host.stop();
     auto events = Json::array();
     for (const auto& entry : host.trace()) {
         events.push_back({{"module", entry.module}, {"event", lifecycle_name(entry.event)}, {"detail", entry.detail}});
     }
-    std::cout << Json{{"activation_order", modules}, {"service_invoked", inspected}, {"lifecycle", events}}.dump() << '\n';
+    result["lifecycle"] = std::move(events);
+    std::cout << result.dump() << '\n';
     return started ? 0 : 1;
 }
 catch (const std::exception& error) {

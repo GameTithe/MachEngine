@@ -14,6 +14,7 @@
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <system_error>
 #include <vector>
 
 namespace maha::commands {
@@ -229,6 +230,22 @@ Json run_player(const fs::path& project, const modules::Catalog& catalog)
     std::cerr << "Running the selected Win32 Player\n";
     require_success(artifact, {selected_lock.native()}, root, log, error_log);
     auto result = Json::parse(read_all(log));
+    if (result.contains("api_declarations")) {
+        const auto declarations = build_dir / ("api-" + run_id + ".d.luau");
+        const auto metadata = build_dir / ("api-" + run_id + ".json");
+        const auto& declaration_bytes = result.at("api_declarations").get_ref<const std::string&>();
+        const auto metadata_bytes = result.at("api").dump(2) + '\n';
+        modules::replace_file_atomically(metadata, metadata_bytes);
+        try {
+            modules::replace_file_atomically(declarations, declaration_bytes);
+        } catch (...) {
+            std::error_code ignored;
+            fs::remove(metadata, ignored);
+            throw;
+        }
+        result.erase("api_declarations");
+        result["api_files"] = {{"metadata", path_text(metadata)}, {"types", path_text(declarations)}};
+    }
     result["run_log"] = path_text(log);
     result["run_diagnostics"] = path_text(error_log);
     result["revision"] = revision;
