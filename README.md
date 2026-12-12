@@ -35,3 +35,17 @@ if ($planReply.status -ne 'succeeded') { throw ($planReply.diagnostics | Convert
 $planReply.result | ConvertTo-Json -Depth 64 | Set-Content -Encoding UTF8 'out/change.plan.json'
 & $maha change apply --project 'out/demo' --plan 'out/change.plan.json' --request-id 'demo-change-1' --json
 ```
+
+## Codex 제공자 검증
+
+개발 중 AI 변경 제안을 검증하려면 Codex CLI에 ChatGPT 계정으로 로그인합니다. 기본 모델은 `gpt-6-luna`이며, `MAHA_CODEX_MODEL`로 계정에서 사용할 수 있는 다른 Codex 모델을 선택할 수 있습니다. CLI 자동 검색을 쓸 수 없는 환경에서는 `MAHA_CODEX_EXECUTABLE`에 설치된 네이티브 실행 파일의 절대 경로를 지정합니다.
+
+```powershell
+codex login status
+npm --prefix tools/agent ci
+npm --prefix tools/agent run check
+npm --prefix tools/agent test
+npm --prefix tools/agent run test:live
+```
+
+실제 검증은 로그인한 계정의 Codex 사용량을 사용합니다. 검증 로그에는 작업 ID, Codex 스레드 ID, 선택 모델, 소요 시간과 토큰 사용량이 기록됩니다.
