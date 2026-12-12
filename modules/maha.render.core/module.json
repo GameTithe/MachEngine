@@ -43,7 +43,8 @@
   },
   "tests": [
     "T-M1-07",
-    "T-M1-12"
+    "T-M1-12",
+    "T-M2-06"
   ],
   "implementation_status": "implemented"
 }

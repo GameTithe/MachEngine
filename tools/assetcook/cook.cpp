@@ -15,9 +15,6 @@ using modules::Json;
 namespace fs = std::filesystem;
 
 constexpr std::uintmax_t max_source_bytes = 64 * 1024 * 1024;
-constexpr std::uintmax_t max_metadata_bytes = 128 * 1024 * 1024;
-constexpr std::uintmax_t max_ready_bytes = 64 * 1024;
-constexpr std::uintmax_t max_pixels_bytes = 128 * 1024 * 1024;
 
 [[noreturn]] void fail(std::string_view code, const fs::path& path, std::string_view message)
 {
@@ -277,11 +274,7 @@ Json roundtrip_scene(const fs::path& project, const fs::path& source)
     const world::AssetResolver available = [&](const kernel::Uuid& asset) {
         const auto id = asset.str();
         if (const auto found = records.find(id); found != records.end()) return found->second;
-        if (!fs::exists(cache.record(id))) return records.emplace(id, false).first->second;
-        const auto ready = read_record(cache, id);
-        verify_object(cache.objects / ready.at("key").get<std::string>(), ready.at("asset_sha256").get<std::string>(),
-            ready.at("pixels_sha256").get<std::string>());
-        return records.emplace(id, true).first->second;
+        return records.emplace(id, read_ready_asset(cache.root, asset).has_value()).first->second;
     };
     const auto scene = world::AuthoringWorld::load(scene_path, available);
     if (!scene) throw modules::ValidationError(scene.error().code, scene.error().path, scene.error().message);

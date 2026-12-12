@@ -1,2 +1,2 @@
 add_library(MahaModule_maha_drender_dcore STATIC render_core.cpp)
-target_link_libraries(MahaModule_maha_drender_dcore PRIVATE maha_module_host)
+target_link_libraries(MahaModule_maha_drender_dcore PUBLIC maha_render_graph PRIVATE maha_module_host)

@@ -1,4 +1,5 @@
 #include "apps/player/primitive_session.hpp"
+#include "apps/player/asset_render_session.hpp"
 
 #include "engine/kernel/fixed_clock.hpp"
 #include "engine/platform/win32/window.hpp"
@@ -55,6 +56,8 @@ namespace fs = std::filesystem;
 using modules::Json;
 using modules::ValidationError;
 
+constexpr std::string_view movement_cube = "10000000-0000-4000-8000-000000000001";
+
 template<class T>
 T require(kernel::Result<T> result)
 {
@@ -79,7 +82,7 @@ script::ModuleSource movement_source(double speed)
     code.imbue(std::locale::classic());
     code.precision(17);
     code << "--!strict\n"
-         << "local cube = maha.entity(\"10000000-0000-4000-8000-000000000001\")\n"
+         << "local cube = maha.entity(\"" << movement_cube << "\")\n"
          << "local movement_speed = " << speed << "\n"
          << "return {\n"
          << "  fixed_update = function(dt: number)\n"
@@ -455,7 +458,9 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     if (!std::isfinite(speed) || speed < 0.01 || speed > 32 || tick_limit > 36000) {
         throw ValidationError("E_SETTINGS", "movement_speed/ticks", "Invalid primitive test settings");
     }
-    const auto authoring = require(world::AuthoringWorld::load(scene));
+    const auto project_root = request.contains("asset_project") ? path_from(request, "asset_project", request_directory) : request_directory;
+    AssetRenderSession assets(project_root, host);
+    const auto authoring = require(world::AuthoringWorld::load(scene, [&](const kernel::Uuid& id) { return assets.ensure_loaded(id); }));
     std::unique_ptr<world::PlayWorld> render_world;
     world::PlayWorld* play = nullptr;
     const bool has_character = authoring.has_character_motors();
@@ -487,7 +492,7 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
         play = render_world.get();
     }
     std::vector<script::ModuleSource> sources;
-    if (!has_character) sources.push_back(movement_source(speed));
+    if (!has_character && play->resolve(require(kernel::Uuid::parse(movement_cube)))) sources.push_back(movement_source(speed));
     auto script = require(script::Runtime::create(*play, sources, activated));
     require(script->start());
 
@@ -547,6 +552,7 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #endif
             auto snapshot = require(play->capture(clock.ticks(), revision,
                 static_cast<double>(display->width) / display->height));
+            assets.append_mesh_draws(snapshot);
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
             if (character && character->camera_view) {
                 snapshot.view_projection = character->camera_view->sample.unjittered_view_projection;
@@ -562,9 +568,15 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                 for (const auto& draw : snapshot.draws) {
                     draws.push_back({{"mesh", draw.mesh}, {"world", draw.world.rows}, {"color", draw.color}});
                 }
+                auto imported = Json::array();
+                for (const auto& draw : snapshot.mesh_draws) {
+                    imported.push_back({{"content_id", draw.asset->content_id}, {"primitive", draw.primitive},
+                        {"world", draw.world.rows}, {"palette_joints", draw.pose ? draw.pose->joint_palette.size() : 0}});
+                }
                 captured_snapshot = {{"tick", snapshot.tick}, {"world_epoch", snapshot.world_epoch},
                     {"project_revision", snapshot.project_revision}, {"view_projection", snapshot.view_projection.rows},
                     {"draws", std::move(draws)}};
+                if (!imported.empty()) captured_snapshot["mesh_draws"] = std::move(imported);
             }
         } else if (!headless) {
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
@@ -588,6 +600,10 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
         const auto stats = display->renderer.stats();
         result["gpu"] = {{"adapter", stats.adapter}, {"submitted_frames", stats.submitted_frames},
                          {"debug_layer", stats.debug_layer}, {"errors", errors.size()}};
+        if (stats.scene_frames != 0) {
+            result["gpu"]["shared_scene"] = {{"frames", stats.scene_frames}, {"skinned_draws", stats.skinned_draws},
+                {"pipeline_generation", stats.pipeline_generation}};
+        }
         if (!errors.empty()) throw ValidationError(errors.front().code, errors.front().path, errors.front().message);
     }
     if (capture) {

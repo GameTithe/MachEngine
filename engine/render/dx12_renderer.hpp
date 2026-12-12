@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/contracts/render_snapshot.hpp"
+#include "engine/render/render_graph.hpp"
 
 #include <filesystem>
 #include <memory>
@@ -18,6 +19,9 @@ struct Dx12Stats {
     std::uint64_t completed_fence{};
     bool debug_layer{};
     bool suspended{};
+    std::uint64_t scene_frames{};
+    std::uint64_t skinned_draws{};
+    std::uint64_t pipeline_generation{};
 };
 
 class Dx12Renderer {
@@ -30,6 +34,7 @@ public:
 
     kernel::Result<void> resize(unsigned width, unsigned height);
     kernel::Result<void> draw(const contracts::RenderSnapshot& snapshot, bool vsync = true);
+    kernel::Result<void> install_scene_pipeline(const RenderGraph& graph, std::string_view shader = {});
     kernel::Result<void> capture_bmp(const std::filesystem::path& destination);
     kernel::Result<void> wait_idle();
     Dx12Stats stats() const;

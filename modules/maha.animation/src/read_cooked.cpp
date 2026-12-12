@@ -129,7 +129,8 @@ kernel::Result<Rig> Rig::from_cooked(const json& asset, std::size_t skin_index)
 {
     try {
         Rig result;
-        result.skeleton_ = skeleton(animation(asset));
+        // Cooked skins that predate clips still supply a bind pose.
+        if (asset.contains("animation")) result.skeleton_ = skeleton(animation(asset));
         const auto& nodes = asset.at("nodes");
         require(nodes.is_array() && !nodes.empty() && nodes.size() <= max_nodes, "Invalid cooked node table");
         std::vector<std::vector<std::size_t>> children(nodes.size());

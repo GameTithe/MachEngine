@@ -33,7 +33,8 @@
     "state": "session"
   },
   "tests": [
-    "T-M1-07"
+    "T-M1-07",
+    "T-M2-06"
   ],
   "implementation_status": "implemented"
 }

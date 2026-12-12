@@ -1,5 +1,6 @@
 #include "engine/platform/win32/window.hpp"
 #include "engine/render/dx12_renderer.hpp"
+#include "engine/render/dx12_scene_shaders.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -302,10 +303,128 @@ void verify_device_loss()
             "renderer could not render again on the same adapter after teardown");
 }
 
+RenderSnapshot asset_scene(unsigned width, unsigned height)
+{
+    using namespace maha::contracts;
+    auto asset = std::make_shared<RenderAsset>();
+    asset->content_id = "fixture.scene-static-and-skinned";
+    asset->textures = {
+        {true, {{2, 2, {255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255}}, {1, 1, {255, 0, 0, 255}}}},
+        {true, {{1, 1, {0, 255, 0, 255}}}},
+    };
+    RenderMaterial red;
+    red.base_color_texture = RenderTextureBinding{0, 0};
+    red.double_sided = true;
+    RenderMaterial green = red;
+    green.base_color_texture = RenderTextureBinding{1, 1};
+    green.alpha_mask = true;
+    asset->materials = {red, green};
+    RenderPrimitive triangle;
+    triangle.vertices = {{{0, -0.32F, -0.33F}}, {{0, 0.32F, -0.33F}}, {{0, 0, 0.33F}}};
+    triangle.indices = {0, 1, 2};
+    asset->primitives.push_back(triangle);
+    triangle.material = 1;
+    triangle.skinned = true;
+    for (auto& vertex : triangle.vertices) vertex.weights[0] = 1;
+    asset->primitives.push_back(std::move(triangle));
+    auto pose = std::make_shared<RenderPose>();
+    pose->tick = 10;
+    pose->joint_palette.push_back(checked(maha::kernel::local_matrix(Transform{{0, 0.60, 0}})));
+
+    auto snapshot = scene(width, height);
+    snapshot.draws.clear();
+    snapshot.tick = pose->tick;
+    snapshot.mesh_draws = {
+        {asset, 0, item("unused", {2, -0.60, 0}, 1, {}).world},
+        {asset, 1, item("unused", {2, 0, 0}, 1, {}).world, pose},
+    };
+    return snapshot;
 }
 
-int main()
+void verify_scene_graph()
+{
+    using namespace maha::render;
+    auto window = checked(Window::create(L"MachEngine DX12 asset graph", 420, 300, false));
+    const auto hwnd = static_cast<HWND>(window.native_handle());
+    const auto [width, height] = client_size(hwnd);
+    auto renderer = checked(Dx12Renderer::create(hwnd, width, height, true));
+    const auto graph = scene_render_graph();
+    auto snapshot = asset_scene(width, height);
+    checked(renderer.draw(snapshot, false));
+    checked(renderer.capture_bmp("dx12-asset-scene.bmp"));
+    const auto before = read_bmp("dx12-asset-scene.bmp", width, height);
+    unsigned red_pixels{}, right_green_pixels{};
+    for (unsigned y = 0; y < height; ++y) {
+        for (unsigned x = 0; x < width; ++x) {
+            const auto [red, green, blue] = before.at(x, y);
+            if (x < width / 2 && red > 80 && green < 10 && blue < 10) ++red_pixels;
+            if (x > width / 2 && green > 80 && red < 10 && blue < 10) ++right_green_pixels;
+        }
+    }
+    require(red_pixels > 100 && right_green_pixels > 100, "Textured static and GPU-skinned geometry did not reach their expected screen regions");
+
+    const auto serial = renderer.stats().pipeline_generation;
+    auto bad_graph = graph;
+    bad_graph.passes[0].after.push_back("present");
+    const auto cycle = renderer.install_scene_pipeline(bad_graph);
+    require(!cycle && cycle.error().code == "E_RENDER_GRAPH_CYCLE", "Scene accepted a cyclic pipeline candidate");
+    const auto failed_compile = renderer.install_scene_pipeline(graph, "invalid shader");
+    require(!failed_compile && failed_compile.error().code == "E_DX12_SHADER", "Scene accepted a shader compile failure");
+    std::string wrong_layout(scene_shader);
+    wrong_layout.replace(wrong_layout.find("row_major"), sizeof("row_major") - 1, "column_major");
+    const auto failed_layout = renderer.install_scene_pipeline(graph, wrong_layout);
+    require(!failed_layout && failed_layout.error().code == "E_DX12_SHADER_LAYOUT", "Scene accepted a transposed layout candidate");
+    auto excessive = snapshot;
+    excessive.mesh_draws.resize(257, snapshot.mesh_draws.front());
+    const auto failed_capacity = renderer.draw(excessive, false);
+    require(!failed_capacity && failed_capacity.error().code == "E_RENDER_DESCRIPTORS", "Scene accepted a descriptor overflow");
+    auto stale = snapshot;
+    ++stale.tick;
+    const auto failed_pose = renderer.draw(stale, false);
+    require(!failed_pose && failed_pose.error().code == "E_RENDER_PALETTE", "Scene accepted a stale pose palette");
+    checked(renderer.capture_bmp("dx12-asset-retained.bmp"));
+    require(renderer.stats().pipeline_generation == serial
+        && read_bmp("dx12-asset-retained.bmp", width, height).pixels == before.pixels,
+        "Rejected graph, shader or frame modified the last valid GPU output");
+    checked(renderer.draw(snapshot, false));
+    checked(renderer.install_scene_pipeline(graph, {}));
+    require(renderer.stats().pipeline_generation == serial + 1, "Valid pipeline did not replace active scene generation");
+
+    for (unsigned i = 0; i < 3; ++i) {
+        checked(renderer.resize(0, 0));
+        const auto frames = renderer.stats().submitted_frames;
+        checked(renderer.draw(snapshot, false));
+        require(renderer.stats().suspended && renderer.stats().submitted_frames == frames, "Zero extent did not suspend the scene graph");
+        require(SetWindowPos(hwnd, nullptr, 0, 0, 440 + i * 16, 320 + i * 12, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE),
+            "Resize test window could not change its extent");
+        checked(window.pump());
+        const auto [w, h] = client_size(hwnd);
+        checked(renderer.resize(w, h));
+        snapshot = asset_scene(w, h);
+        checked(renderer.draw(snapshot, false));
+        checked(renderer.draw(snapshot, false));
+        checked(renderer.capture_bmp("dx12-asset-resized.bmp"));
+        require(!read_bmp("dx12-asset-resized.bmp", w, h).pixels.empty(), "Resized scene output was not readable");
+    }
+    checked(renderer.wait_idle());
+    const auto stats = renderer.stats();
+    const auto errors = renderer.validation_errors();
+    if (!errors.empty()) throw std::runtime_error(errors.front().message);
+    require(stats.scene_frames == 8 && stats.skinned_draws == 8 && stats.resize_count == 3 && stats.debug_layer
+        && stats.completed_fence == stats.signaled_fences, "Scene submission, resize or fence evidence is incomplete");
+    std::cout << stats.adapter << ", scene_frames=" << stats.scene_frames << ", skinned_draws=" << stats.skinned_draws
+              << ", resizes=" << stats.resize_count << ", ERROR/CORRUPTION=" << errors.size()
+              << ", static_pixels=" << red_pixels << ", skinned_pixels=" << right_green_pixels << '\n';
+}
+
+}
+
+int main(int argc, char** argv)
 try {
+    if (argc == 2 && std::string_view(argv[1]) == "--scene-graph") {
+        verify_scene_graph();
+        return 0;
+    }
     verify_hardware_rendering();
     verify_device_loss();
     return 0;

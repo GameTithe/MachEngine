@@ -1,5 +1,6 @@
 #include "engine/commands/launch.hpp"
 
+#include "engine/assets/ready.hpp"
 #include "engine/commands/journal.hpp"
 #include "engine/kernel/kernel.hpp"
 #include "engine/modules/resolver.hpp"
@@ -370,7 +371,8 @@ Json primitive_request(const fs::path& root, const ProjectSnapshot& project, con
     if (!std::isfinite(speed) || speed < 0.01 || speed > 32.0) {
         throw ValidationError("E_SETTINGS", "/settings/movement_speed", "Expected a number from 0.01 to 32");
     }
-    Json request{{"scene", path_text(scene)}, {"revision", project.revision}, {"movement_speed", speed},
+    Json request{{"scene", path_text(scene)}, {"asset_project", path_text(root)},
+                 {"revision", project.revision}, {"movement_speed", speed},
                  {"ticks", options.ticks}, {"headless", options.headless}, {"gpu_debug", options.gpu_debug}};
     if (!options.capture.empty()) request["capture"] = path_text(fs::absolute(options.capture));
     return request;
@@ -381,9 +383,14 @@ fs::path request_scene(const Json& request)
     return fs::u8path(request.at("scene").get_ref<const std::string&>());
 }
 
-void validate_scene(const fs::path& scene)
+void validate_scene(const fs::path& scene, const fs::path& asset_project)
 {
-    const auto authored = world::AuthoringWorld::load(scene);
+    std::map<std::string, bool> ready;
+    const auto authored = world::AuthoringWorld::load(scene, [&](const kernel::Uuid& asset) {
+        auto [entry, inserted] = ready.try_emplace(asset.str(), false);
+        if (inserted) entry->second = assets::read_ready_asset(asset_project, asset).has_value();
+        return entry->second;
+    });
     if (!authored) {
         const auto& error = authored.error();
         throw ValidationError(error.code, error.path, error.message);
@@ -433,7 +440,7 @@ Json build_player(const fs::path& project, const modules::Catalog& catalog, std:
     const auto root = fs::absolute(project);
     const auto primitive = lock.at("project_profile") == "foundation.primitive";
     const auto scene = primitive ? request_scene(primitive_request(root, active, {})) : fs::path{};
-    if (primitive) validate_scene(scene);
+    if (primitive) validate_scene(scene, root);
     const auto toolchain_file = source_root / "toolchain.lock.json";
     const auto toolchain = read_all(toolchain_file);
     const auto toolchain_hash = modules::sha256(toolchain);
@@ -455,7 +462,7 @@ Json build_player(const fs::path& project, const modules::Catalog& catalog, std:
     if (modules::sha256(read_all(toolchain_file)) != toolchain_hash) {
         throw ValidationError("E_BUILD_STALE", path_text(toolchain_file), "Toolchain changed during the build");
     }
-    if (primitive) validate_scene(request_scene(primitive_request(root, active, {})));
+    if (primitive) validate_scene(request_scene(primitive_request(root, active, {})), root);
     const auto artifact = artifact_path(build_dir, configuration);
     const auto artifact_hash = modules::sha256(read_all(artifact));
     auto build_lock = lock;
@@ -530,7 +537,7 @@ Json run_player(const fs::path& project, const modules::Catalog& catalog, const 
             && std::find(selected.begin(), selected.end(), "maha.move.character") != selected.end()) {
             request["character_replay"] = settings.at("character_replay");
         }
-        validate_scene(request_scene(request));
+        validate_scene(request_scene(request), root);
         const auto request_path = build_dir / ("session-" + run_id + ".json");
         modules::replace_file_atomically(request_path, request.dump() + '\n');
         arguments.push_back(request_path.native());
@@ -613,6 +620,7 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     auto session = primitive_request(root, active, {});
     const auto scene = request_scene(session);
     session["scene"] = "primitive.scene.json";
+    session["asset_project"] = ".";
     const auto session_bytes = session.dump(2) + '\n';
     fs::create_directories(destination.parent_path());
     PackageStage stage(destination.parent_path());
@@ -624,7 +632,7 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
         throw ValidationError("E_BUILD_STALE", path_text(player.executable), "Player changed while staging the package");
     }
     fs::copy_file(scene, packaged_scene);
-    validate_scene(packaged_scene);
+    validate_scene(packaged_scene, stage.directory);
     modules::replace_file_atomically(packaged_lock, built_lock_bytes);
     modules::replace_file_atomically(stage.directory / "session.json", session_bytes);
     fs::copy_file(player.directory / "_deps" / "luau-src" / "LICENSE.txt", stage.directory / "LICENSE-Luau.txt");

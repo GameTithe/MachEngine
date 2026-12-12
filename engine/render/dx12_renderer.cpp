@@ -10,6 +10,8 @@
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
+#include "engine/render/dx12_scene.hpp"
+
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -44,9 +46,7 @@ float4 pixel_main() : SV_Target {
 }
 )";
 
-struct Failure {
-    Diagnostic info;
-};
+using Failure = Dx12Failure;
 
 [[noreturn]] void fail(std::string code, std::string message)
 {
@@ -224,6 +224,7 @@ struct Dx12Renderer::State {
         ComPtr<ID3D12CommandAllocator> allocator;
         ComPtr<ID3D12GraphicsCommandList> commands;
         UINT64 fence{};
+        std::shared_ptr<Dx12Scene::Work> scene_resources;
     };
 
     ComPtr<ID3D12Device> device;
@@ -239,6 +240,7 @@ struct Dx12Renderer::State {
     ComPtr<ID3D12InfoQueue> info_queue;
     std::array<Frame, frame_count> frames;
     std::array<Mesh, 2> meshes;
+    std::unique_ptr<Dx12Scene> scene;
     HANDLE event{};
     UINT64 fence_number{};
     unsigned width{};
@@ -504,7 +506,10 @@ struct Dx12Renderer::State {
         validate_extent(w, h);
         if (w != width || h != height) {
             flush();
-            for (auto& frame : frames) frame.back_buffer.Reset();
+            for (auto& frame : frames) {
+                frame.back_buffer.Reset();
+                frame.scene_resources.reset();
+            }
             color.Reset();
             depth.Reset();
             metrics.suspended = true;
@@ -547,10 +552,15 @@ struct Dx12Renderer::State {
     {
         check_thread();
         if (metrics.suspended) return;
+        if (!snapshot.mesh_draws.empty()) {
+            render_scene(snapshot, vsync);
+            return;
+        }
         const auto draws = prepare(snapshot);
         auto& frame = frames[swap_chain->GetCurrentBackBufferIndex()];
         wait(frame.fence);
         if (frame.fence) ++metrics.allocator_reuses;
+        frame.scene_resources.reset();
         check(frame.allocator->Reset(), "reset frame allocator", device.Get());
         auto* commands = frame.commands.Get();
         check(commands->Reset(frame.allocator.Get(), pipeline.Get()), "reset frame list", device.Get());
@@ -584,7 +594,39 @@ struct Dx12Renderer::State {
             transition(frame.back_buffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT),
         };
         commands->ResourceBarrier(2, out_of_copy);
-        execute(commands);
+        submit(frame, vsync);
+    }
+
+    Dx12Scene& scene_backend()
+    {
+        if (!scene) scene = std::make_unique<Dx12Scene>(device.Get());
+        return *scene;
+    }
+
+    void render_scene(const contracts::RenderSnapshot& snapshot, bool vsync)
+    {
+        auto& backend = scene_backend();
+        backend.resize(width, height);
+        auto work = backend.prepare(snapshot);
+        auto& frame = frames[swap_chain->GetCurrentBackBufferIndex()];
+        wait(frame.fence);
+        if (frame.fence) ++metrics.allocator_reuses;
+        frame.scene_resources = std::move(work);
+        check(frame.allocator->Reset(), "reset scene allocator", device.Get());
+        check(frame.commands->Reset(frame.allocator.Get(), nullptr), "reset scene command list", device.Get());
+        backend.record(*frame.scene_resources, frame.commands.Get(), color.Get(),
+            views->GetCPUDescriptorHandleForHeapStart(), frame.back_buffer.Get());
+        submit(frame, vsync);
+        ++metrics.scene_frames;
+        metrics.pipeline_generation = backend.pipeline_generation();
+        for (const auto& draw : snapshot.mesh_draws) {
+            if (draw.asset->primitives[draw.primitive].skinned) ++metrics.skinned_draws;
+        }
+    }
+
+    void submit(Frame& frame, bool vsync)
+    {
+        execute(frame.commands.Get());
         const auto presented = swap_chain->Present(vsync ? 1 : 0, 0);
         frame.fence = signal();
         check(presented, "Present", device.Get());
@@ -661,6 +703,16 @@ Result<void> Dx12Renderer::resize(unsigned width, unsigned height)
 Result<void> Dx12Renderer::draw(const contracts::RenderSnapshot& snapshot, bool vsync)
 {
     return attempt(state_->stopped, [&] { state_->render(snapshot, vsync); });
+}
+
+Result<void> Dx12Renderer::install_scene_pipeline(const RenderGraph& graph, std::string_view shader)
+{
+    return attempt(state_->stopped, [&] {
+        state_->check_thread();
+        auto& scene = state_->scene_backend();
+        scene.install(graph, shader);
+        state_->metrics.pipeline_generation = scene.pipeline_generation();
+    });
 }
 
 Result<void> Dx12Renderer::capture_bmp(const std::filesystem::path& destination)
