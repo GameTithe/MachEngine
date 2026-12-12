@@ -39,6 +39,7 @@ Json cook_meshes(const cgltf_data& data, const Json& materials);
 Json cook_skins(const cgltf_data& data);
 Json cook_nodes(const cgltf_data& data, const Json& meshes, const Json& skins);
 Json rest_transform(const cgltf_node& node, std::string_view path);
+void validate_animation_modes(const cgltf_data& data);
 Json cook_animation(const cgltf_data& data, const Json& nodes, const Json& skins);
 
 }

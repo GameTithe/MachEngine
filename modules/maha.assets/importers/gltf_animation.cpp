@@ -72,6 +72,7 @@ std::string skeleton_hash(const Json& nodes, const Json& skins)
     for (const auto& node : nodes) {
         Json entry{{"local", node.at("local")}};
         if (node.contains("parent")) entry["parent"] = node.at("parent");
+        if (node.contains("rest_trs")) entry["rest_trs"] = node.at("rest_trs");
         hierarchy.push_back(std::move(entry));
     }
     return modules::sha256(Json{{"nodes", std::move(hierarchy)}, {"skins", skins}}.dump());
@@ -89,6 +90,31 @@ Json rest_transform(const cgltf_node& node, std::string_view path)
         {"rotation", rotation(node.has_rotation ? node.rotation : no_rotation.data(), path)},
         {"scale", scale(node.has_scale ? node.scale : unit_scale.data())},
     };
+}
+
+void validate_animation_modes(const cgltf_data& data)
+{
+    if (!data.animations_count) return;
+    try {
+        // cgltf defaults unknown interpolation strings to LINEAR.
+        const auto source = Json::parse(data.json, data.json + data.json_size);
+        const auto& animations = source.at("animations");
+        for (std::size_t clip = 0; clip < animations.size(); ++clip) {
+            const auto& samplers = animations.at(clip).at("samplers");
+            for (std::size_t track = 0; track < samplers.size(); ++track) {
+                const auto& sampler = samplers.at(track);
+                if (!sampler.contains("interpolation")) continue;
+                const auto& method = sampler.at("interpolation");
+                if (method != "LINEAR" && method != "STEP") {
+                    fail("E_ANIMATION_INTERPOLATION",
+                        "/animations/" + std::to_string(clip) + "/samplers/" + std::to_string(track),
+                        "Only LINEAR and STEP are supported");
+                }
+            }
+        }
+    } catch (const Json::exception&) {
+        fail("E_ANIMATION_DATA", "/animations", "Cannot validate animation sampler layout");
+    }
 }
 
 Json cook_animation(const cgltf_data& data, const Json& nodes, const Json& skins)

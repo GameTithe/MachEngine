@@ -248,6 +248,7 @@ ImportedAsset import_gltf(const fs::path& root, const fs::path& source, std::str
     }
     load_buffers(*data, inputs, label);
     check_storage(*data, label);
+    validate_animation_modes(*data);
     if (cgltf_validate(data.get()) != cgltf_result_success) fail("E_ASSET_FORMAT", label, "glTF structural validation failed");
 
     ImportedAsset output;

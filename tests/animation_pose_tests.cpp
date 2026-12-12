@@ -118,6 +118,16 @@ json verify(const json& cooked, const json& foreign, const json& reference)
     const auto clip = std::make_shared<Clip>(value(Clip::from_cooked(cooked, 0)));
     check(clip->name() == "attack-and-step" && clip->duration_seconds() == 1, "Loaded wrong animation clip");
     const auto mismatched = std::make_shared<Clip>(value(Clip::from_cooked(foreign, 0)));
+    const auto& bind_local = cooked.at("nodes").at(1).at("local");
+    const auto& foreign_local = foreign.at("nodes").at(1).at("local");
+    for (std::size_t row = 0; row < 4; ++row) {
+        for (std::size_t column = 0; column < 4; ++column) {
+            near(bind_local.at(row).at(column).get<double>(), foreign_local.at(row).at(column).get<double>(),
+                "Alternate fixture has the same bind matrices");
+        }
+    }
+    check(cooked.at("nodes").at(1).at("rest_trs") != foreign.at("nodes").at(1).at("rest_trs"),
+        "Alternate fixture must decompose rest pose differently");
     check(rig.skeleton_sha256() != value(Rig::from_cooked(foreign)).skeleton_sha256(), "Fixture rig identities collide");
     Animator animator(rig);
     const auto bind = value(animator.sample(0));
