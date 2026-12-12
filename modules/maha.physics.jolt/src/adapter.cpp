@@ -255,6 +255,7 @@ struct QueryWorld::State {
         kernel::Handle entity;
         kernel::Uuid owner_id;
         kernel::Handle owner;
+        Layer layer;
         Vec3 local_offset;
         Mat4 world_transform;
         std::optional<VirtualCharacter> motor;
@@ -312,6 +313,7 @@ struct QueryWorld::State {
         const auto id = handle_ids[body.value.index];
         auto& interface = system.GetBodyInterface();
         release_character(*bodies[id.GetIndex()]);
+        if (bodies[id.GetIndex()]->layer == Layer::world_static) ++static_geometry_revision;
         interface.RemoveBody(id);
         interface.DestroyBody(id);
         bodies[id.GetIndex()].reset();
@@ -351,6 +353,7 @@ struct QueryWorld::State {
             system.GetBodyInterface().SetPositionAndRotationWhenChanged(change.body->id,
                 change.pose.center, change.pose.rotation, JPH::EActivation::DontActivate);
             change.body->world_transform = change.world_transform;
+            if (change.body->layer == Layer::world_static) ++static_geometry_revision;
         }
         synced_revision = revision;
         return {};
@@ -405,6 +408,7 @@ struct QueryWorld::State {
 
     const world::PlayWorld& world;
     std::uint64_t synced_revision;
+    std::uint64_t static_geometry_revision{};
     BroadLayers broad_layers;
     BroadPairs broad_pairs;
     ObjectPairs object_pairs;
@@ -477,8 +481,9 @@ Result<BodyHandle> QueryWorld::add(const AuthoredBody& descriptor)
     }
     state_->handle_ids[handle.value.index] = id;
     state_->bodies[id.GetIndex()] = State::Body{
-        handle, id, descriptor.entity, *entity, descriptor.owner, *owner, collider.local_offset, *matrix, {}};
+        handle, id, descriptor.entity, *entity, descriptor.owner, *owner, collider.layer, collider.local_offset, *matrix, {}};
     interface.AddBody(id, JPH::EActivation::DontActivate);
+    if (collider.layer == Layer::world_static) ++state_->static_geometry_revision;
     return handle;
 }
 
@@ -689,6 +694,45 @@ Result<OverlapResult> QueryWorld::overlap_sphere(
     }
     return result;
 }
+
+Result<bool> QueryWorld::capsule_clear(
+    Vec3 start, Vec3 end, double radius, double height, QueryFilter filter) const
+{
+    if (auto valid = state_->validate_filter(filter); !valid) return std::unexpected(valid.error());
+    const auto half_cylinder = height / 2 - radius;
+    const Vec3 displacement{end.x - start.x, end.y - start.y, end.z - start.z};
+    const Vec3 center{start.x, start.y, start.z + height / 2};
+    if (!representable(center) || !representable(end) || !representable(displacement)
+        || !positive_extent(radius) || !positive_extent(half_cylinder)) {
+        return fail("E_PHYSICS_QUERY", "Capsule clearance requires finite segment endpoints and capsule dimensions");
+    }
+    if (auto synced = state_->synchronize(); !synced) return std::unexpected(synced.error());
+    const auto start_center = jolt_vector(center);
+    const JPH::CapsuleShape shape(static_cast<float>(half_cylinder), static_cast<float>(radius));
+    const auto pose = JPH::RMat44::sTranslation(start_center);
+    const auto layers = LayerFilter(filter.layers);
+    const auto bodies = State::Filter(*state_, filter.excluded_owner, true);
+    const auto& query = state_->system.GetNarrowPhaseQuery();
+    JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> initial;
+    query.CollideShape(&shape, JPH::Vec3::sOne(), pose, {}, start_center, initial, {}, layers, bodies);
+    if (initial.HadHit()) return false;
+    if (displacement.x == 0 && displacement.y == 0 && displacement.z == 0) return true;
+
+    const auto sweep = JPH::RShapeCast::sFromWorldTransform(&shape, JPH::Vec3::sOne(), pose, jolt_vector(displacement));
+    JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> hit;
+    JPH::ShapeCastSettings settings;
+    settings.mBackFaceModeConvex = JPH::EBackFaceMode::CollideWithBackFaces;
+    query.CastShape(sweep, settings, start_center, hit, {}, layers, bodies);
+    return !hit.HadHit();
+}
+
+Result<std::uint64_t> QueryWorld::static_geometry_revision() const
+{
+    if (auto synced = state_->synchronize(); !synced) return std::unexpected(synced.error());
+    return state_->static_geometry_revision;
+}
+
+std::uint64_t QueryWorld::world_epoch() const { return state_->world.epoch(); }
 
 struct Scene::Session {
     explicit Session(const world::AuthoringWorld& source) : world(source.create_play_world()), queries(*world) {}

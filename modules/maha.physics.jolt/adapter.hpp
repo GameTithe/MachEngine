@@ -22,6 +22,10 @@ public:
         kernel::Vec3 center, double radius, kernel::Vec3 displacement, contracts::physics::QueryFilter filter) const;
     kernel::Result<contracts::physics::OverlapResult> overlap_sphere(
         kernel::Vec3 center, double radius, contracts::physics::QueryFilter filter, std::size_t max_results) const;
+    kernel::Result<bool> capsule_clear(kernel::Vec3 start_foot, kernel::Vec3 end_foot,
+        double radius, double height, contracts::physics::QueryFilter filter) const;
+    kernel::Result<std::uint64_t> static_geometry_revision() const;
+    std::uint64_t world_epoch() const;
 
 private:
     friend class maha::movement::CharacterMotor;
