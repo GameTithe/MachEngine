@@ -356,6 +356,9 @@ std::shared_ptr<Programs> create_programs(ID3D12Device* device, const RenderGrap
     shadow.PS = {shadow_pixel->GetBufferPointer(), shadow_pixel->GetBufferSize()};
     shadow.NumRenderTargets = 0;
     shadow.RTVFormats[0] = shadow.RTVFormats[1] = shadow.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
+    // At grazing angles the depth at a texel center can differ from the receiver on the same plane.
+    shadow.RasterizerState.SlopeScaledDepthBias = 1.0f;
+    shadow.RasterizerState.DepthBiasClamp = 0.006f;
     for (unsigned i = 0; i < result->geometry.size(); ++i) {
         scene.RasterizerState.CullMode = shadow.RasterizerState.CullMode = i == 0 ? D3D12_CULL_MODE_NONE : D3D12_CULL_MODE_BACK;
         scene.RasterizerState.FrontCounterClockwise = shadow.RasterizerState.FrontCounterClockwise = i == 2;
