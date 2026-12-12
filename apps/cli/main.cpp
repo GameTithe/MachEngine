@@ -4,6 +4,7 @@
 #include "engine/kernel/kernel.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <iostream>
 #include <map>
 #include <vector>
@@ -34,6 +35,12 @@ struct Arguments {
                 continue;
             }
             if (value == L"--json") continue;
+            if (value == L"--headless" || value == L"--gpu-debug" || value == L"--reuse-native") {
+                if (!options.emplace(value, L"true").second) {
+                    throw ValidationError("E_ARGUMENT", utf8(value), "Option is repeated");
+                }
+                continue;
+            }
             if (i + 1 == argc || std::wstring_view(argv[i + 1]).starts_with(L"--")) {
                 throw ValidationError("E_ARGUMENT", utf8(value), "Option requires a value");
             }
@@ -138,8 +145,35 @@ Json dispatch(const Arguments& args, Json& revision)
         return result;
     }
     if (command == L"run") {
-        args.check(1, {L"--project"});
-        auto result = run_player(args.required_path(L"--project"), catalog);
+        args.check(1, {L"--project", L"--headless", L"--gpu-debug", L"--reuse-native", L"--ticks",
+                       L"--capture", L"--candidate"});
+        RunOptions options;
+        options.headless = args.options.contains(L"--headless");
+        options.gpu_debug = args.options.contains(L"--gpu-debug");
+        options.reuse_native = args.options.contains(L"--reuse-native");
+        const auto tick_text = utf8(args.get(L"--ticks", L"0"));
+        const auto parsed = std::from_chars(tick_text.data(), tick_text.data() + tick_text.size(), options.ticks);
+        if (parsed.ec != std::errc{} || parsed.ptr != tick_text.data() + tick_text.size() || options.ticks > 36000) {
+            throw ValidationError("E_ARGUMENT", "--ticks", "Expected an integer from 0 to 36000");
+        }
+        options.capture = fs::path(args.get(L"--capture"));
+        options.candidate = fs::path(args.get(L"--candidate"));
+        auto result = run_player(args.required_path(L"--project"), catalog, options);
+        revision = result.at("revision");
+        return result;
+    }
+    if (command == L"package") {
+        args.check(1, {L"--project", L"--output"});
+        auto result = package_player(args.required_path(L"--project"), catalog, args.required_path(L"--output"));
+        revision = result.at("revision");
+        return result;
+    }
+    if (command == L"ask") {
+        args.check(2, {L"--project"});
+        if (args.options.contains(L"--catalog")) {
+            throw ValidationError("E_ARGUMENT", "--catalog", "AgentHost uses the repository module catalog");
+        }
+        auto result = ask_player(args.required_path(L"--project"), verb, args.get(L"--request-id"));
         revision = result.at("revision");
         return result;
     }
