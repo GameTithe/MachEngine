@@ -5,18 +5,11 @@
 
 #include <algorithm>
 #include <cmath>
-#include <fstream>
 #include <memory>
 
 namespace maha::assets {
 
 namespace fs = std::filesystem;
-
-std::string path_text(const fs::path& path)
-{
-    const auto utf8 = path.generic_u8string();
-    return {utf8.begin(), utf8.end()};
-}
 
 namespace {
 
@@ -40,20 +33,6 @@ fs::path project_file(const fs::path& root, const fs::path& file)
     if (!within(root, canonical)) detail::fail("E_ASSET_PATH", path_text(file), "File resolves outside the project");
     if (!fs::is_regular_file(canonical, error) || error) detail::fail("E_ASSET_DEPENDENCY", path_text(file), "Expected a regular file");
     return canonical;
-}
-
-std::string read_file(const fs::path& file, std::uintmax_t limit)
-{
-    std::error_code error;
-    const auto size = fs::file_size(file, error);
-    if (error || size > limit) detail::fail("E_ASSET_IO", path_text(file), "Cannot read file within cook limits");
-    std::ifstream stream(file, std::ios::binary);
-    std::string bytes(static_cast<std::size_t>(size), char{});
-    if (!stream || !stream.read(bytes.data(), static_cast<std::streamsize>(bytes.size()))
-        || stream.peek() != std::char_traits<char>::eof() || stream.bad()) {
-        detail::fail("E_ASSET_IO", path_text(file), "File changed or could not be read");
-    }
-    return bytes;
 }
 
 namespace detail {
