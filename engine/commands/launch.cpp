@@ -82,7 +82,8 @@ DWORD wait_for_agent(HANDLE process, const fs::path& cancel_file)
                 throw ValidationError("E_CANCELLED", "", "Cannot forward the cancellation request to AgentHost");
             }
             cancelling = true;
-            deadline = now + 35'000;
+            // AgentHost may finish a 30-second apply, then use a separate 30-second recovery window.
+            deadline = now + 65'000;
         } else if (now >= deadline) {
             return result;
         }
