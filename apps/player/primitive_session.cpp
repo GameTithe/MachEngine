@@ -7,6 +7,10 @@
 #include "engine/script/runtime.hpp"
 #include "engine/world/world.hpp"
 
+#ifdef MAHA_PLAYER_HAS_NAVIGATION
+#include "modules/maha.navigation.grid/grid.hpp"
+#endif
+
 #ifdef MAHA_PLAYER_HAS_JOLT
 #include "modules/maha.physics.jolt/adapter.hpp"
 #endif
@@ -346,7 +350,7 @@ struct CharacterSession {
     }
 
     void step(const modules::ModuleHost& host, std::uint64_t tick, platform::Window* display_window,
-              std::uint32_t width, std::uint32_t height)
+              std::uint32_t width, std::uint32_t height, std::span<const contracts::MoveIntent> scripted)
     {
         bool cursor_in_view = false;
         if (replay) {
@@ -395,7 +399,13 @@ struct CharacterSession {
             --dash_remaining;
             ++dash_ticks;
         }
-        require(motor.step(tick, std::array{intent}));
+        if (scripted.empty()) {
+            require(motor.step(tick, std::array{intent}));
+        } else {
+            std::vector<contracts::MoveIntent> requests(scripted.begin(), scripted.end());
+            requests.push_back(intent);
+            require(motor.step(tick, requests));
+        }
         update_camera(host, frame, intents.look, width, height);
     }
 
@@ -440,6 +450,70 @@ struct CharacterSession {
     std::uint64_t dash_ticks{};
 };
 
+#endif
+
+#ifdef MAHA_PLAYER_HAS_NAVIGATION
+Json navigation_trace(const script::Runtime& runtime)
+{
+    auto evidence = Json::array();
+    for (const auto& event : runtime.navigation_trace()) {
+        evidence.push_back({{"tick", event.tick}, {"module", event.module},
+            {"start_m", {event.start.x, event.start.y, event.start.z}},
+            {"goal_m", {event.goal.x, event.goal.y, event.goal.z}},
+            {"status", contracts::navigation::name(event.status)}, {"reason", contracts::navigation::name(event.reason)},
+            {"grid_revision", event.grid_revision}, {"expanded_nodes", event.expanded_nodes},
+            {"points", event.points}, {"truncated", event.truncated}});
+    }
+    return evidence;
+}
+#ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
+struct NavigationGoal {
+    kernel::Uuid entity;
+    kernel::Vec3 position;
+    double speed;
+};
+
+NavigationGoal load_navigation_goal(const Json& raw)
+{
+    constexpr auto path = "/settings/navigation_goal";
+    if (!raw.is_object() || !raw.contains("entity") || !raw["entity"].is_string() || !raw.contains("goal_m")
+        || !raw["goal_m"].is_array() || raw["goal_m"].size() != 3) {
+        throw ValidationError("E_NAVIGATION_GOAL", path, "Expected an actor UUID and a three-component goal in metres");
+    }
+    for (const auto& [key, value] : raw.items()) {
+        if (key != "entity" && key != "goal_m" && key != "speed_mps") {
+            throw ValidationError("E_NAVIGATION_GOAL", path, "Unknown navigation goal field");
+        }
+    }
+    const auto actor = require(kernel::Uuid::parse(raw["entity"].get_ref<const std::string&>()));
+    std::array<double, 3> position{};
+    for (std::size_t coordinate = 0; coordinate < position.size(); ++coordinate) {
+        const auto& value = raw["goal_m"][coordinate];
+        if (!value.is_number() || !std::isfinite(value.get<double>())) {
+            throw ValidationError("E_NAVIGATION_GOAL", path, "Navigation goal must contain finite numbers");
+        }
+        position[coordinate] = value.get<double>();
+    }
+    const auto speed = raw.value("speed_mps", Json(2.5));
+    if (!speed.is_number() || !std::isfinite(speed.get<double>()) || speed.get<double>() < 0 || speed.get<double>() > 32) {
+        throw ValidationError("E_NAVIGATION_GOAL", path, "Navigation speed must be between 0 and 32 m/s");
+    }
+    return {actor, {position[0], position[1], position[2]}, speed.get<double>()};
+}
+
+script::ModuleSource navigation_source(const NavigationGoal& plan)
+{
+    std::ostringstream code;
+    code.imbue(std::locale::classic());
+    code.precision(17);
+    code << "--!strict\n"
+         << "local actor = maha.entity(\"" << plan.entity.str() << "\")\n"
+         << "local goal: Vec3 = { x = " << plan.position.x << ", y = " << plan.position.y
+         << ", z = " << plan.position.z << " }\n"
+         << "return { fixed_update = function() ctx.navigation.moveToward(actor, goal, " << plan.speed << ") end }\n";
+    return {"navigation_waypoint", code.str(), "navigation_waypoint.luau", {}};
+}
+#endif
 #endif
 
 }
@@ -493,7 +567,48 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     }
     std::vector<script::ModuleSource> sources;
     if (!has_character && play->resolve(require(kernel::Uuid::parse(movement_cube)))) sources.push_back(movement_source(speed));
-    auto script = require(script::Runtime::create(*play, sources, activated));
+    script::NavigationContext navigation_context;
+    const bool nav_selected = std::ranges::find(activated, "maha.navigation.grid") != activated.end();
+    if (request.contains("navigation_goal") && !nav_selected) {
+        throw ValidationError("E_NAVIGATION_PROVIDER", "/settings/navigation_goal", "Navigation goal requires navigation.path");
+    }
+#ifdef MAHA_PLAYER_HAS_NAVIGATION
+    std::unique_ptr<navigation::Grid> navigation;
+    std::vector<script::MotorGrant> navigation_grants;
+    if (nav_selected) {
+        const auto provider = host.owner_of("maha.navigation.grid");
+        if (!host.invoke(provider, "navigation.path")) {
+            throw ValidationError("E_NAVIGATION_PROVIDER", "", "Navigation service is inactive");
+        }
+        const auto* queries = physics_scene.queries();
+#ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
+        if (character) queries = character->motor.queries();
+#endif
+        if (!queries) throw ValidationError("E_NAVIGATION_PROVIDER", "", "Navigation requires a live physics scene");
+        navigation = require(navigation::Grid::create(*queries));
+        navigation_context.provider = navigation.get();
+        if (request.contains("navigation_goal")) {
+#ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
+            if (!character) {
+                throw ValidationError("E_NAVIGATION_GOAL", "/settings/navigation_goal", "Navigation goal requires a character scene");
+            }
+            const auto plan = load_navigation_goal(request.at("navigation_goal"));
+            if (plan.entity == character->player) {
+                throw ValidationError("E_NAVIGATION_GOAL", "/settings/navigation_goal/entity",
+                    "Navigation goal actor already belongs to the player control provider");
+            }
+            const auto actor = require(play->resolve(plan.entity));
+            require(character->motor.set_control_owner(actor, provider));
+            sources.push_back(navigation_source(plan));
+            navigation_grants.push_back({sources.back().name, plan.entity, provider});
+            navigation_context.motor_grants = navigation_grants;
+#else
+            throw ValidationError("E_NAVIGATION_GOAL", "/settings/navigation_goal", "Navigation goal requires the CharacterMotor module");
+#endif
+        }
+    }
+#endif
+    auto script = require(script::Runtime::create(*play, sources, activated, {}, navigation_context));
     require(script->start());
 
     std::optional<Display> display;
@@ -537,9 +652,10 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                 auto* window = !headless && display ? &display->window : nullptr;
                 character->step(host, clock.ticks() - steps + index + 1, window,
                     display && display->width ? display->width : 960,
-                    display && display->height ? display->height : 640);
+                    display && display->height ? display->height : 640, script->movement_intents());
             }
 #endif
+            if (nav_selected) require(script->post_physics());
         }
         if (display && display->height && display->width) {
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
@@ -588,6 +704,9 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     require(script->stop());
     Json result = {{"ticks", clock.ticks()}, {"movement_speed", speed}, {"state", state},
                    {"scene", string_path(scene)}};
+#ifdef MAHA_PLAYER_HAS_NAVIGATION
+    if (nav_selected) result["navigation_trace"] = navigation_trace(*script);
+#endif
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
     if (character) {
         result["character_motor"] = character->snapshot();

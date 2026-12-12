@@ -374,6 +374,7 @@ Json primitive_request(const fs::path& root, const ProjectSnapshot& project, con
     Json request{{"scene", path_text(scene)}, {"asset_project", path_text(root)},
                  {"revision", project.revision}, {"movement_speed", speed},
                  {"ticks", options.ticks}, {"headless", options.headless}, {"gpu_debug", options.gpu_debug}};
+    if (settings.contains("navigation_goal")) request["navigation_goal"] = settings.at("navigation_goal");
     if (!options.capture.empty()) request["capture"] = path_text(fs::absolute(options.capture));
     return request;
 }
