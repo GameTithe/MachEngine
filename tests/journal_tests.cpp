@@ -45,27 +45,38 @@ Json candidate_for(Json project, int speed)
 
 class Fixture {
 public:
-    Fixture()
+    explicit Fixture(bool prepared = false)
     {
         const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
         root = fs::temp_directory_path() / ("maha-journal-tests-" + std::to_string(nonce));
         check(fs::create_directory(root), "Cannot create journal test directory");
         const auto package = root / "modules" / "maha.fixture";
         fs::create_directories(package);
-        const Json manifest{{"schema_version", 1}, {"id", "maha.fixture"}, {"version", "0.1.0"}, {"kind", "native"},
+        Json manifest{{"schema_version", 1}, {"id", "maha.fixture"}, {"version", "0.1.0"}, {"kind", "native"},
             {"scope", "runtime"}, {"engine_api", 1}, {"platforms", {"windows-x64"}},
             {"provides", Json::array()}, {"requires", Json::array()}, {"dependencies", Json::array()},
             {"conflicts", Json::array()}, {"schemas", Json::object()}, {"tests", Json::array()},
             {"implementation_status", "implemented"},
             {"reload", {{"configuration", "session"}, {"implementation", "rebuild"}, {"state", "session"}}}};
-        maha::modules::replace_file_atomically(package / "module.json", manifest.dump());
         project = {{"schema_version", 1}, {"project_id", "journal-fixture"}, {"name", "Journal fixture"},
             {"target", "windows-x64"}, {"preset", {{"id", "foundation.fixture"}, {"version", "0.1.0"}}},
             {"modules", {{{"id", "maha.fixture"}, {"version", "0.1.0"}}}},
             {"bindings", Json::object()}, {"settings", {{"speed", 1}}}};
+        if (prepared) {
+            project["preset"]["id"] = "action.first_person.pbr";
+            const std::pair<const char*, const char*> contracts[]{{"camera.primary", "camera.strategy"},
+                {"control.player", "control.intent"}, {"aim.player", "aim.query"}, {"movement.player", "movement.intent"},
+                {"render.style", "render.style"}, {"rules.main", "rules.main"}};
+            for (const auto& [slot, contract] : contracts) {
+                project["bindings"][slot] = "maha.fixture";
+                manifest["provides"].push_back({{"contract", contract}, {"version", 1}});
+            }
+        }
+        maha::modules::replace_file_atomically(package / "module.json", manifest.dump());
         project_path = root / "project.maha.json";
         lock_path = root / "modules.lock.json";
         pending_path = root / ".maha" / "pending.json";
+        build_path = root / ".maha" / "build.json";
         maha::modules::replace_file_atomically(project_path, project.dump());
         catalog = maha::modules::load_catalog(root / "modules");
         check(catalog.packages.size() == 1, "Fixture module did not load");
@@ -82,6 +93,7 @@ public:
     fs::path project_path;
     fs::path lock_path;
     fs::path pending_path;
+    fs::path build_path;
     Json project;
     Catalog catalog;
 };
@@ -193,13 +205,26 @@ void stop_after_revision(ApplyCheckpoint checkpoint)
     }
 }
 
-void start_interruption_child(const Fixture& fixture, bool after_commit)
+void stop_after_build(ApplyCheckpoint checkpoint)
+{
+    if (checkpoint == ApplyCheckpoint::build_replaced) {
+        TerminateProcess(GetCurrentProcess(), interrupted_exit_code);
+    }
+}
+
+PreparedChange prepare_fixture_player(const Json&, const Json& lock, std::uint64_t revision)
+{
+    return {{{"revision", revision}, {"lock_sha256", maha::modules::sha256(lock.dump())}, {"build_id", "candidate"}},
+        {{"test", "prepared"}}};
+}
+
+void start_interruption_child(const Fixture& fixture, std::wstring_view phase)
 {
     std::wstring executable(32768, L'\0');
     const DWORD length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
     check(length > 0 && length < executable.size(), "Cannot locate journal test executable");
     executable.resize(length);
-    std::wstring command = L"\"" + executable + L"\" " + (after_commit ? L"committed" : L"uncommitted")
+    std::wstring command = L"\"" + executable + L"\" " + std::wstring(phase)
         + L" \"" + fixture.root.wstring() + L"\"";
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
@@ -225,7 +250,7 @@ void test_interruption(bool after_commit)
     const auto candidate = candidate_for(fixture.project, 9);
     const auto plan = plan_change(fixture.root, candidate, fixture.catalog);
 
-    start_interruption_child(fixture, after_commit);
+    start_interruption_child(fixture, after_commit ? L"committed" : L"uncommitted");
     check(fs::exists(fixture.pending_path), "Interrupted child did not leave a pending transaction");
     check(snapshot(fixture.project_path) != before, "Child never reached file replacement");
     const auto recovered = read_active_project(fixture.root);
@@ -242,6 +267,37 @@ void test_interruption(bool after_commit)
     check(read_active_project(fixture.root) == candidate, "Retry after interruption did not activate candidate");
 }
 
+void test_prepared_interruption(bool after_commit)
+{
+    Fixture fixture(true);
+    const auto original_project = snapshot(fixture.project_path);
+    const auto original_lock = snapshot(fixture.lock_path);
+    const auto digest = maha::modules::sha256(Json::parse(original_lock).dump());
+    publish_build_receipt(fixture.root, fixture.catalog, digest, {{"revision", 0}, {"lock_sha256", digest}, {"build_id", "original"}});
+    const auto original_build = snapshot(fixture.build_path);
+    const auto candidate = candidate_for(fixture.project, 9);
+    const auto plan = plan_change(fixture.root, candidate, fixture.catalog);
+    expect_error([&] { apply_change(fixture.root, plan, request_id, fixture.catalog); }, "E_PROFILE_BUILD");
+    check(snapshot(fixture.build_path) == original_build, "Missing verification changed the build receipt");
+
+    start_interruption_child(fixture, after_commit ? L"prepared-committed" : L"prepared-uncommitted");
+    check(fs::exists(fixture.pending_path) && snapshot(fixture.build_path) != original_build,
+        "Interrupted child never reached build receipt replacement");
+    const auto recovered = snapshot_project(fixture.root);
+    check(!fs::exists(fixture.pending_path), "Prepared recovery did not remove the pending marker");
+    if (after_commit) {
+        check(recovered.document == candidate && recovered.revision == 1, "Prepared commit did not recover the new manifest");
+        check(Json::parse(snapshot(fixture.build_path)).at("build_id") == "candidate", "Prepared commit lost the candidate build");
+    } else {
+        check(recovered.revision == 0 && snapshot(fixture.project_path) == original_project &&
+            snapshot(fixture.lock_path) == original_lock && snapshot(fixture.build_path) == original_build,
+            "Prepared rollback did not restore the original checkpoint");
+    }
+    const auto reply = apply_change(fixture.root, plan, request_id, fixture.catalog, nullptr, prepare_fixture_player);
+    check(reply.at("build") == Json::parse(snapshot(fixture.build_path)) && project_revision(fixture.root) == 1,
+        "Prepared retry did not keep the verified build receipt");
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -252,8 +308,13 @@ int wmain(int argc, wchar_t** argv)
             const auto catalog = maha::modules::load_catalog(root / "modules");
             const auto candidate = candidate_for(read_active_project(root), 9);
             const auto plan = plan_change(root, candidate, catalog);
-            const auto checkpoint = std::wstring_view(argv[1]) == L"committed" ? stop_after_revision : stop_after_project;
-            apply_change(root, plan, request_id, catalog, checkpoint);
+            const std::wstring_view phase(argv[1]);
+            const bool prepared = phase.starts_with(L"prepared-");
+            CheckpointHook checkpoint = stop_after_project;
+            if (phase == L"committed" || phase == L"prepared-committed") checkpoint = stop_after_revision;
+            if (phase == L"prepared-uncommitted") checkpoint = stop_after_build;
+            apply_change(root, plan, request_id, catalog, checkpoint,
+                prepared ? PrepareChange(prepare_fixture_player) : PrepareChange{});
             return 2;
         }
         test_apply_guards();
@@ -261,6 +322,8 @@ int wmain(int argc, wchar_t** argv)
         test_snapshot_and_build_publication();
         test_interruption(false);
         test_interruption(true);
+        test_prepared_interruption(false);
+        test_prepared_interruption(true);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -1,5 +1,6 @@
 #include "engine/modules/catalog.hpp"
 #include "engine/modules/module_host.hpp"
+#include "engine/modules/player_profile.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -42,11 +43,13 @@ try {
     const auto package_root = argc == 1 ? executable_directory() : fs::path{};
     const auto lock = read_document(argc == 1 ? package_root / "modules.lock.json" : fs::path(argv[1]),
                                     DocumentKind::lock);
-    const bool primitive = lock.at("project_profile") == "foundation.primitive";
-    if (!primitive && argc == 3) throw std::invalid_argument("Only foundation.primitive takes a session request");
-    if (argc == 1 && (!primitive || lock.at("status") != "built")) {
+    const auto& profile = lock.at("project_profile").get_ref<const std::string&>();
+    const bool scene = is_scene_profile(profile);
+    if (!scene && argc == 3) throw std::invalid_argument("A scene profile is required for a session request");
+    if (argc == 1 && (profile != "foundation.primitive" || lock.at("status") != "built")) {
         throw std::invalid_argument("Default launch requires a built foundation.primitive package");
     }
+    if (is_action_profile(profile) && argc != 3) throw std::invalid_argument("An action profile requires a session request");
     const auto modules = lock.at("activation_order").get<std::vector<std::string>>();
     const auto registered = linked_modules();
     ModuleHost host{registered};
@@ -64,7 +67,7 @@ try {
         : (has_physics || has_movement || host.invoke("foundation.lifecycle")));
 
     Json result = Json::object();
-    if (started && primitive) {
+    if (started && scene) {
 #ifdef MAHA_PRIMITIVE_PLAYER
         if (!has_luau || !inspected ||
             !host.invoke(host.owner_of("maha.render.core"), "render.submission") ||
