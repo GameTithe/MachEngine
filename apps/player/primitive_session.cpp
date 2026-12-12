@@ -10,6 +10,11 @@
 #include "modules/maha.physics.jolt/adapter.hpp"
 #endif
 
+#ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
+#include "engine/input/actions.hpp"
+#include "modules/maha.move.character/motor.hpp"
+#endif
+
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -24,6 +29,7 @@
 #include <thread>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace maha::runtime {
 namespace {
@@ -73,9 +79,9 @@ struct Display {
     unsigned height;
 };
 
-Display create_display(bool visible, bool debug)
+Display create_display(bool visible, bool debug, std::wstring_view title)
 {
-    auto window = require(platform::Window::create(L"MachEngine - Foundation", 960, 640, visible));
+    auto window = require(platform::Window::create(title, 960, 640, visible));
     RECT bounds{};
     if (!GetClientRect(static_cast<HWND>(window.native_handle()), &bounds)) {
         throw ValidationError("E_WIN32", "", "Could not read the initial client rectangle");
@@ -101,9 +107,174 @@ bool pump_display(Display& display)
     return true;
 }
 
+#ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
+
+struct CharacterKey {
+    std::string_view name;
+    int virtual_key;
+    std::string_view action;
+    std::array<double, 2> weight;
+};
+
+constexpr std::array character_keys{
+    CharacterKey{"W", 'W', "move", {1, 0}},
+    CharacterKey{"A", 'A', "move", {0, -1}},
+    CharacterKey{"S", 'S', "move", {-1, 0}},
+    CharacterKey{"D", 'D', "move", {0, 1}},
+    CharacterKey{"SPACE", VK_SPACE, "dodge", {1, 0}},
+};
+
+struct ReplayKey {
+    std::uint64_t tick;
+    std::string_view key;
+    bool down;
+};
+
+std::vector<ReplayKey> read_character_replay(const Json& replay)
+{
+    constexpr auto setting = "/settings/character_replay";
+    if (!replay.is_array() || replay.size() > 36000) {
+        throw ValidationError("E_INPUT_REPLAY", setting, "Expected at most 36000 character replay events");
+    }
+    std::vector<ReplayKey> events;
+    events.reserve(replay.size());
+    std::uint64_t previous_tick = 0;
+    for (const auto& event : replay) {
+        if (!event.is_object() || event.size() != 3 || !event.contains("tick") || !event["tick"].is_number_unsigned()
+            || !event.contains("key") || !event["key"].is_string() || !event.contains("down") || !event["down"].is_boolean()) {
+            throw ValidationError("E_INPUT_REPLAY", setting, "Expected a tick, key and down state for every replay event");
+        }
+        const auto tick = event["tick"].get<std::uint64_t>();
+        const auto key = std::ranges::find(character_keys, event["key"].get_ref<const std::string&>(), &CharacterKey::name);
+        if (tick == 0 || tick > 36000 || tick < previous_tick || key == character_keys.end()) {
+            throw ValidationError("E_INPUT_REPLAY", setting, "Replay keys and nondecreasing ticks must be valid");
+        }
+        events.push_back({tick, key->name, event["down"].get<bool>()});
+        previous_tick = tick;
+    }
+    return events;
 }
 
-Json run_primitive(const Json& request, const fs::path& request_directory, std::span<const std::string> activated)
+std::string_view ground_state_name(contracts::movement::GroundState state)
+{
+    using enum contracts::movement::GroundState;
+    switch (state) {
+    case on_ground: return "on_ground";
+    case on_steep_ground: return "on_steep_ground";
+    case not_supported: return "not_supported";
+    case in_air: return "in_air";
+    }
+    throw ValidationError("E_PHYSICS_STATE", "ground_state", "Unknown character ground state");
+}
+
+Json vector_json(kernel::Vec3 value)
+{
+    return Json::array({value.x, value.y, value.z});
+}
+
+struct CharacterSession {
+    CharacterSession(const world::AuthoringWorld& authored, const modules::ModuleHost& host,
+                     const Json& bindings, const Json& request, double speed)
+    {
+        const auto actors = require(authored.character_motors());
+        const auto binding = bindings.find("control.player");
+        if (binding == bindings.end()) {
+            throw ValidationError("E_CONTROL_PROVIDER", "/bindings/control.player", "A character session requires a control binding");
+        }
+        provider = binding->at("provider").get<std::string>();
+        player = actors.front().entity;
+        const std::array scopes{input::ControlScope{player, provider, speed, true}};
+        require(controls.replace(host, scopes));
+        auto bindings_json = Json::array();
+        for (const auto& key : character_keys) {
+            bindings_json.push_back({{"device", "keyboard"}, {"control", key.name},
+                                     {"action", key.action}, {"weight", key.weight}});
+        }
+        require(actions.configure(host, {{"schema_version", 1}, {"move_dead_zone", 0}, {"look_dead_zone", 0},
+            {"mouse_rad_per_pixel", 0}, {"pad_rad_per_second", 0}, {"bindings", std::move(bindings_json)}}));
+        if (request.contains("character_replay")) {
+            if (!request.value("headless", false)) {
+                throw ValidationError("E_INPUT_REPLAY", "/settings/character_replay", "Character replay requires a headless session");
+            }
+            replay = read_character_replay(request.at("character_replay"));
+        }
+        require(motor.open_candidate(authored));
+        actor = require(motor.world()->resolve(player));
+        require(motor.set_control_owner(actor, host.owner_of(provider)));
+    }
+
+    void step(const modules::ModuleHost& host, std::uint64_t tick, HWND window)
+    {
+        if (replay) {
+            while (next_event < replay->size() && (*replay)[next_event].tick == tick) {
+                const auto& event = (*replay)[next_event++];
+                require(actions.push(input::Device::keyboard, event.key, event.down ? 1.0 : 0.0));
+            }
+        } else {
+            const bool focused = window && GetForegroundWindow() == window;
+            actions.set_context(focused, false);
+            if (focused) {
+                for (const auto& key : character_keys) {
+                    const bool down = (GetAsyncKeyState(key.virtual_key) & 0x8000) != 0;
+                    require(actions.push(input::Device::keyboard, key.name, down ? 1.0 : 0.0));
+                }
+            }
+        }
+
+        const auto frame = require(actions.next_tick(tick));
+        auto intent = require(controls.evaluate(host, player, frame, {})).move;
+        if (frame.dodge.pressed && dash_remaining == 0) {
+            constexpr double dash_speed = 20.0;
+            const auto& current = intent.velocity_mps;
+            const auto length = std::hypot(current.x, current.y);
+            dash_velocity = length > 0 ? kernel::Vec3{dash_speed * current.x / length, dash_speed * current.y / length, 0}
+                                       : kernel::Vec3{dash_speed, 0, 0};
+            dash_remaining = 12;
+        }
+        if (dash_remaining > 0) {
+            intent.velocity_mps = dash_velocity;
+            --dash_remaining;
+            ++dash_ticks;
+        }
+        require(motor.step(tick, std::array{intent}));
+    }
+
+    Json snapshot() const
+    {
+        using namespace contracts::physics;
+        constexpr double eye_height_m = 1.62;
+        const auto state = require(motor.state(actor));
+        const auto eye = require(motor.eye_position(actor, eye_height_m));
+        const auto ground = require(motor.queries()->raycast(eye, {0, 0, -1}, 10.0, {camera_layers, {}}));
+        const auto overlaps = require(motor.queries()->overlap_sphere(
+            state.foot_position, eye_height_m, {layer_bit(Layer::hurtbox), {}}, 16));
+        const bool owns_hurtbox = std::ranges::find(overlaps.entities, actor) != overlaps.entities.end();
+        return {{"entity", player.str()}, {"tick", state.tick}, {"foot_position", vector_json(state.foot_position)},
+                {"eye_position", vector_json(eye)}, {"velocity_mps", vector_json(state.velocity_mps)},
+                {"ground_state", ground_state_name(state.ground_state)}, {"control_provider", provider},
+                {"ground_hit_m", ground ? Json(ground->distance) : Json(nullptr)},
+                {"hurtbox_owner_visible", owns_hurtbox}, {"dash_ticks", dash_ticks}};
+    }
+
+    movement::CharacterMotor motor;
+    input::ActionMapper actions;
+    input::ControlRoster controls;
+    kernel::Uuid player;
+    kernel::Handle actor;
+    std::string provider;
+    std::optional<std::vector<ReplayKey>> replay;
+    std::size_t next_event{};
+    kernel::Vec3 dash_velocity;
+    unsigned dash_remaining{};
+    std::uint64_t dash_ticks{};
+};
+
+#endif
+
+}
+
+Json run_primitive(const Json& request, const fs::path& request_directory, std::span<const std::string> activated,
+                   [[maybe_unused]] const Json& bindings, [[maybe_unused]] const modules::ModuleHost& host)
 {
     const auto scene = path_from(request, "scene", request_directory);
     const auto speed = request.value("movement_speed", 1.0);
@@ -119,9 +290,23 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     const auto authoring = require(world::AuthoringWorld::load(scene));
     std::unique_ptr<world::PlayWorld> render_world;
     world::PlayWorld* play = nullptr;
+    const bool has_character = authoring.has_character_motors();
+    if (request.contains("character_replay") && !has_character) {
+        throw ValidationError("E_INPUT_REPLAY", string_path(scene), "Character replay requires a scene with a character motor");
+    }
+#ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
+    std::optional<CharacterSession> character;
+    if (has_character && std::ranges::find(activated, "maha.move.character") != activated.end()) {
+        character.emplace(authoring, host, bindings, request, speed);
+        play = character->motor.world();
+    }
+#endif
+    if (has_character && !play) {
+        throw ValidationError("E_CHARACTER_MODULE", string_path(scene), "Character scene requires the movement module");
+    }
 #ifdef MAHA_PLAYER_HAS_JOLT
     physics::Scene physics_scene;
-    if (std::ranges::find(activated, "maha.physics.jolt") != activated.end()) {
+    if (!play && std::ranges::find(activated, "maha.physics.jolt") != activated.end()) {
         require(physics_scene.open_candidate(authoring));
         play = physics_scene.world();
     }
@@ -133,12 +318,15 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
         render_world = authoring.create_play_world();
         play = render_world.get();
     }
-    const auto sources = std::array{movement_source(speed)};
+    std::vector<script::ModuleSource> sources;
+    if (!has_character) sources.push_back(movement_source(speed));
     auto script = require(script::Runtime::create(*play, sources, activated));
     require(script->start());
 
     std::optional<Display> display;
-    if (!headless || capture || debug) display.emplace(create_display(!headless, debug));
+    if (!headless || capture || debug) {
+        display.emplace(create_display(!headless, debug, has_character ? L"MachEngine - Character Motor" : L"MachEngine - Foundation"));
+    }
     kernel::FixedClock clock;
     auto now = platform::monotonic_now();
     Json captured_snapshot;
@@ -160,7 +348,15 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
             steps = require(clock.advance(elapsed));
         }
 
-        for (std::uint64_t index = 0; index < steps; ++index) require(script->fixed_update());
+        for (std::uint64_t index = 0; index < steps; ++index) {
+            require(script->fixed_update());
+#ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
+            if (character) {
+                auto window = !headless && display ? static_cast<HWND>(display->window.native_handle()) : nullptr;
+                character->step(host, clock.ticks() - steps + index + 1, window);
+            }
+#endif
+        }
         if (display && display->height && display->width) {
             auto snapshot = require(play->capture(clock.ticks(), revision,
                 static_cast<double>(display->width) / display->height));
@@ -185,6 +381,9 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     require(script->stop());
     Json result = {{"ticks", clock.ticks()}, {"movement_speed", speed}, {"state", state},
                    {"scene", string_path(scene)}};
+#ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
+    if (character) result["character_motor"] = character->snapshot();
+#endif
     if (display) {
         require(display->renderer.wait_idle());
         const auto errors = display->renderer.validation_errors();

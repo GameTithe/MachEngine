@@ -133,6 +133,10 @@ if(WIN32)
         target_compile_definitions(maha_foundation_player PRIVATE MAHA_PLAYER_HAS_JOLT)
         target_link_libraries(maha_foundation_player PRIVATE MahaModule_maha_dphysics_djolt)
     endif()
+    if(MahaModule_maha_dmove_dcharacter IN_LIST maha_selected_native_targets)
+        target_compile_definitions(maha_foundation_player PRIVATE MAHA_PLAYER_HAS_CHARACTER_MOTOR)
+        target_link_libraries(maha_foundation_player PRIVATE MahaModule_maha_dmove_dcharacter)
+    endif()
     if(MahaModule_maha_dscript_dluau IN_LIST maha_selected_native_targets)
         target_compile_definitions(maha_foundation_player PRIVATE MAHA_PLAYER_HAS_LUAU)
         target_link_libraries(maha_foundation_player PRIVATE maha_script)
@@ -204,6 +208,19 @@ if(BUILD_TESTING)
         target_link_libraries(physics_query_tests PRIVATE MahaModule_maha_dphysics_djolt)
         add_test(NAME jolt_physics_queries COMMAND physics_query_tests
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/physics_arena/query.scene.json")
+        if(NOT TARGET MahaModule_maha_dmove_dcharacter)
+            add_subdirectory(modules/maha.move.character)
+        endif()
+        add_executable(character_motor_tests tests/character_motor_tests.cpp)
+        target_link_libraries(character_motor_tests PRIVATE MahaModule_maha_dmove_dcharacter
+            MahaModule_maha_dinput MahaModule_maha_dcontrol_dlook)
+        add_test(NAME jolt_character_motor COMMAND character_motor_tests
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/physics_arena/character.scene.json"
+            "${CMAKE_CURRENT_BINARY_DIR}/character-motor.evidence.json")
+        add_test(NAME character_player_cli COMMAND "${CMAKE_COMMAND}"
+            "-DMAHA_CLI=$<TARGET_FILE:maha>" "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/character_player_cli.cmake")
+        set_tests_properties(character_player_cli PROPERTIES TIMEOUT 360)
     endif()
     if(TARGET assetcook)
         add_test(NAME asset_cook COMMAND "${CMAKE_COMMAND}"

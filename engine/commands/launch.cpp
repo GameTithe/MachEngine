@@ -523,7 +523,13 @@ Json run_player(const fs::path& project, const modules::Catalog& catalog, const 
     const auto run_id = kernel::Uuid::generate().str();
     std::vector<std::wstring> arguments{(build_dir / "selected.lock.json").native()};
     if (primitive) {
-        const auto request = primitive_request(root, active, options);
+        auto request = primitive_request(root, active, options);
+        const auto& settings = active.document.at("settings");
+        const auto& selected = lock.at("activation_order");
+        if (options.headless && settings.contains("character_replay")
+            && std::find(selected.begin(), selected.end(), "maha.move.character") != selected.end()) {
+            request["character_replay"] = settings.at("character_replay");
+        }
         validate_scene(request_scene(request));
         const auto request_path = build_dir / ("session-" + run_id + ".json");
         modules::replace_file_atomically(request_path, request.dump() + '\n');

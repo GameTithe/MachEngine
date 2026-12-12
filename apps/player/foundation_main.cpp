@@ -53,12 +53,15 @@ try {
     const bool started = host.start(modules);
     constexpr std::string_view luau_module = "maha.script.luau";
     constexpr std::string_view physics_module = "maha.physics.jolt";
+    constexpr std::string_view movement_module = "maha.move.character";
     const bool has_luau = std::ranges::find(modules, luau_module) != modules.end();
     const bool has_physics = std::ranges::find(modules, physics_module) != modules.end();
+    const bool has_movement = std::ranges::find(modules, movement_module) != modules.end();
     const bool physics_ready = !has_physics || (started && host.invoke(host.owner_of(physics_module), "physics.query"));
-    const bool inspected = started && physics_ready && (has_luau
+    const bool movement_ready = !has_movement || (started && host.invoke(host.owner_of(movement_module), "movement.intent"));
+    const bool inspected = started && physics_ready && movement_ready && (has_luau
         ? host.invoke(host.owner_of(luau_module), "script.runtime")
-        : (has_physics || host.invoke("foundation.lifecycle")));
+        : (has_physics || has_movement || host.invoke("foundation.lifecycle")));
 
     Json result = Json::object();
     if (started && primitive) {
@@ -72,7 +75,8 @@ try {
             : (argc == 1 ? package_root : executable_directory()) / "session.json";
         std::ifstream input(request_file, std::ios::binary);
         if (!input) throw std::runtime_error("Missing primitive session request");
-        result = maha::runtime::run_primitive(Json::parse(input), request_file.parent_path(), modules);
+        result = maha::runtime::run_primitive(Json::parse(input), request_file.parent_path(), modules,
+                                              lock.at("bindings"), host);
 #else
         throw std::runtime_error("The selected Player does not include the primitive session");
 #endif
