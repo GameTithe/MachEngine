@@ -73,13 +73,20 @@ if(NOT registered MATCHES "maha\\.render\\.pbr")
     message(FATAL_ERROR "PBR package was not registered in the built Player.\n${player}")
 endif()
 file(SHA256 "${bundle}/pbr-player.bmp" player_capture_hash)
+file(SHA256 "${project}/.maha/build.json" player_receipt_hash)
 
 file(RENAME "${project}/lighting/room.json" "${project}/lighting/room.saved.json")
+call(missing_build "${MAHA_CLI}" 1 build --project "${project}" --json)
+expect("${missing_build}" E_PBR_IBL_MISSING diagnostics 0 code)
+file(SHA256 "${project}/.maha/build.json" preserved_receipt_hash)
+if(NOT player_receipt_hash STREQUAL preserved_receipt_hash)
+    message(FATAL_ERROR "A build with missing IBL replaced the previous good receipt")
+endif()
 call(missing "${MAHA_CLI}" 1 run --project "${project}" --headless --ticks 1 --gpu-debug --capture "${bundle}/missing-player.bmp" --json)
 expect("${missing}" E_PROCESS diagnostics 0 code)
 string(JSON missing_log GET "${missing}" diagnostics 0 path)
 file(READ "${missing_log}" player_diagnostic)
-if(NOT player_diagnostic MATCHES "E_PBR_IBL_MISSING")
+if(NOT player_diagnostic MATCHES "room[.]json" OR NOT player_diagnostic MATCHES "Configured IBL is unavailable")
     message(FATAL_ERROR "Player failed without diagnosing the missing IBL.\n${player_diagnostic}")
 endif()
 file(WRITE "${bundle}/missing-player.log" "${player_diagnostic}")
@@ -129,12 +136,13 @@ file(WRITE "${bundle}/reports/pbr_reference.json" "{
     \"toolchain_lock\": \"${toolchain_sha256}\",
     \"chart_fixture\": \"${chart_sha256}\",
     \"ibl_artifact\": \"${ibl_artifact_sha256}\",
+    \"preserved_build_receipt\": \"${preserved_receipt_hash}\",
     \"player_capture\": \"${player_capture_hash}\",
     \"restored_player_capture\": \"${restored_capture_hash}\"
   },
   \"artifacts\": {
     \"ibl\": \"${relative_ibl}\",
-    \"native_player\": [\"player.json\", \"pbr-player.bmp\", \"missing.json\", \"missing-player.log\", \"restored.json\", \"restored-player.bmp\"],
+    \"native_player\": [\"player.json\", \"pbr-player.bmp\", \"missing_build.json\", \"missing.json\", \"missing-player.log\", \"restored.json\", \"restored-player.bmp\"],
     \"charts\": [\"direct-chart.bmp\", \"ibl-chart.bmp\", \"exposure-chart.bmp\", \"retained-chart.bmp\"],
     \"shadows\": [\"light-without-blocker.bmp\", \"light-with-blocker.bmp\"]
   }

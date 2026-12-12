@@ -5,6 +5,7 @@
 #include "engine/render/dx12_scene.hpp"
 #include "engine/contracts/primitive_mesh.hpp"
 #include "engine/render/dx12_scene_shaders.hpp"
+#include "engine/render/toon_material.hpp"
 
 #include <d3d12shader.h>
 #include <d3dcompiler.h>
@@ -991,18 +992,12 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
         };
         if (work->programs->requires_toon) {
             const auto& toon = *material.toon;
-            if (toon.thresholds.empty() || toon.thresholds.size() > 7 || !unit_range(toon.shadow_color_linear)
-                || !std::isfinite(toon.outline_width_px) || toon.outline_width_px < 0 || toon.outline_width_px > 8) {
+            if (!valid_toon_material(toon)) {
                 fail("E_RENDER_TOON_MATERIAL", "Invalid Toon bands, shadow color or outline width", asset.content_id);
             }
-            float previous = 0;
             for (std::size_t threshold = 0; threshold < toon.thresholds.size(); ++threshold) {
                 const auto value = toon.thresholds[threshold];
-                if (!(value > previous && value < 1)) {
-                    fail("E_RENDER_TOON_MATERIAL", "Toon thresholds must increase strictly within (0, 1)", asset.content_id);
-                }
                 (threshold < 4 ? constants.toon_thresholds0 : constants.toon_thresholds1)[threshold % 4] = value;
-                previous = value;
             }
             unsigned mask = 0xffff;
             if (draw.world_outline) {
