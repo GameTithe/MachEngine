@@ -43,6 +43,13 @@ struct Fighter {
     std::optional<Attack> attack;
 };
 
+struct PendingHit {
+    std::size_t target;
+    std::uint64_t attack;
+    kernel::Uuid source;
+    std::uint32_t damage;
+};
+
 std::uint64_t duration(const Rules& rules)
 {
     return std::uint64_t(rules.windup_ticks) + rules.active_ticks + rules.recovery_ticks;
@@ -173,7 +180,7 @@ Result<std::vector<Event>> Melee::step(std::uint64_t fixed_tick, std::span<const
     std::vector<bool> received(staged.size());
     for (const auto& request : requests) {
         const auto found = std::ranges::find(staged, request.attacker, &Fighter::handle);
-        if (found == staged.end() || !session.world.position(request.attacker)) {
+        if (found == staged.end() || !session.world.world_transform(request.attacker)) {
             return std::unexpected(fail("E_COMBAT_STALE", "Attack refers to a stale or unknown world handle"));
         }
         const auto index = static_cast<std::size_t>(found - staged.begin());
@@ -192,12 +199,13 @@ Result<std::vector<Event>> Melee::step(std::uint64_t fixed_tick, std::span<const
 
     auto next_attack = session.next_attack;
     std::vector<Event> events;
+    std::vector<PendingHit> hits;
     for (std::size_t index = 0; index < staged.size(); ++index) {
         auto& fighter = staged[index];
         if (!fighter.health) continue;
         if (fighter.attack && fixed_tick >= fighter.cooldown) fighter.attack.reset();
-        const auto position = session.world.position(fighter.handle);
-        if (!position) return std::unexpected(fail("E_COMBAT_STALE", "A living participant left its World", fighter.authored.entity.str()));
+        const auto transform = session.world.world_transform(fighter.handle);
+        if (!transform) return std::unexpected(fail("E_COMBAT_STALE", "A living participant left its World", fighter.authored.entity.str()));
         const CombatFrame frame{fixed_tick, fighter.health, presses[index].has_value(),
             fighter.attack ? std::optional(fighter.attack->start) : std::nullopt, fighter.cooldown,
             rules.windup_ticks, rules.active_ticks};
@@ -224,7 +232,8 @@ Result<std::vector<Event>> Melee::step(std::uint64_t fixed_tick, std::span<const
         if (!strike) continue;
         auto& attack = *fighter.attack;
         const double radius = rules.reach_m * 0.5;
-        const Vec3 center{position->x + radius * attack.direction.x, position->y + radius * attack.direction.y, position->z + 0.9};
+        const auto& feet = transform->rows[3];
+        const Vec3 center{feet[0] + radius * attack.direction.x, feet[1] + radius * attack.direction.y, feet[2] + 0.9};
         using namespace contracts::physics;
         auto overlaps = session.physics.overlap_sphere(center, radius, {attack_layers, fighter.handle}, max_overlap_results);
         if (!overlaps) return std::unexpected(std::move(overlaps.error()));
@@ -236,16 +245,26 @@ Result<std::vector<Event>> Melee::step(std::uint64_t fixed_tick, std::span<const
             const auto target_index = static_cast<std::size_t>(target - staged.begin());
             if (attack.hit[target_index]) continue;
             attack.hit[target_index] = true;
-            const auto damage = std::min(rules.damage, target->health);
-            target->health -= damage;
-            target->immunity = fixed_tick + rules.immunity_ticks;
-            events.push_back({fixed_tick, attack.id, fighter.authored.entity, target->authored.entity, EventKind::hit, damage});
-            if (!target->health) {
-                target->attack.reset();
-                events.push_back({fixed_tick, attack.id, fighter.authored.entity, target->authored.entity, EventKind::death, 0});
-            }
+            hits.push_back({target_index, attack.id, fighter.authored.entity, std::min(rules.damage, target->health)});
         }
     }
+
+    // Settle after collection so damage and immunity cannot suppress another strike from this tick.
+    std::vector<Event> deaths;
+    for (const auto& hit : hits) {
+        auto& target = staged[hit.target];
+        const auto damage = std::min(hit.damage, target.health);
+        target.health -= damage;
+        target.immunity = fixed_tick + rules.immunity_ticks;
+        events.push_back({fixed_tick, hit.attack, hit.source, target.authored.entity, EventKind::hit, damage});
+        if (damage && !target.health) {
+            deaths.push_back({fixed_tick, hit.attack, hit.source, target.authored.entity, EventKind::death, 0});
+        }
+    }
+    for (auto& fighter : staged) {
+        if (!fighter.health) fighter.attack.reset();
+    }
+    events.insert(events.end(), deaths.begin(), deaths.end());
     session.fighters = std::move(staged);
     session.next_attack = next_attack;
     session.tick = fixed_tick;
