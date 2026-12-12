@@ -535,6 +535,7 @@ Result<Mat4> PlayWorld::world_transform(kernel::Handle entity) const
     return state_->world_transforms[found - state_->entities.cbegin()];
 }
 
+std::uint64_t PlayWorld::epoch() const { return state_->handles.epoch(); }
 std::uint64_t PlayWorld::transform_revision() const { return state_->transform_revision; }
 
 Result<void> PlayWorld::destroy(kernel::Handle entity)
