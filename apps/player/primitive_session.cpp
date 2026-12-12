@@ -331,7 +331,9 @@ struct CharacterSession {
             if (aim.point_m) previous_ground_point = aim.point_m;
             aim_ray = aim.intent.ray;
 #ifdef MAHA_PLAYER_HAS_MELEE
-            combat_aim = aim.intent;
+            if (aim.intent.attack_requested && aim.point_m) {
+                combat_aim = combat::aim_at_ground(aim.intent, require(motor.state(actor)).foot_position, *aim.point_m);
+            }
 #endif
             details["aim_view_id"] = aim.intent.view_sample_id;
             details["aim_point_m"] = aim.point_m ? vector_json(*aim.point_m) : Json(nullptr);

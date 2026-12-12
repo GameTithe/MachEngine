@@ -188,6 +188,21 @@ void stale_world(const std::filesystem::path& scene)
     require(melee->tick() == 0, "Old world attack changed the current tick");
 }
 
+void ground_aim()
+{
+    using maha::kernel::Vec3;
+    const Actors actors;
+    const auto cursor = press({}, actors.player, actors.owner, 7).aim;
+    const Vec3 feet{2, 3, 0};
+    const auto side = maha::combat::aim_at_ground(cursor, feet, {2, 5, 0.2});
+    require(side.attack_requested && side.view_sample_id == cursor.view_sample_id && side.owner.tick == 7 && side.ray
+        && side.ray->origin_m.x == 2 && side.ray->origin_m.y == 3 && side.ray->unit_direction.x == 0
+        && side.ray->unit_direction.y == 1 && side.ray->unit_direction.z == 0,
+        "Cursor melee did not use the actor-to-ground heading");
+    require(!maha::combat::aim_at_ground(cursor, feet, feet).attack_requested,
+        "Clicking directly underneath the actor produced an invalid melee direction");
+}
+
 }
 
 int wmain(int argc, wchar_t** argv)
@@ -201,13 +216,15 @@ int wmain(int argc, wchar_t** argv)
         require(!get(maha::script::build_api_surface(no_combat)).metadata.contains("callbacks"),
             "Unselected combat API was exported");
         stale_world(argv[1]);
+        ground_aim();
         const auto at_60 = replay(argv[1], actions, mapping, cooked, 60);
         require(replay(argv[1], actions, mapping, cooked, 30) == at_60, "30 FPS changed fixed-tick replay");
         require(replay(argv[1], actions, mapping, cooked, 144) == at_60, "144 FPS changed fixed-tick replay");
         std::cout << Json{{"status", "passed"}, {"fixed_hz", 60}, {"presentation_fps", {30, 60, 144}},
             {"public_api_sha256", api.sha256}, {"replay", at_60},
             {"checks", {{"stale_epoch_and_generation", "passed"}, {"wrong_owner", "passed"}, {"candidate_recovery", "passed"},
-                {"damage_once_and_death", "passed"}, {"fixed_tick_transform_and_aim_replay", "passed"}}}}.dump() << '\n';
+                {"damage_once_and_death", "passed"}, {"fixed_tick_transform_and_aim_replay", "passed"},
+                {"top_down_ground_heading", "passed"}}}}.dump() << '\n';
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

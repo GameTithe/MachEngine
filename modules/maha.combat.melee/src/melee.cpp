@@ -262,6 +262,19 @@ std::uint64_t Melee::rules_revision() const { return session_->rules_revision; }
 
 std::string_view default_rules() { return detail::rules_source; }
 
+contracts::AimIntent aim_at_ground(contracts::AimIntent aim, Vec3 feet, Vec3 point)
+{
+    const auto x = point.x - feet.x;
+    const auto y = point.y - feet.y;
+    const auto length = std::hypot(x, y);
+    if (!aim.attack_requested || !aim.ray || !aim.view_sample_id || !std::isfinite(length) || length < 1e-6) {
+        aim.attack_requested = false;
+        return aim;
+    }
+    aim.ray = contracts::AimRay{feet, {x / length, y / length, 0}};
+    return aim;
+}
+
 std::string_view event_name(EventKind kind)
 {
     switch (kind) {

@@ -32,6 +32,7 @@ private:
 
 std::string_view default_rules();
 std::string_view event_name(EventKind kind);
+contracts::AimIntent aim_at_ground(contracts::AimIntent aim, kernel::Vec3 feet, kernel::Vec3 point);
 
 struct AnimationBinding {
     kernel::Uuid actor;
