@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "move_dead_zone": 0.16,
+  "look_dead_zone": 0.12,
+  "mouse_rad_per_pixel": 0.01,
+  "pad_rad_per_second": 3,
+  "bindings": [
+    {
+      "device": "keyboard",
+      "control": "W",
+      "action": "move",
+      "weight": [
+        1,
+        0
+      ]
+    },
+    {
+      "device": "keyboard",
+      "control": "S",
+      "action": "move",
+      "weight": [
+        -1,
+        0
+      ]
+    },
+    {
+      "device": "keyboard",
+      "control": "A",
+      "action": "move",
+      "weight": [
+        0,
+        -1
+      ]
+    },
+    {
+      "device": "keyboard",
+      "control": "D",
+      "action": "move",
+      "weight": [
+        0,
+        1
+      ]
+    },
+    {
+      "device": "keyboard",
+      "control": "SPACE",
+      "action": "dodge",
+      "weight": [
+        1,
+        0
+      ]
+    },
+    {
+      "device": "keyboard",
+      "control": "E",
+      "action": "interact",
+      "weight": [
+        1,
+        0
+      ]
+    },
+    {
+      "device": "mouse",
+      "control": "DX",
+      "action": "look",
+      "weight": [
+        1,
+        0
+      ]
+    },
+    {
+      "device": "mouse",
+      "control": "DY",
+      "action": "look",
+      "weight": [
+        0,
+        -1
+      ]
+    },
+    {
+      "device": "mouse",
+      "control": "LEFT",
+      "action": "attack",
+      "weight": [
+        1,
+        0
+      ]
+    },
+    {
+      "device": "gamepad",
+      "control": "LY",
+      "action": "move",
+      "weight": [
+        1,
+        0
+      ]
+    },
+    {
+      "device": "gamepad",
+      "control": "LX",
+      "action": "move",
+      "weight": [
+        0,
+        1
+      ]
+    },
+    {
+      "device": "gamepad",
+      "control": "RX",
+      "action": "look",
+      "weight": [
+        1,
+        0
+      ]
+    },
+    {
+      "device": "gamepad",
+      "control": "RY",
+      "action": "look",
+      "weight": [
+        0,
+        1
+      ]
+    },
+    {
+      "device": "gamepad",
+      "control": "X",
+      "action": "attack",
+      "weight": [
+        1,
+        0
+      ]
+    },
+    {
+      "device": "gamepad",
+      "control": "A",
+      "action": "dodge",
+      "weight": [
+        1,
+        0
+      ]
+    },
+    {
+      "device": "gamepad",
+      "control": "Y",
+      "action": "interact",
+      "weight": [
+        1,
+        0
+      ]
+    }
+  ]
+}

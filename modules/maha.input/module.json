@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "version": "0.1.0",
+  "kind": "native",
+  "scope": "runtime",
+  "engine_api": 1,
+  "platforms": [
+    "windows-x64"
+  ],
+  "conflicts": [],
+  "schemas": {
+    "action": "schemas/action.schema.json"
+  },
+  "reload": {
+    "configuration": "session",
+    "implementation": "rebuild",
+    "state": "session"
+  },
+  "tests": [
+    "T-M2-01"
+  ],
+  "implementation_status": "implemented",
+  "id": "maha.input",
+  "provides": [
+    {
+      "contract": "input.actions",
+      "version": 1
+    }
+  ],
+  "requires": [],
+  "dependencies": []
+}
