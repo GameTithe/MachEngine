@@ -1,0 +1,548 @@
+
+#include "engine/script/runtime.hpp"
+#include "engine/script/detail/analysis.hpp"
+#include "engine/script/detail/bindings.hpp"
+#include "engine/world/world.hpp"
+
+#include <Luau/Compiler.h>
+#include <lua.h>
+#include <lualib.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <limits>
+#include <map>
+#include <optional>
+#include <string_view>
+
+namespace maha::script {
+namespace {
+
+constexpr int entity_tag = 1;
+constexpr double tick_seconds = 1.0 / 60.0;
+
+struct LoadedModule {
+    ModuleSource source;
+    lua_State* thread{};
+    int exports{LUA_NOREF};
+    std::uint64_t generation{1};
+    bool active{};
+
+    [[nodiscard]] const std::string& file() const {
+        return source.path.empty() ? source.name : source.path;
+    }
+};
+
+struct Timer {
+    LoadedModule* owner;
+    std::uint64_t generation;
+    std::uint64_t due;
+    std::string callback;
+};
+
+struct VmState {
+    VmState(world::PlayWorld& world, Limits limits) : world(world), limits(limits) {}
+    ~VmState() {
+        if (vm) {
+            lua_close(vm);
+        }
+    }
+
+    world::PlayWorld& world;
+    Limits limits;
+    lua_State* vm{};
+    std::size_t memory{};
+    std::uint32_t interrupts_left{};
+    bool interrupted{};
+    bool allocation_failed{};
+    std::string binding_error;
+    LoadedModule* owner{};
+    std::map<std::string, LoadedModule*, std::less<>> modules;
+    std::vector<std::unique_ptr<LoadedModule>> load_order;
+    std::vector<world::Mutation> staged_mutations;
+    std::vector<Timer> staged_timers;
+    std::vector<Timer> timers;
+    std::uint64_t tick{};
+    bool started{};
+    bool stopped{};
+    bool stopping{};
+};
+
+VmState& state(lua_State* vm)
+{
+    return *static_cast<VmState*>(lua_callbacks(vm)->userdata);
+}
+
+void* allocate(void* context, void* old, std::size_t old_size, std::size_t new_size)
+{
+    auto& session = *static_cast<VmState*>(context);
+    const auto previous = old ? old_size : 0;
+    if (new_size == 0) {
+        std::free(old);
+        session.memory -= previous;
+        return nullptr;
+    }
+    if (new_size > session.limits.memory_bytes - (session.memory - previous)) {
+        session.allocation_failed = true;
+        return nullptr;
+    }
+    auto* updated = std::realloc(old, new_size);
+    if (!updated) {
+        session.allocation_failed = true;
+        return nullptr;
+    }
+    session.memory = session.memory - previous + new_size;
+    return updated;
+}
+
+void interrupt(lua_State* vm, int gc)
+{
+    auto& session = state(vm);
+    if (gc != -1) {
+        return;
+    }
+    if (session.interrupts_left == 0) {
+        session.interrupted = true;
+        luaL_error(vm, "Luau interrupt budget exceeded");
+    }
+    --session.interrupts_left;
+}
+
+[[noreturn]] void reject(lua_State* vm, const char* message)
+{
+    auto& binding_error = state(vm).binding_error;
+    if (binding_error.empty()) {
+        luaL_where(vm, 1);
+        binding_error = lua_tostring(vm, -1);
+        lua_pop(vm, 1);
+        binding_error += message;
+    }
+    luaL_error(vm, "%s", message);
+}
+
+void expect_arguments(lua_State* vm, int count)
+{
+    if (lua_gettop(vm) != count) {
+        reject(vm, "Wrong number of native API arguments");
+    }
+}
+
+std::string_view string_argument(lua_State* vm, int index)
+{
+    if (lua_type(vm, index) != LUA_TSTRING) {
+        reject(vm, "Expected a string");
+    }
+    std::size_t size{};
+    const auto* bytes = lua_tolstring(vm, index, &size);
+    return {bytes, size};
+}
+
+double number_argument(lua_State* vm, int index)
+{
+    const double value = lua_tonumber(vm, index);
+    if (lua_type(vm, index) != LUA_TNUMBER || !std::isfinite(value)) {
+        reject(vm, "Expected a finite number");
+    }
+    return value;
+}
+
+kernel::Handle entity_argument(lua_State* vm, int index)
+{
+    if (!lua_isuserdata(vm, index) || lua_userdatatag(vm, index) != entity_tag) {
+        reject(vm, "Expected an entity handle");
+    }
+    const auto handle = *static_cast<const kernel::Handle*>(lua_touserdata(vm, index));
+    if (!state(vm).world.position(handle)) {
+        reject(vm, "Stale entity handle");
+    }
+    return handle;
+}
+
+VmState& mutation_session(lua_State* vm)
+{
+    auto& session = state(vm);
+    if (!session.owner) {
+        reject(vm, "World mutations must be inside a lifecycle or timer callback");
+    }
+    if (session.staged_mutations.size() + session.staged_timers.size() >= session.limits.commands_per_call) {
+        reject(vm, "Callback command budget exceeded");
+    }
+    return session;
+}
+
+void push_export_field(lua_State* vm, const LoadedModule& module, const char* field)
+{
+    lua_getref(vm, module.exports);
+    lua_rawgetfield(vm, -1, field);
+    lua_remove(vm, -2);
+}
+
+int import_module(lua_State* vm)
+{
+    if (lua_gettop(vm) != 1) {
+        reject(vm, "require expects one declared module name");
+    }
+    const auto* owner = static_cast<const LoadedModule*>(lua_touserdata(vm, lua_upvalueindex(1)));
+    const auto name = string_argument(vm, 1);
+    if (std::ranges::find(owner->source.imports, name) == owner->source.imports.end()) {
+        reject(vm, "Undeclared module import");
+    }
+    const auto& modules = state(vm).modules;
+    const auto found = modules.find(name);
+    if (found == modules.end() || found->second->exports == LUA_NOREF) {
+        reject(vm, "Module export is unavailable");
+    }
+    lua_getref(vm, found->second->exports);
+    return 1;
+}
+
+int open_libraries(lua_State* vm)
+{
+    luaL_openlibs(vm);
+    for (const auto* name : {"getfenv", "setfenv", "loadstring", "print", "warn"}) {
+        lua_pushnil(vm);
+        lua_setglobal(vm, name);
+    }
+    luaL_sandbox(vm);
+    return 0;
+}
+
+int create_thread(lua_State* vm)
+{
+    auto& module = *static_cast<LoadedModule*>(lua_touserdata(vm, 1));
+    module.thread = lua_newthread(vm);
+    lua_ref(vm, -1);
+    return 0;
+}
+
+struct LoadCall {
+    LoadedModule& module;
+    std::span<const std::string> selected;
+    const std::string& bytecode;
+    const std::string& chunk_name;
+};
+
+int load_module(lua_State* vm)
+{
+    auto& call = *static_cast<LoadCall*>(lua_touserdata(vm, 1));
+    luaL_sandboxthread(vm);
+    lua_newtable(vm);
+    for (const auto& binding : detail::bindings()) {
+        if (!detail::selected(binding, call.selected)) {
+            continue;
+        }
+        lua_pushcfunction(vm, binding.invoke, binding.name);
+        lua_setfield(vm, -2, binding.name);
+    }
+    lua_setreadonly(vm, -1, true);
+    lua_setglobal(vm, "maha");
+    lua_pushlightuserdata(vm, &call.module);
+    lua_pushcclosure(vm, import_module, "require", 1);
+    lua_setglobal(vm, "require");
+
+    if (luau_load(vm, call.chunk_name.c_str(), call.bytecode.data(), call.bytecode.size(), 0) != LUA_OK) {
+        lua_error(vm);
+    }
+    lua_call(vm, 0, 1);
+    if (!lua_istable(vm, -1)) {
+        luaL_error(vm, "Script module must return a table");
+    }
+    for (const auto* name : {"start", "fixed_update", "stop"}) {
+        lua_rawgetfield(vm, -1, name);
+        if (!lua_isnil(vm, -1) && !lua_isfunction(vm, -1)) {
+            luaL_error(vm, "Lifecycle export %s must be a function", name);
+        }
+        lua_pop(vm, 1);
+    }
+    lua_setreadonly(vm, -1, true);
+    call.module.exports = lua_ref(vm, -1);
+    return 0;
+}
+
+struct CallbackCall {
+    LoadedModule& module;
+    const char* name;
+    bool fixed_update;
+};
+
+int invoke_callback(lua_State* vm)
+{
+    const auto& call = *static_cast<const CallbackCall*>(lua_touserdata(vm, 1));
+    push_export_field(vm, call.module, call.name);
+    if (lua_isnil(vm, -1)) {
+        return 0;
+    }
+    if (call.fixed_update) {
+        lua_pushnumber(vm, tick_seconds);
+    }
+    lua_call(vm, call.fixed_update ? 1 : 0, 0);
+    return 0;
+}
+
+kernel::Result<void> protected_call(VmState& session, lua_State* vm, lua_CFunction function,
+    void* payload, const std::string& file, std::string_view default_code)
+{
+    session.interrupts_left = session.limits.interrupts_per_call;
+    session.interrupted = false;
+    session.allocation_failed = false;
+    session.binding_error.clear();
+    const auto top = lua_gettop(vm);
+    const int status = lua_cpcall(vm, function, payload);
+    const char* error = status == LUA_OK || lua_type(vm, -1) != LUA_TSTRING ? nullptr : lua_tostring(vm, -1);
+    std::string message = error ? error : "Protected Luau call failed";
+    lua_settop(vm, top);
+
+    if (session.interrupted || session.allocation_failed || status == LUA_ERRMEM) {
+        return std::unexpected(kernel::Diagnostic{"E_SCRIPT_LIMIT",
+            session.interrupted ? "Luau interrupt budget exceeded" : "Luau memory budget exceeded", file});
+    }
+    if (!session.binding_error.empty()) {
+        return std::unexpected(kernel::Diagnostic{std::string(default_code),
+            std::move(session.binding_error), file});
+    }
+    if (status != LUA_OK) {
+        return std::unexpected(kernel::Diagnostic{std::string(default_code), std::move(message), file});
+    }
+    return {};
+}
+
+kernel::Result<void> run_callback(VmState& session, LoadedModule& module, const char* name, bool fixed_update = false)
+{
+    session.owner = &module;
+    CallbackCall call{module, name, fixed_update};
+    const auto ran = protected_call(session, module.thread, invoke_callback, &call, module.file(), "E_SCRIPT_RUNTIME");
+    session.owner = nullptr;
+    kernel::Result<void> result = ran;
+    if (ran && !session.staged_mutations.empty()) {
+        result = session.world.apply(session.staged_mutations);
+    }
+    if (result) {
+        for (auto& timer : session.staged_timers) {
+            session.timers.push_back(std::move(timer));
+        }
+    }
+    session.staged_mutations.clear();
+    session.staged_timers.clear();
+    return result;
+}
+
+void keep_first(std::optional<kernel::Diagnostic>& error, kernel::Result<void> result)
+{
+    if (!result && !error) {
+        error = std::move(result.error());
+    }
+}
+
+}
+
+namespace detail {
+
+int find_entity(lua_State* vm)
+{
+    expect_arguments(vm, 1);
+    const auto parsed = kernel::Uuid::parse(string_argument(vm, 1));
+    if (!parsed) {
+        reject(vm, "Invalid entity UUID");
+    }
+    const auto found = state(vm).world.resolve(*parsed);
+    if (!found) {
+        reject(vm, "Entity UUID is not present in this world");
+    }
+    auto* userdata = static_cast<kernel::Handle*>(lua_newuserdatatagged(vm, sizeof(kernel::Handle), entity_tag));
+    std::construct_at(userdata, *found);
+    return 1;
+}
+
+int entity_position(lua_State* vm)
+{
+    expect_arguments(vm, 1);
+    const auto handle = entity_argument(vm, 1);
+    const auto position = state(vm).world.position(handle);
+    if (!position) {
+        reject(vm, "Stale entity handle");
+    }
+    lua_pushnumber(vm, position->x);
+    lua_pushnumber(vm, position->y);
+    lua_pushnumber(vm, position->z);
+    return 3;
+}
+
+int move_entity(lua_State* vm)
+{
+    expect_arguments(vm, 4);
+    auto& session = mutation_session(vm);
+    const auto handle = entity_argument(vm, 1);
+    const kernel::Vec3 delta{number_argument(vm, 2), number_argument(vm, 3), number_argument(vm, 4)};
+    session.staged_mutations.emplace_back(world::Move{handle, delta});
+    return 0;
+}
+
+int spawn_entity(lua_State* vm)
+{
+    expect_arguments(vm, 3);
+    auto& session = mutation_session(vm);
+    const kernel::Vec3 position{number_argument(vm, 1), number_argument(vm, 2), number_argument(vm, 3)};
+    session.staged_mutations.emplace_back(world::Spawn{kernel::Uuid::generate(), position});
+    return 0;
+}
+
+int schedule_timer(lua_State* vm)
+{
+    expect_arguments(vm, 2);
+    auto& session = mutation_session(vm);
+    const auto ticks = number_argument(vm, 1);
+    const auto callback = string_argument(vm, 2);
+    if (ticks <= 0 || ticks != std::floor(ticks) || ticks > 4294967295.0
+        || session.stopping || callback.empty() || callback.size() > 64
+        || callback.find('\0') != std::string_view::npos) {
+        reject(vm, "Invalid timer delay or callback");
+    }
+    if (session.timers.size() + session.staged_timers.size() >= session.limits.timers) {
+        reject(vm, "Timer budget exceeded");
+    }
+    const auto delay = static_cast<std::uint64_t>(ticks);
+    if (delay > std::numeric_limits<std::uint64_t>::max() - session.tick) {
+        reject(vm, "Timer tick overflow");
+    }
+    const std::string name(callback);
+    push_export_field(vm, *session.owner, name.c_str());
+    if (!lua_isfunction(vm, -1)) {
+        reject(vm, "Timer callback is not exported by its owner");
+    }
+    lua_pop(vm, 1);
+    session.staged_timers.push_back({session.owner, session.owner->generation, session.tick + delay, name});
+    return 0;
+}
+
+}
+
+struct Runtime::Impl : VmState {
+    using VmState::VmState;
+};
+
+Runtime::Runtime(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+Runtime::~Runtime() = default;
+
+kernel::Result<std::unique_ptr<Runtime>> Runtime::create(
+    world::PlayWorld& world, std::span<const ModuleSource> modules,
+    std::span<const std::string> selected_modules, Limits limits)
+{
+    if (std::ranges::find(selected_modules, "maha.script.luau") == selected_modules.end()) {
+        return std::unexpected(kernel::Diagnostic{"E_SCRIPT_API", "Luau is not selected", "maha.script.luau"});
+    }
+    if (limits.memory_bytes == 0 || limits.interrupts_per_call == 0
+        || limits.commands_per_call > 65536 || limits.timers > 65536) {
+        return std::unexpected(kernel::Diagnostic{"E_SCRIPT_LIMIT", "Invalid session limits", ""});
+    }
+    const auto surface = build_api_surface(selected_modules);
+    if (!surface) {
+        return std::unexpected(surface.error());
+    }
+    const auto checked = detail::check_sources(modules, *surface);
+    if (!checked) {
+        return std::unexpected(checked.error());
+    }
+
+    auto session = std::make_unique<Impl>(world, limits);
+    session->staged_mutations.reserve(limits.commands_per_call);
+    session->staged_timers.reserve(limits.commands_per_call);
+    session->timers.reserve(limits.timers);
+    session->vm = lua_newstate(allocate, session.get());
+    if (!session->vm) {
+        return std::unexpected(kernel::Diagnostic{"E_SCRIPT_LIMIT", "Cannot allocate a Luau state", ""});
+    }
+    lua_callbacks(session->vm)->userdata = session.get();
+    lua_callbacks(session->vm)->interrupt = interrupt;
+    if (auto opened = protected_call(*session, session->vm, open_libraries, nullptr, "@maha", "E_SCRIPT_VM"); !opened) {
+        return std::unexpected(std::move(opened.error()));
+    }
+    for (const auto* source : *checked) {
+        auto module = std::make_unique<LoadedModule>(LoadedModule{*source});
+        const auto bytecode = Luau::compile(source->source);
+        if (auto created = protected_call(*session, session->vm, create_thread, module.get(), module->file(), "E_SCRIPT_VM"); !created) {
+            return std::unexpected(std::move(created.error()));
+        }
+        const auto chunk_name = "@" + module->file();
+        LoadCall load{*module, selected_modules, bytecode, chunk_name};
+        if (auto loaded = protected_call(*session, module->thread, load_module, &load, module->file(), "E_SCRIPT_LOAD"); !loaded) {
+            return std::unexpected(std::move(loaded.error()));
+        }
+        session->modules.emplace(module->source.name, module.get());
+        session->load_order.push_back(std::move(module));
+    }
+    return std::unique_ptr<Runtime>(new Runtime(std::move(session)));
+}
+
+kernel::Result<void> Runtime::start()
+{
+    if (impl_->started || impl_->stopped) {
+        return std::unexpected(kernel::Diagnostic{"E_SCRIPT_SESSION", "Script session cannot start twice", ""});
+    }
+    impl_->started = true;
+    for (auto& module : impl_->load_order) {
+        module->active = true;
+        if (auto result = run_callback(*impl_, *module, "start"); !result) {
+            stop();
+            return result;
+        }
+    }
+    return {};
+}
+
+kernel::Result<void> Runtime::fixed_update()
+{
+    if (!impl_->started || impl_->stopped || impl_->tick == std::numeric_limits<std::uint64_t>::max()) {
+        return std::unexpected(kernel::Diagnostic{"E_SCRIPT_SESSION", "Script session cannot advance", ""});
+    }
+    ++impl_->tick;
+    std::optional<kernel::Diagnostic> error;
+    std::vector<Timer> due;
+    std::erase_if(impl_->timers, [&](Timer& timer) {
+        if (timer.due > impl_->tick) {
+            return false;
+        }
+        due.push_back(std::move(timer));
+        return true;
+    });
+    for (auto& timer : due) {
+        if (timer.owner->active && timer.owner->generation == timer.generation) {
+            keep_first(error, run_callback(*impl_, *timer.owner, timer.callback.c_str()));
+        }
+    }
+    for (auto& module : impl_->load_order) {
+        keep_first(error, run_callback(*impl_, *module, "fixed_update", true));
+    }
+    if (error) {
+        return std::unexpected(std::move(*error));
+    }
+    return {};
+}
+
+kernel::Result<void> Runtime::stop()
+{
+    if (impl_->stopped) {
+        return {};
+    }
+    impl_->stopping = true;
+    impl_->timers.clear();
+    std::optional<kernel::Diagnostic> error;
+    for (auto it = impl_->load_order.rbegin(); it != impl_->load_order.rend(); ++it) {
+        auto& module = **it;
+        if (module.active) {
+            keep_first(error, run_callback(*impl_, module, "stop"));
+            module.active = false;
+            ++module.generation;
+        }
+    }
+    impl_->stopped = true;
+    if (error) {
+        return std::unexpected(std::move(*error));
+    }
+    return {};
+}
+
+std::uint64_t Runtime::tick() const { return impl_->tick; }
+std::size_t Runtime::pending_timers() const { return impl_->timers.size(); }
+
+}
