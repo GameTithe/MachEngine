@@ -111,7 +111,8 @@ Check separate_windows_package {
         $receipt.source_revision -eq $archiveRecord.source_revision -and
         $receipt.evidence_sha256 -eq $separateProofSha) 'The isolated Windows playback receipt does not match this archive and report'
     Require ($archiveRecord.workflow_run -match '^\d+$' -and $archiveRecord.workflow_attempt -match '^\d+$' -and
-        $receipt.workflow_run -eq $archiveRecord.workflow_run -and $receipt.workflow_attempt -eq $archiveRecord.workflow_attempt -and
+        $receipt.workflow_run -eq $archiveRecord.workflow_run -and $receipt.build_attempt -eq $archiveRecord.workflow_attempt -and
+        $receipt.verification_attempt -match '^\d+$' -and [long]$receipt.verification_attempt -ge [long]$receipt.build_attempt -and
         $receipt.build_runner -eq $archiveRecord.build_runner -and
         $receipt.verification_computer_sha256 -eq $separate.environment.computer_name_sha256) 'The isolated Windows receipt does not match the building and verification jobs'
     foreach ($verified in @($local, $separate)) {
@@ -135,7 +136,8 @@ Check separate_windows_package {
         separate_windows = $separate.environment
         source_revision = $archiveRecord.source_revision
         workflow_run = $receipt.workflow_run
-        workflow_attempt = $receipt.workflow_attempt
+        build_attempt = $receipt.build_attempt
+        verification_attempt = $receipt.verification_attempt
         separate_proof_sha256 = $separateProofSha
         separate_receipt_sha256 = Digest $SeparateWindowsReceipt
     }

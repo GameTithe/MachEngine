@@ -39,6 +39,7 @@ jobs:
       archive_sha256: ${{ steps.package.outputs.archive_sha256 }}
       executable_sha256: ${{ steps.package.outputs.executable_sha256 }}
       artifact_name: ${{ steps.package.outputs.artifact_name }}
+      build_attempt: ${{ steps.package.outputs.build_attempt }}
     steps:
       - name: Check out exact source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -56,6 +57,7 @@ jobs:
           $transfer = Get-Content -LiteralPath (Join-Path $output 'handoff/transfer.json') -Raw | ConvertFrom-Json
           "archive_sha256=$($transfer.archive_sha256)" >> $env:GITHUB_OUTPUT
           "executable_sha256=$($transfer.executable_sha256)" >> $env:GITHUB_OUTPUT
+          "build_attempt=$($transfer.workflow_attempt)" >> $env:GITHUB_OUTPUT
           "artifact_name=arena-package-$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
       - name: Upload the exact archive and its build evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -88,6 +90,7 @@ jobs:
         env:
           EXPECTED_ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
           EXPECTED_EXECUTABLE_SHA256: ${{ needs.build.outputs.executable_sha256 }}
+          EXPECTED_BUILD_ATTEMPT: ${{ needs.build.outputs.build_attempt }}
         run: |
           $handoff = Join-Path $env:RUNNER_TEMP 'maha-arena-handoff'
           $package = Join-Path $env:RUNNER_TEMP 'maha-arena-extracted'
@@ -103,7 +106,7 @@ jobs:
           $archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($transfer.source_revision -cne $env:GITHUB_SHA -or $transfer.archive_sha256 -cne $archiveHash -or
               $archiveHash -cne $env:EXPECTED_ARCHIVE_SHA256 -or
-              $transfer.workflow_run -cne $env:GITHUB_RUN_ID -or $transfer.workflow_attempt -cne $env:GITHUB_RUN_ATTEMPT) {
+              $transfer.workflow_run -cne $env:GITHUB_RUN_ID -or $transfer.workflow_attempt -cne $env:EXPECTED_BUILD_ATTEMPT) {
             throw 'Downloaded archive does not match the building VM and Git revision'
           }
           [IO.Compression.ZipFile]::ExtractToDirectory($archive, $package)
@@ -136,7 +139,8 @@ jobs:
             windows = $result.environment.os
             windows_build = $result.environment.os_build
             workflow_run = $env:GITHUB_RUN_ID
-            workflow_attempt = $env:GITHUB_RUN_ATTEMPT
+            build_attempt = $transfer.workflow_attempt
+            verification_attempt = $env:GITHUB_RUN_ATTEMPT
             evidence = 'package-validation.json'
             evidence_sha256 = (Get-FileHash -LiteralPath $playbackReport -Algorithm SHA256).Hash.ToLowerInvariant()
           } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'separate-windows.json') -Encoding utf8NoBOM
