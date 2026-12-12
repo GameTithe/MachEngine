@@ -71,8 +71,9 @@ jobs:
 
             const reviews = await github.paginate(github.rest.pulls.listReviews, { ...target, per_page: 100 });
             const currentReviews = reviews.filter(review => review.commit_id === pull.head.sha);
-            const approvals = currentReviews.filter(review => review.state === 'APPROVED' &&
+            const approvals = reviews.filter(review => review.state === 'APPROVED' &&
               review.user?.login === 'github-actions[bot]' && review.body?.startsWith(approvalMarker));
+            const currentApproval = approvals.some(review => review.commit_id === pull.head.sha);
 
             const important = /\[important\]|\[p[01]\]|!\[p[01] badge\]/i;
             const advisory = /\[recommand\]|^\s*\**(?:<sub>)*!\[p[23] badge\]\(https:\/\/img\.shields\.io\/badge\/P[23]-/i;
@@ -119,7 +120,7 @@ jobs:
             if (!blocking && verdict.has_unresolved_findings && !hasCurrentFinding) {
               return core.info('Codex findings are not available for the reviewed commit.');
             }
-            if ((blocking && !approvals.length) || (!blocking && approvals.length)) return;
+            if ((blocking && !approvals.length) || (!blocking && currentApproval)) return;
 
             const [latestPull, latestSummary] = await Promise.all([
               getPull(),
