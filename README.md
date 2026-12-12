@@ -99,3 +99,11 @@ $assetcook = 'out/build/windows-build-test/tools/assetcook/Debug/assetcook.exe'
 `asset_cook` CTest는 glTF/GLB, 재질과 skin, 실패 시 이전 cook 결과 보존을 검사합니다. 테스트 결과는 해당 빌드 폴더의 `asset-cook-evidence/<실행 ID>/reports/asset_support.json`에 남습니다.
 
 `animation_pose_palette` CTest는 cook 결과에서 LINEAR·STEP 클립을 읽어 60 Hz 틱의 관절 팔레트, 스키닝 좌표와 소켓을 검사합니다. [CPU 기준 수치](tests/reference/cpu_skin/pose-reference.json)와 실제 측정값은 해당 빌드 폴더의 `animation-evidence/<실행 ID>/reports/pose_palette.json`에 함께 기록됩니다. `maha.animation`의 `animation.pose` 계약은 고정 틱 게임플레이 이벤트로 클립을 선택하며, 캐릭터의 월드 Transform은 이동 모터가 소유합니다.
+
+## 근접 전투
+
+`maha.combat.melee`를 선택한 캐릭터 프로젝트는 `settings.combat.actors`에 장면 엔티티 UUID와 체력을 지정합니다. 기본 규칙은 피해 10, 준비 6틱, 공격 판정 4틱, 회복 12틱입니다. `settings.combat.rules`에서 이 값과 공격 거리, 피격 후 무적 틱을 설정합니다. 커스텀 `settings.combat.script`는 공개 Luau 콜백 `combat_update(frame: CombatFrame): CombatDecision`을 내보냅니다. 조준과 Jolt 판정을 거쳐 적용된 공격·피격·사망은 `maha run --json`의 `combat.events`에서 확인할 수 있습니다.
+
+`settings.combat.animation`에 준비된 `asset_id`, `skin`, `attack_clip`을 지정하면 공격이 승인된 틱에 해당 캐릭터의 애니메이션을 시작합니다. 그리기 단계는 같은 스켈레톤과 스킨을 쓰는 해당 캐릭터의 메시를 이 자세로 그립니다.
+
+`luau_melee_combat` CTest는 같은 입력을 30·60·144 FPS의 샘플 순서로 재생합니다. 실제 Player에서 잘못된 스크립트 후보를 거부하고 기존 리비전을 다시 실행한 결과는 빌드 폴더의 `combat-evidence/<실행 ID>/reports/melee_combat.json`에 저장합니다.

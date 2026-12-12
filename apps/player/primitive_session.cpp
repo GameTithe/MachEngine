@@ -11,6 +11,10 @@
 #include "modules/maha.navigation.grid/grid.hpp"
 #endif
 
+#ifdef MAHA_PLAYER_HAS_MELEE
+#include "apps/player/combat_session.hpp"
+#endif
+
 #ifdef MAHA_PLAYER_HAS_JOLT
 #include "modules/maha.physics.jolt/adapter.hpp"
 #endif
@@ -287,6 +291,9 @@ struct CharacterSession {
     void update_camera(const modules::ModuleHost& host, const input::ActionFrame& frame,
                        const contracts::LookIntent& look, std::uint32_t width, std::uint32_t height)
     {
+#ifdef MAHA_PLAYER_HAS_MELEE
+        combat_aim.reset();
+#endif
         if (camera_provider.empty()) return;
         Json details = Json::object();
         std::optional<contracts::AimRay> aim_ray;
@@ -323,6 +330,11 @@ struct CharacterSession {
                 displayed_view ? &*displayed_view : nullptr, {}, previous_ground_point));
             if (aim.point_m) previous_ground_point = aim.point_m;
             aim_ray = aim.intent.ray;
+#ifdef MAHA_PLAYER_HAS_MELEE
+            if (aim.intent.attack_requested && aim.point_m) {
+                combat_aim = combat::aim_at_ground(aim.intent, require(motor.state(actor)).foot_position, *aim.point_m);
+            }
+#endif
             details["aim_view_id"] = aim.intent.view_sample_id;
             details["aim_point_m"] = aim.point_m ? vector_json(*aim.point_m) : Json(nullptr);
             details["attack_requested"] = aim.intent.attack_requested;
@@ -336,6 +348,10 @@ struct CharacterSession {
             aim_ray = require(aim::center_view_ray(host, camera_view->sample));
             details["aim_view_id"] = camera_view->sample.id;
             details["attack_requested"] = frame.focused && !frame.ui_capture && frame.attack.pressed;
+#ifdef MAHA_PLAYER_HAS_MELEE
+            combat_aim = contracts::AimIntent{look.owner, camera_view->sample.id, aim_ray,
+                frame.focused && !frame.ui_capture && frame.attack.pressed};
+#endif
         }
 #endif
         const auto& view = camera_view->description;
@@ -429,6 +445,9 @@ struct CharacterSession {
     movement::CharacterMotor motor;
     input::ActionMapper actions;
     input::ControlRoster controls;
+#ifdef MAHA_PLAYER_HAS_MELEE
+    std::optional<contracts::AimIntent> combat_aim;
+#endif
     kernel::Uuid player;
     kernel::Handle actor;
     std::string provider;
@@ -620,6 +639,22 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     auto script = require(script::Runtime::create(*play, sources, activated, {}, navigation_context));
     require(script->start());
 
+#ifdef MAHA_PLAYER_HAS_MELEE
+    std::optional<CombatSession> melee_session;
+    if (request.contains("combat")) {
+        if (!character || character->camera_provider.empty() || character->aim_provider.empty()
+            || !host.invoke(host.owner_of(combat::module_id), "combat.melee")) {
+            throw ValidationError("E_COMBAT_MODULE", "/settings/combat", "Melee requires an active provider, character, camera and aim");
+        }
+        melee_session.emplace(*play, *character->motor.queries(), character->player,
+            host.owner_of(character->provider), activated, request.at("combat"), project_root);
+    }
+#else
+    if (request.contains("combat")) {
+        throw ValidationError("E_COMBAT_MODULE", "/settings/combat", "Melee requires the selected combat module");
+    }
+#endif
+
     std::optional<Display> display;
     if (!headless || capture || debug) {
         display.emplace(create_display(!headless, debug, has_character ? L"MachEngine - Character Motor" : L"MachEngine - Foundation"));
@@ -662,6 +697,9 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                 character->step(host, clock.ticks() - steps + index + 1, window,
                     display && display->width ? display->width : 960,
                     display && display->height ? display->height : 640, script->movement_intents());
+#ifdef MAHA_PLAYER_HAS_MELEE
+                if (melee_session) melee_session->step(clock.ticks() - steps + index + 1, character->actor, character->combat_aim);
+#endif
             }
 #endif
             if (nav_selected) require(script->post_physics());
@@ -677,7 +715,11 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #endif
             auto snapshot = require(play->capture(clock.ticks(), revision,
                 static_cast<double>(display->width) / display->height));
-            assets.append_mesh_draws(snapshot);
+            std::optional<contracts::ActorRenderPose> active_pose;
+#ifdef MAHA_PLAYER_HAS_MELEE
+            if (melee_session) active_pose = melee_session->render_pose();
+#endif
+            assets.append_mesh_draws(snapshot, active_pose ? &*active_pose : nullptr);
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
             if (character && character->camera_view) {
                 snapshot.view_projection = character->camera_view->sample.unjittered_view_projection;
@@ -695,8 +737,11 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                 }
                 auto imported = Json::array();
                 for (const auto& draw : snapshot.mesh_draws) {
-                    imported.push_back({{"content_id", draw.asset->content_id}, {"primitive", draw.primitive},
-                        {"world", draw.world.rows}, {"palette_joints", draw.pose ? draw.pose->joint_palette.size() : 0}});
+                    Json item{{"content_id", draw.asset->content_id}, {"primitive", draw.primitive},
+                        {"world", draw.world.rows}, {"palette_joints", draw.pose ? draw.pose->joint_palette.size() : 0}};
+                    if (draw.entity) item["entity"] = draw.entity->str();
+                    if (draw.pose) item["pose_source"] = active_pose && active_pose->pose == draw.pose ? "animation" : "bind";
+                    imported.push_back(std::move(item));
                 }
                 captured_snapshot = {{"tick", snapshot.tick}, {"world_epoch", snapshot.world_epoch},
                     {"project_revision", snapshot.project_revision}, {"view_projection", snapshot.view_projection.rows},
@@ -715,6 +760,9 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                    {"scene", string_path(scene)}};
 #ifdef MAHA_PLAYER_HAS_NAVIGATION
     if (nav_selected) result["navigation_trace"] = navigation_trace(*script);
+#endif
+#ifdef MAHA_PLAYER_HAS_MELEE
+    if (melee_session) result["combat"] = melee_session->snapshot();
 #endif
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
     if (character) {

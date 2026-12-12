@@ -29,10 +29,11 @@ bool AssetRenderSession::ensure_loaded(kernel::Uuid id)
         if (host_.invoke(host_.owner_of("maha.animation"), "animation.pose")) {
             auto rig = animation::Rig::from_cooked(ready->metadata, *part.skin);
             if (!rig) throw modules::ValidationError(rig.error().code, rig.error().path, rig.error().message);
+            auto signature = rig->skeleton_sha256();
             const animation::Animator animator(std::move(*rig));
             auto pose = animator.sample(0);
             if (!pose) throw modules::ValidationError(pose.error().code, pose.error().path, pose.error().message);
-            entry.bind_palettes.emplace(*part.skin, std::move(pose->joint_palette));
+            entry.bind_palettes.emplace(*part.skin, BindPose{std::move(signature), std::move(pose->joint_palette)});
             continue;
         }
 #endif
@@ -42,7 +43,7 @@ bool AssetRenderSession::ensure_loaded(kernel::Uuid id)
     return true;
 }
 
-void AssetRenderSession::append_mesh_draws(contracts::RenderSnapshot& snapshot) const
+void AssetRenderSession::append_mesh_draws(contracts::RenderSnapshot& snapshot, const contracts::ActorRenderPose* actor_pose) const
 {
     std::erase_if(snapshot.draws, [&](const contracts::DrawInstance& draw) {
         if (contracts::primitive_mesh(draw.mesh)) return false;
@@ -55,15 +56,20 @@ void AssetRenderSession::append_mesh_draws(contracts::RenderSnapshot& snapshot) 
             if (part.skin) {
                 auto [it, inserted] = poses.try_emplace(*part.skin);
                 if (inserted) {
-                    it->second = std::make_shared<const contracts::RenderPose>(
-                        contracts::RenderPose{snapshot.tick, entry->second.bind_palettes.at(*part.skin)});
+                    const auto& bind = entry->second.bind_palettes.at(*part.skin);
+                    const bool matches = actor_pose && draw.entity == actor_pose->entity && *part.skin == actor_pose->skin
+                        && !bind.skeleton_sha256.empty() && bind.skeleton_sha256 == actor_pose->skeleton_sha256
+                        && actor_pose->pose && actor_pose->pose->tick == snapshot.tick
+                        && actor_pose->pose->joint_palette.size() == bind.palette.size();
+                    it->second = matches ? actor_pose->pose : std::make_shared<const contracts::RenderPose>(
+                        contracts::RenderPose{snapshot.tick, bind.palette});
                 }
                 pose = it->second;
             } else {
                 transform = part.bind_world * transform;
             }
             snapshot.mesh_draws.push_back({entry->second.asset.geometry, part.primitive, transform,
-                std::move(pose), draw.color});
+                std::move(pose), draw.color, draw.entity});
         }
         return true;
     });

@@ -705,7 +705,7 @@ Result<contracts::RenderSnapshot> PlayWorld::capture(
             const auto& color = mesh->color;
             result.draws.push_back({mesh->mesh.value(), state_->world_transforms[i],
                 {static_cast<float>(color[0]), static_cast<float>(color[1]),
-                 static_cast<float>(color[2]), static_cast<float>(color[3])}});
+                 static_cast<float>(color[2]), static_cast<float>(color[3])}, state_->entities[i].id});
         }
     }
     return result;

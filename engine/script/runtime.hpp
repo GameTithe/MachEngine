@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/contracts/game_intent.hpp"
+#include "engine/contracts/melee_combat.hpp"
 #include "engine/contracts/navigation.hpp"
 
 #include <cstddef>
@@ -67,6 +68,7 @@ public:
     [[nodiscard]] std::span<const NavigationTrace> navigation_trace() const;
     [[nodiscard]] std::uint64_t tick() const;
     [[nodiscard]] std::size_t pending_timers() const;
+    kernel::Result<combat::CombatDecision> combat_update(std::string_view module, const combat::CombatFrame& frame);
 
 private:
     struct Impl;

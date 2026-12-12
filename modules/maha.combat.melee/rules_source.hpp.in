@@ -1,0 +1,7 @@
+#pragma once
+
+#include <string_view>
+
+namespace maha::combat::detail {
+inline constexpr std::string_view rules_source = R"MAHA_RULES(@maha_melee_rules@)MAHA_RULES";
+}

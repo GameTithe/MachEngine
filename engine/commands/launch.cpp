@@ -357,6 +357,17 @@ bool reusable_movement_build(const VerifiedPlayer& player, const ProjectSnapshot
         && same_native_selection(player.lock, lock);
 }
 
+bool same_combat_script_base(Json active, Json candidate)
+{
+    auto& before = active.at("settings");
+    auto& after = candidate.at("settings");
+    if (!before.contains("combat") || !before.at("combat").is_object()
+        || !after.contains("combat") || !after.at("combat").is_object()) return false;
+    before.at("combat").erase("script");
+    after.at("combat").erase("script");
+    return active == candidate;
+}
+
 Json primitive_request(const fs::path& root, const ProjectSnapshot& project, const RunOptions& options)
 {
     const auto local_scene = root / "primitive.scene.json";
@@ -376,6 +387,7 @@ Json primitive_request(const fs::path& root, const ProjectSnapshot& project, con
                  {"ticks", options.ticks}, {"headless", options.headless}, {"gpu_debug", options.gpu_debug}};
     if (settings.contains("navigation_goal")) request["navigation_goal"] = settings.at("navigation_goal");
     if (!options.capture.empty()) request["capture"] = path_text(fs::absolute(options.capture));
+    if (settings.contains("combat")) request["combat"] = settings.at("combat");
     return request;
 }
 
@@ -514,17 +526,20 @@ Json run_player(const fs::path& project, const modules::Catalog& catalog, const 
     }
     if (primitive && (options.reuse_native || !options.candidate.empty()) && !reusable) {
         throw ValidationError("E_BUILD_STALE", path_text(root / ".maha" / "build.json"),
-                              "Build this project before previewing movement changes");
+                              "Build this project before previewing settings changes");
     }
     if (!options.candidate.empty()) {
         if (!primitive) {
             throw ValidationError("E_CANDIDATE", path_text(options.candidate), "Candidates require foundation.primitive");
         }
         auto candidate = modules::read_document(options.candidate, modules::DocumentKind::project);
-        if (receipt.at("movement_base_sha256") != movement_base_sha256(candidate)
+        const auto& activated = lock.at("activation_order");
+        const bool combat_preview = std::find(activated.begin(), activated.end(), "maha.combat.melee") != activated.end()
+            && same_combat_script_base(active.document, candidate);
+        if ((!combat_preview && receipt.at("movement_base_sha256") != movement_base_sha256(candidate))
             || !same_native_selection(lock, modules::resolve(catalog, candidate))) {
             throw ValidationError("E_CANDIDATE", path_text(options.candidate),
-                                  "A candidate may change only the primitive movement speed");
+                                  "A candidate may change only the primitive movement speed or selected melee script");
         }
         active.document = std::move(candidate);
     }

@@ -1,5 +1,6 @@
 #include "engine/script/api_registry.hpp"
 #include "engine/script/detail/bindings.hpp"
+#include "engine/script/detail/combat_luau.hpp"
 #include "engine/modules/resolver.hpp"
 
 #ifdef MAHA_HAS_INPUT_TYPES
@@ -111,6 +112,9 @@ kernel::Result<ApiSurface> build_api_surface(std::span<const std::string> select
             declarations += "    " + std::string(name) + ": {\n" + signature + "    },\n";
         }
         declarations += "}\n";
+    }
+    if (std::ranges::find(selected_modules, combat::module_id) != selected_modules.end()) {
+        detail::add_combat_contract(metadata, declarations);
     }
     const auto hash = modules::sha256(metadata.dump() + "\n" + declarations);
     metadata["sha256"] = hash;

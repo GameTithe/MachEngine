@@ -2,6 +2,7 @@
 #include "engine/script/runtime.hpp"
 #include "engine/script/detail/analysis.hpp"
 #include "engine/script/detail/bindings.hpp"
+#include "engine/script/detail/combat_luau.hpp"
 #include "engine/world/world.hpp"
 
 #include <Luau/Compiler.h>
@@ -80,6 +81,7 @@ struct VmState {
     bool started{};
     bool stopped{};
     bool stopping{};
+    bool combat_enabled{};
 };
 
 VmState& state(lua_State* vm)
@@ -417,6 +419,23 @@ int invoke_callback(lua_State* vm)
     return 0;
 }
 
+struct CombatCall {
+    const LoadedModule& module;
+    const combat::CombatFrame& frame;
+    combat::CombatDecision decision;
+};
+
+int invoke_combat(lua_State* vm)
+{
+    auto& call = *static_cast<CombatCall*>(lua_touserdata(vm, 1));
+    push_export_field(vm, call.module, "combat_update");
+    if (!lua_isfunction(vm, -1)) luaL_error(vm, "Script must export combat_update");
+    detail::push_combat_frame(vm, call.frame);
+    lua_call(vm, 1, 1);
+    call.decision = detail::read_combat_decision(vm);
+    return 0;
+}
+
 kernel::Result<void> protected_call(VmState& session, lua_State* vm, lua_CFunction function,
     void* payload, const std::string& file, std::string_view default_code)
 {
@@ -643,6 +662,7 @@ kernel::Result<std::unique_ptr<Runtime>> Runtime::create(
     }
 
     auto session = std::make_unique<Impl>(world, limits, navigation);
+    session->combat_enabled = std::ranges::find(selected_modules, combat::module_id) != selected_modules.end();
     session->staged_mutations.reserve(limits.commands_per_call);
     session->staged_timers.reserve(limits.commands_per_call);
     session->timers.reserve(limits.timers);
@@ -772,5 +792,22 @@ std::vector<contracts::MoveIntent> Runtime::movement_intents() const
 }
 
 std::span<const NavigationTrace> Runtime::navigation_trace() const { return impl_->navigation_trace; }
+
+kernel::Result<combat::CombatDecision> Runtime::combat_update(std::string_view module, const combat::CombatFrame& frame)
+{
+    const auto found = impl_->modules.find(module);
+    constexpr std::uint64_t exact_limit = (std::uint64_t{1} << 53) - 1;
+    if (!impl_->combat_enabled || impl_->started || impl_->stopped || found == impl_->modules.end()
+        || frame.tick > exact_limit || frame.cooldown_until > exact_limit
+        || (frame.attack_tick && *frame.attack_tick > frame.tick)) {
+        return std::unexpected(kernel::Diagnostic{"E_COMBAT_SCRIPT", "Invalid combat rule session or tick", std::string(module)});
+    }
+    CombatCall call{*found->second, frame, {}};
+    if (auto result = protected_call(*impl_, call.module.thread, invoke_combat, &call,
+            call.module.file(), "E_COMBAT_SCRIPT"); !result) {
+        return std::unexpected(std::move(result.error()));
+    }
+    return call.decision;
+}
 
 }
