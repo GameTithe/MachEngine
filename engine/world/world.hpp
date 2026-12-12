@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/contracts/character_motor.hpp"
 #include "engine/contracts/physics_query.hpp"
 #include "engine/contracts/render_snapshot.hpp"
 #include "engine/world/assets.hpp"
@@ -11,6 +12,8 @@
 #include <variant>
 
 #include <nlohmann/json.hpp>
+
+namespace maha::movement { class CharacterMotor; }
 
 namespace maha::world {
 
@@ -25,6 +28,7 @@ struct SceneEntity {
     kernel::Transform transform;
     std::optional<MeshRenderer> mesh_renderer;
     std::optional<contracts::physics::Collider> collider;
+    std::optional<contracts::movement::MotorSettings> character_motor;
 };
 
 struct SceneCamera {
@@ -59,7 +63,9 @@ public:
     kernel::Result<void> save(const std::filesystem::path& path) const;
     std::unique_ptr<PlayWorld> create_play_world() const;
     bool has_colliders() const;
+    bool has_character_motors() const;
     kernel::Result<std::vector<contracts::physics::AuthoredBody>> collider_bodies() const;
+    kernel::Result<std::vector<contracts::movement::AuthoredMotor>> character_motors() const;
 
 private:
     friend class PlayWorld;
@@ -86,7 +92,10 @@ public:
 
 private:
     friend class AuthoringWorld;
+    friend class maha::movement::CharacterMotor;
     explicit PlayWorld(const AuthoringWorld& authoring);
+    kernel::Result<void> commit_character_feet(std::span<const contracts::movement::CharacterState> characters);
+    kernel::Result<void> destroy_character(kernel::Handle entity);
 
     struct State;
     std::unique_ptr<State> state_;
