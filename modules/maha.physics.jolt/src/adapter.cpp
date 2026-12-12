@@ -99,6 +99,23 @@ Result<JPH::Quat> body_rotation(const Mat4& matrix)
     return rotation.GetQuaternion().Normalized();
 }
 
+struct BodyPose {
+    JPH::Vec3 center;
+    JPH::Quat rotation;
+};
+
+Result<BodyPose> body_pose(const Mat4& matrix, Vec3 local_offset, const kernel::Uuid& entity)
+{
+    const auto center = transform(local_offset, 1, matrix);
+    if (!representable(local_offset) || !representable(center)) {
+        return fail("E_PHYSICS_TRANSFORM", "Collider center or offset is outside the supported numeric range",
+            entity.str());
+    }
+    const auto rotation = body_rotation(matrix);
+    if (!rotation) return fail(rotation.error().code, rotation.error().message, entity.str());
+    return BodyPose{jolt_vector(center), *rotation};
+}
+
 Result<JPH::ShapeRefC> create_shape(const Shape& geometry)
 {
     JPH::ShapeSettings::ShapeResult result;
@@ -207,11 +224,14 @@ private:
 
 struct QueryWorld::State {
     struct Body {
+        BodyHandle handle;
         JPH::BodyID id;
         kernel::Uuid entity_id;
         kernel::Handle entity;
         kernel::Uuid owner_id;
         kernel::Handle owner;
+        Vec3 local_offset;
+        Mat4 world_transform;
     };
 
     class Filter final : public JPH::BodyFilter {
@@ -229,7 +249,7 @@ struct QueryWorld::State {
         std::optional<kernel::Handle> excluded_;
     };
 
-    explicit State(const world::PlayWorld& play) : world(play)
+    explicit State(const world::PlayWorld& play) : world(play), synced_revision(play.transform_revision())
     {
         system.Init(max_bodies, 0, max_bodies, max_bodies, broad_layers, broad_pairs, object_pairs);
     }
@@ -245,6 +265,55 @@ struct QueryWorld::State {
     }
 
     const std::optional<Body>& by_id(JPH::BodyID id) const { return bodies[id.GetIndex()]; }
+
+    Result<void> remove_body(BodyHandle body)
+    {
+        if (auto valid = handles.destroy(body.value); !valid) return valid;
+        const auto id = handle_ids[body.value.index];
+        auto& interface = system.GetBodyInterface();
+        interface.RemoveBody(id);
+        interface.DestroyBody(id);
+        bodies[id.GetIndex()].reset();
+        return {};
+    }
+
+    Result<void> synchronize()
+    {
+        const auto revision = world.transform_revision();
+        if (synced_revision == revision) return {};
+
+        struct Update {
+            Body* body;
+            Mat4 world_transform;
+            BodyPose pose;
+        };
+        std::vector<Update> pending;
+        std::vector<BodyHandle> retired;
+        for (auto& body : bodies) {
+            if (!body) continue;
+            const auto matrix = world.world_transform(body->entity);
+            if (!matrix || world.resolve(body->owner_id) != body->owner) {
+                retired.push_back(body->handle);
+                continue;
+            }
+            if (body->world_transform.rows == matrix->rows) continue;
+            const auto pose = body_pose(*matrix, body->local_offset, body->entity_id);
+            if (!pose) return std::unexpected(pose.error());
+            pending.push_back({&*body, *matrix, *pose});
+        }
+
+        // Publish only after every live collider pose has been validated.
+        for (const auto body : retired) {
+            if (auto removed = remove_body(body); !removed) return removed;
+        }
+        for (const auto& change : pending) {
+            system.GetBodyInterface().SetPositionAndRotationWhenChanged(change.body->id,
+                change.pose.center, change.pose.rotation, JPH::EActivation::DontActivate);
+            change.body->world_transform = change.world_transform;
+        }
+        synced_revision = revision;
+        return {};
+    }
 
     Result<void> validate_filter(QueryFilter filter) const
     {
@@ -267,6 +336,7 @@ struct QueryWorld::State {
     }
 
     const world::PlayWorld& world;
+    std::uint64_t synced_revision;
     BroadLayers broad_layers;
     BroadPairs broad_pairs;
     ObjectPairs object_pairs;
@@ -297,17 +367,20 @@ Result<BodyHandle> QueryWorld::add(const AuthoredBody& descriptor)
     if (!entity) return std::unexpected(entity.error());
     const auto owner = state_->world.resolve(descriptor.owner);
     if (!owner) return std::unexpected(owner.error());
-    const auto center = transform(collider.local_offset, 1, descriptor.world_transform);
-    if (!representable(collider.local_offset) || !representable(center)) {
-        return fail("E_PHYSICS_TRANSFORM", "Collider center or offset is outside the supported numeric range", path);
+    auto pose = body_pose(descriptor.world_transform, collider.local_offset, descriptor.entity);
+    if (!pose) return std::unexpected(pose.error());
+    const auto matrix = state_->world.world_transform(*entity);
+    if (!matrix) return std::unexpected(matrix.error());
+    // An authored descriptor can predate a play-world mutation.
+    if (matrix->rows != descriptor.world_transform.rows) {
+        pose = body_pose(*matrix, collider.local_offset, descriptor.entity);
+        if (!pose) return std::unexpected(pose.error());
     }
-    const auto rotation = body_rotation(descriptor.world_transform);
-    if (!rotation) return fail(rotation.error().code, rotation.error().message, path);
     const auto shape = create_shape(collider.shape);
     if (!shape) return fail(shape.error().code, shape.error().message, path);
     auto& interface = state_->system.GetBodyInterface();
     const auto motion = collider.layer == Layer::world_dynamic ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static;
-    JPH::BodyCreationSettings settings{*shape, jolt_vector(center), *rotation, motion,
+    JPH::BodyCreationSettings settings{*shape, pose->center, pose->rotation, motion,
         static_cast<JPH::ObjectLayer>(collider.layer)};
     settings.mIsSensor = collider.is_trigger || broad_layer(settings.mObjectLayer) == sensor;
     if (motion == JPH::EMotionType::Dynamic) {
@@ -319,6 +392,7 @@ Result<BodyHandle> QueryWorld::add(const AuthoredBody& descriptor)
             return fail("E_PHYSICS_SHAPE", "Dynamic collider mass or inertia is outside the supported range", path);
         }
     }
+    if (auto synced = state_->synchronize(); !synced) return std::unexpected(synced.error());
     auto* body = interface.CreateBody(settings);
     if (!body) return fail("E_PHYSICS_CAPACITY", "Physics session body capacity exceeded", path);
 
@@ -331,20 +405,15 @@ Result<BodyHandle> QueryWorld::add(const AuthoredBody& descriptor)
         throw;
     }
     state_->handle_ids[handle.value.index] = id;
-    state_->bodies[id.GetIndex()] = State::Body{id, descriptor.entity, *entity, descriptor.owner, *owner};
+    state_->bodies[id.GetIndex()] = State::Body{
+        handle, id, descriptor.entity, *entity, descriptor.owner, *owner, collider.local_offset, *matrix};
     interface.AddBody(id, JPH::EActivation::DontActivate);
     return handle;
 }
 
 Result<void> QueryWorld::remove(BodyHandle body)
 {
-    if (auto valid = state_->handles.destroy(body.value); !valid) return valid;
-    const auto id = state_->handle_ids[body.value.index];
-    auto& interface = state_->system.GetBodyInterface();
-    interface.RemoveBody(id);
-    interface.DestroyBody(id);
-    state_->bodies[id.GetIndex()].reset();
-    return {};
+    return state_->remove_body(body);
 }
 
 Result<void> QueryWorld::validate(BodyHandle body) const
@@ -365,6 +434,7 @@ Result<std::optional<QueryHit>> QueryWorld::raycast(Vec3 origin, Vec3 direction,
         return fail("E_PHYSICS_QUERY", "Raycast requires a finite origin, unit direction and nonnegative distance");
     }
     if (distance == 0) return std::nullopt;
+    if (auto synced = state_->synchronize(); !synced) return std::unexpected(synced.error());
     const JPH::RRayCast ray{jolt_vector(origin), jolt_vector(direction) * static_cast<float>(distance)};
     JPH::AllHitCollisionCollector<JPH::CastRayCollector> hits;
     state_->system.GetNarrowPhaseQuery().CastRay(ray, {}, hits, {}, LayerFilter(filter.layers),
@@ -391,6 +461,7 @@ Result<std::optional<QueryHit>> QueryWorld::sweep_sphere(
     if (distance == 0) return std::nullopt;
     if (radius == 0) return raycast(center, {displacement.x / distance, displacement.y / distance,
         displacement.z / distance}, distance, filter);
+    if (auto synced = state_->synchronize(); !synced) return std::unexpected(synced.error());
 
     const auto start = jolt_vector(center);
     const JPH::SphereShape sphere(static_cast<float>(radius));
@@ -417,6 +488,7 @@ Result<OverlapResult> QueryWorld::overlap_sphere(
         || max_results == 0 || max_results > max_overlap_results) {
         return fail("E_PHYSICS_QUERY", "Overlap requires a finite center, nonnegative radius and a result limit in [1, 1024]");
     }
+    if (auto synced = state_->synchronize(); !synced) return std::unexpected(synced.error());
 
     auto& query = state_->system.GetNarrowPhaseQuery();
     const auto position = jolt_vector(center);

@@ -416,6 +416,8 @@ struct PlayWorld::State {
     std::map<std::uint32_t, kernel::Uuid> by_index;
     SceneCamera camera;
     std::vector<SceneEntity> entities;
+    std::vector<Mat4> world_transforms;
+    std::uint64_t transform_revision{};
 };
 
 PlayWorld::PlayWorld(const AuthoringWorld& authoring)
@@ -423,6 +425,7 @@ PlayWorld::PlayWorld(const AuthoringWorld& authoring)
 {
     state_->camera = authoring.camera_;
     state_->entities = authoring.entities_;
+    state_->world_transforms = matrices(state_->entities).value();
     for (const auto& entity : state_->entities) {
         auto handle = state_->handles.create();
         state_->by_id.emplace(entity.id.bytes, handle);
@@ -447,6 +450,15 @@ Result<kernel::Vec3> PlayWorld::position(kernel::Handle entity) const
     return by_uuid(state_->entities, state_->by_index.at(entity.index))->transform.translation;
 }
 
+Result<Mat4> PlayWorld::world_transform(kernel::Handle entity) const
+{
+    if (auto checked = state_->handles.validate(entity); !checked) return std::unexpected(checked.error());
+    const auto found = by_uuid(state_->entities, state_->by_index.at(entity.index));
+    return state_->world_transforms[found - state_->entities.cbegin()];
+}
+
+std::uint64_t PlayWorld::transform_revision() const { return state_->transform_revision; }
+
 Result<void> PlayWorld::destroy(kernel::Handle entity)
 {
     if (auto checked = state_->handles.validate(entity); !checked) return checked;
@@ -455,9 +467,12 @@ Result<void> PlayWorld::destroy(kernel::Handle entity)
         return std::unexpected(Diagnostic{"E_PARENT", "Evict child entities before deleting their parent", id.str()});
     }
     if (auto checked = state_->handles.destroy(entity); !checked) return checked;
-    state_->entities.erase(by_uuid(state_->entities, id));
+    const auto found = by_uuid(state_->entities, id);
+    state_->world_transforms.erase(state_->world_transforms.cbegin() + (found - state_->entities.cbegin()));
+    state_->entities.erase(found);
     state_->by_index.erase(entity.index);
     state_->by_id.erase(id.bytes);
+    ++state_->transform_revision;
     return {};
 }
 
@@ -483,7 +498,8 @@ Result<void> PlayWorld::apply(std::span<const Mutation> mutations)
             spawned.push_back(spawn.id);
         }
     }
-    if (auto valid = matrices(entities); !valid) return std::unexpected(valid.error());
+    auto transforms = matrices(entities);
+    if (!transforms) return std::unexpected(transforms.error());
 
     if (!spawned.empty()) {
         auto by_id = state_->by_id;
@@ -507,14 +523,14 @@ Result<void> PlayWorld::apply(std::span<const Mutation> mutations)
         state_->by_index.swap(by_index);
     }
     state_->entities.swap(entities);
+    state_->world_transforms.swap(*transforms);
+    ++state_->transform_revision;
     return {};
 }
 
 Result<contracts::RenderSnapshot> PlayWorld::capture(
     std::uint64_t tick, std::uint64_t project_revision, double aspect) const
 {
-    auto transform = matrices(state_->entities);
-    if (!transform) return std::unexpected(transform.error());
     auto projection = view_projection(state_->camera, aspect);
     if (!projection) return std::unexpected(projection.error());
 
@@ -528,7 +544,7 @@ Result<contracts::RenderSnapshot> PlayWorld::capture(
     for (std::size_t i = 0; i < state_->entities.size(); ++i) {
         if (const auto& mesh = state_->entities[i].mesh_renderer) {
             const auto& color = mesh->color;
-            result.draws.push_back({mesh->mesh.value(), (*transform)[i],
+            result.draws.push_back({mesh->mesh.value(), state_->world_transforms[i],
                 {static_cast<float>(color[0]), static_cast<float>(color[1]),
                  static_cast<float>(color[2]), static_cast<float>(color[3])}});
         }
