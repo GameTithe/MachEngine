@@ -18,6 +18,10 @@ using kernel::Diagnostic;
 using kernel::Mat4;
 using kernel::Result;
 using UuidKey = std::array<std::uint8_t, 16>;
+namespace physics = contracts::physics;
+
+constexpr std::array<std::string_view, 5> layer_names{
+    "WorldStatic", "WorldDynamic", "Character", "Hurtbox", "Trigger"};
 
 struct SceneValidation {
     Diagnostic diagnostic;
@@ -153,6 +157,53 @@ MeshRenderer parse_mesh(const Json& input, const std::string& path)
     return {std::move(*asset), color};
 }
 
+physics::Collider parse_collider(const Json& input, const std::string& path)
+{
+    const auto& layer = required(input, "layer", path);
+    const auto found = layer.is_string() ? std::ranges::find(layer_names, layer.get_ref<const std::string&>())
+                                         : layer_names.end();
+    if (found == layer_names.end()) reject("E_PHYSICS_LAYER", "Unknown collider layer", path + "/layer");
+
+    const auto& trigger = required(input, "is_trigger", path);
+    if (!trigger.is_boolean()) reject("E_SCENE_FORMAT", "Expected a boolean", path + "/is_trigger");
+    const auto offset = vector3(required(input, "local_offset", path), path + "/local_offset");
+    const auto& shape = required(input, "shape", path);
+    physics::Shape geometry;
+    if (shape == "box") {
+        fields(input, path, {"layer", "local_offset", "is_trigger", "shape", "half_extents"});
+        geometry = physics::Box{vector3(required(input, "half_extents", path), path + "/half_extents")};
+    } else if (shape == "sphere") {
+        fields(input, path, {"layer", "local_offset", "is_trigger", "shape", "radius"});
+        geometry = physics::Sphere{number(required(input, "radius", path), path + "/radius")};
+    } else if (shape == "capsule") {
+        fields(input, path, {"layer", "local_offset", "is_trigger", "shape", "radius", "total_height"});
+        geometry = physics::Capsule{number(required(input, "radius", path), path + "/radius"),
+            number(required(input, "total_height", path), path + "/total_height")};
+    } else {
+        reject("E_PHYSICS_SHAPE", "Unsupported collider shape", path + "/shape");
+    }
+    return {static_cast<physics::Layer>(found - layer_names.begin()), offset, trigger.get<bool>(), geometry};
+}
+
+Json collider_json(const physics::Collider& collider)
+{
+    Json result{{"layer", layer_names.at(static_cast<std::size_t>(collider.layer))},
+        {"local_offset", vector_json(collider.local_offset)}, {"is_trigger", collider.is_trigger}};
+    if (const auto* box = std::get_if<physics::Box>(&collider.shape)) {
+        result["shape"] = "box";
+        result["half_extents"] = vector_json(box->half_extents);
+    } else if (const auto* sphere = std::get_if<physics::Sphere>(&collider.shape)) {
+        result["shape"] = "sphere";
+        result["radius"] = sphere->radius;
+    } else {
+        const auto& capsule = std::get<physics::Capsule>(collider.shape);
+        result["shape"] = "capsule";
+        result["radius"] = capsule.radius;
+        result["total_height"] = capsule.total_height;
+    }
+    return result;
+}
+
 SceneEntity parse_entity(const Json& value, const std::string& path)
 {
     fields(value, path, {"id", "parent", "components"});
@@ -164,13 +215,17 @@ SceneEntity parse_entity(const Json& value, const std::string& path)
 
     const auto component_path = path + "/components";
     const auto& components = required(value, "components", path);
-    fields(components, component_path, {"transform", "mesh_renderer"});
+    fields(components, component_path, {"transform", "mesh_renderer", "collider"});
     auto transform = parse_transform(required(components, "transform", component_path), component_path + "/transform");
     std::optional<MeshRenderer> mesh;
     if (const auto entry = components.find("mesh_renderer"); entry != components.end()) {
         mesh = parse_mesh(*entry, component_path + "/mesh_renderer");
     }
-    return {id, parent, transform, std::move(mesh)};
+    std::optional<physics::Collider> collider;
+    if (const auto entry = components.find("collider"); entry != components.end()) {
+        collider = parse_collider(*entry, component_path + "/collider");
+    }
+    return {id, parent, transform, std::move(mesh), std::move(collider)};
 }
 
 Result<std::vector<Mat4>> matrices(std::span<const SceneEntity> entities)
@@ -213,6 +268,7 @@ Json entity_json(const SceneEntity& entity)
             {"asset_id", entity.mesh_renderer->mesh.value()}, {"color", entity.mesh_renderer->color},
         };
     }
+    if (entity.collider) components["collider"] = collider_json(*entity.collider);
     return Json{
         {"id", entity.id.str()}, {"parent", entity.parent ? Json(entity.parent->str()) : Json(nullptr)},
         {"components", std::move(components)},
@@ -317,6 +373,43 @@ std::unique_ptr<PlayWorld> AuthoringWorld::create_play_world() const
     return std::unique_ptr<PlayWorld>(new PlayWorld(*this));
 }
 
+bool AuthoringWorld::has_colliders() const
+{
+    return std::ranges::any_of(entities_, [](const auto& entity) { return entity.collider.has_value(); });
+}
+
+Result<std::vector<physics::AuthoredBody>> AuthoringWorld::collider_bodies() const
+{
+    const auto transforms = matrices(entities_);
+    if (!transforms) return std::unexpected(transforms.error());
+    std::vector<physics::AuthoredBody> result;
+    for (std::size_t index = 0; index < entities_.size(); ++index) {
+        const auto& entity = entities_[index];
+        if (!entity.collider) continue;
+
+        auto owner = entity.id;
+        const bool needs_owner = entity.collider->layer == physics::Layer::hurtbox;
+        for (auto current = entities_.begin() + index;; current = by_uuid(entities_, *current->parent)) {
+            const auto scale = current->transform.scale;
+            if (scale.x != 1 || scale.y != 1 || scale.z != 1) {
+                return std::unexpected(Diagnostic{"E_PHYSICS_SCALE", "Collider and its parents require unit scale",
+                    current->id.str()});
+            }
+            if (needs_owner && owner == entity.id && current->collider
+                && current->collider->layer == physics::Layer::character) {
+                owner = current->id;
+            }
+            if (!current->parent) break;
+        }
+        if (needs_owner && owner == entity.id) {
+            return std::unexpected(Diagnostic{"E_PHYSICS_OWNER", "Hurtbox requires a Character collider ancestor",
+                entity.id.str()});
+        }
+        result.push_back({entity.id, owner, (*transforms)[index], *entity.collider});
+    }
+    return result;
+}
+
 struct PlayWorld::State {
     kernel::HandlePool handles;
     std::map<UuidKey, kernel::Handle> by_id;
@@ -386,7 +479,7 @@ Result<void> PlayWorld::apply(std::span<const Mutation> mutations)
             if (next != entities.end() && next->id == spawn.id) {
                 return std::unexpected(Diagnostic{"E_SCENE_DUPLICATE", "Spawn UUID is already present", spawn.id.str()});
             }
-            entities.insert(next, SceneEntity{spawn.id, {}, {spawn.position}, {}});
+            entities.insert(next, SceneEntity{spawn.id, {}, {spawn.position}, {}, {}});
             spawned.push_back(spawn.id);
         }
     }

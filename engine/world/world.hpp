@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/contracts/physics_query.hpp"
 #include "engine/contracts/render_snapshot.hpp"
 #include "engine/world/assets.hpp"
 
@@ -23,6 +24,7 @@ struct SceneEntity {
     std::optional<kernel::Uuid> parent;
     kernel::Transform transform;
     std::optional<MeshRenderer> mesh_renderer;
+    std::optional<contracts::physics::Collider> collider;
 };
 
 struct SceneCamera {
@@ -56,6 +58,8 @@ public:
     nlohmann::json to_json() const;
     kernel::Result<void> save(const std::filesystem::path& path) const;
     std::unique_ptr<PlayWorld> create_play_world() const;
+    bool has_colliders() const;
+    kernel::Result<std::vector<contracts::physics::AuthoredBody>> collider_bodies() const;
 
 private:
     friend class PlayWorld;

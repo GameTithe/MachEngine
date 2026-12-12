@@ -405,7 +405,7 @@ struct PackageStage {
         if (directory.empty()) return;
         std::error_code ignored;
         for (const auto* name : {"MachEngine.exe", "modules.lock.json", "primitive.scene.json", "session.json",
-                                 "build.json", "LICENSE-Luau.txt", "LICENSE-nlohmann-json.txt",
+                                 "build.json", "LICENSE-Luau.txt", "LICENSE-nlohmann-json.txt", "LICENSE-Jolt.txt",
                                  ".verify-session.json", ".verify-result.json", ".verify-errors.log"}) {
             fs::remove(directory / name, ignored);
         }
@@ -624,6 +624,10 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     fs::copy_file(player.directory / "_deps" / "luau-src" / "LICENSE.txt", stage.directory / "LICENSE-Luau.txt");
     fs::copy_file(player.directory / "_deps" / "nlohmann_json-src" / "LICENSE.MIT",
                   stage.directory / "LICENSE-nlohmann-json.txt");
+    const auto& activated = expected_built_lock.at("activation_order");
+    if (std::ranges::find(activated, Json("maha.physics.jolt")) != activated.end()) {
+        fs::copy_file(player.directory / "_deps" / "jolt-src" / "LICENSE", stage.directory / "LICENSE-Jolt.txt");
+    }
 
     session["headless"] = true;
     session["ticks"] = 1;
@@ -634,7 +638,6 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     require_success(executable, {packaged_lock.native(), verify_session.native()}, stage.directory,
                     verify_result, verify_errors, 30'000);
     const auto reported = Json::parse(read_all(verify_result));
-    const auto& activated = expected_built_lock.at("activation_order");
     auto api = reported.at("api");
     const auto api_hash = api.at("sha256").get<std::string>();
     api.erase("sha256");

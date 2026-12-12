@@ -6,6 +6,10 @@
 #include "engine/script/runtime.hpp"
 #include "engine/world/world.hpp"
 
+#ifdef MAHA_PLAYER_HAS_JOLT
+#include "modules/maha.physics.jolt/adapter.hpp"
+#endif
+
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -113,7 +117,22 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
         throw ValidationError("E_SETTINGS", "movement_speed/ticks", "Invalid primitive test settings");
     }
     const auto authoring = require(world::AuthoringWorld::load(scene));
-    auto play = authoring.create_play_world();
+    std::unique_ptr<world::PlayWorld> render_world;
+    world::PlayWorld* play = nullptr;
+#ifdef MAHA_PLAYER_HAS_JOLT
+    physics::Scene physics_scene;
+    if (std::ranges::find(activated, "maha.physics.jolt") != activated.end()) {
+        require(physics_scene.open_candidate(authoring));
+        play = physics_scene.world();
+    }
+#endif
+    if (!play) {
+        if (authoring.has_colliders()) {
+            throw ValidationError("E_PHYSICS_MODULE", string_path(scene), "Collider scene requires the physics module");
+        }
+        render_world = authoring.create_play_world();
+        play = render_world.get();
+    }
     const auto sources = std::array{movement_source(speed)};
     auto script = require(script::Runtime::create(*play, sources, activated));
     require(script->start());
