@@ -1,0 +1,141 @@
+name: Windows arena package
+
+on:
+  push:
+    branches:
+      - '**'
+      - '!main'
+    paths:
+      - .github/workflows/windows-arena-package.yml
+      - CMakeLists.txt
+      - CMakePresets.json
+      - toolchain.lock.json
+      - 'apps/**'
+      - 'engine/**'
+      - 'modules/**'
+      - 'presets/**'
+      - 'schemas/**'
+      - 'shaders/**'
+      - 'tests/arena-package/**'
+      - 'tests/fixtures/module_host/**'
+      - 'tools/assetcook/**'
+      - 'tools/module_registry/**'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: windows-arena-package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build standalone arena
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      archive_sha256: ${{ steps.package.outputs.archive_sha256 }}
+      executable_sha256: ${{ steps.package.outputs.executable_sha256 }}
+      artifact_name: ${{ steps.package.outputs.artifact_name }}
+    steps:
+      - name: Check out exact source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Create, modify, build and package the arena
+        id: package
+        shell: pwsh
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: '3'
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'maha-arena-build'
+          ./tests/arena-package/build.ps1 -OutputDirectory $output -SourceRevision $env:GITHUB_SHA
+          $transfer = Get-Content -LiteralPath (Join-Path $output 'handoff/transfer.json') -Raw | ConvertFrom-Json
+          "archive_sha256=$($transfer.archive_sha256)" >> $env:GITHUB_OUTPUT
+          "executable_sha256=$($transfer.executable_sha256)" >> $env:GITHUB_OUTPUT
+          "artifact_name=arena-package-$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
+      - name: Upload the exact archive and its build evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.package.outputs.artifact_name }}
+          path: ${{ runner.temp }}/maha-arena-build/handoff
+          compression-level: 0
+          if-no-files-found: error
+      - name: Preserve diagnostics if packaging failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arena-build-diagnostics-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maha-arena-build/handoff/build-evidence
+          if-no-files-found: ignore
+
+  verify:
+    name: Play the same archive on a fresh Windows VM
+    needs: build
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 15
+    steps:
+      - name: Download the archive and standalone verifier
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.artifact_name }}
+          path: ${{ runner.temp }}/maha-arena-handoff
+      - name: Run the packaged arena without source or development tools
+        shell: pwsh
+        env:
+          EXPECTED_ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
+          EXPECTED_EXECUTABLE_SHA256: ${{ needs.build.outputs.executable_sha256 }}
+        run: |
+          $handoff = Join-Path $env:RUNNER_TEMP 'maha-arena-handoff'
+          $package = Join-Path $env:RUNNER_TEMP 'maha-arena-extracted'
+          $evidence = Join-Path $env:RUNNER_TEMP 'maha-arena-evidence'
+          New-Item -ItemType Directory -Path $evidence | Out-Null
+          $archive = Join-Path $handoff 'arena.zip'
+          $transfer = Get-Content -LiteralPath (Join-Path $handoff 'transfer.json') -Raw | ConvertFrom-Json
+          $archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($transfer.source_revision -cne $env:GITHUB_SHA -or $transfer.archive_sha256 -cne $archiveHash -or
+              $archiveHash -cne $env:EXPECTED_ARCHIVE_SHA256) {
+            throw 'Downloaded archive does not match the building VM and Git revision'
+          }
+          [IO.Compression.ZipFile]::ExtractToDirectory($archive, $package)
+          $executable = Join-Path $package 'MachEngine.exe'
+          $playerHash = (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($playerHash -cne $transfer.executable_sha256 -or $playerHash -cne $env:EXPECTED_EXECUTABLE_SHA256) {
+            throw 'Extracted Player does not match the packaged executable'
+          }
+          & (Join-Path $handoff 'verify.ps1') -Package $package -Evidence $evidence -SoftwareDx12
+          $result = Get-Content -LiteralPath (Join-Path $evidence 'package-validation.json') -Raw | ConvertFrom-Json
+          if ($result.status -cne 'passed' -or $result.artifact_sha256 -cne $playerHash -or
+              $result.built_lock_sha256 -cne $transfer.built_lock_sha256 -or
+              $result.package_manifest_sha256 -cne $transfer.package_manifest_sha256 -or
+              $result.build.source_revision -cne $env:GITHUB_SHA -or $result.build.project_revision -ne 1 -or
+              !$result.environment.computer_name_sha256 -or $result.environment.computer_name_sha256 -ceq $transfer.build_computer_sha256 -or
+              $result.render.state.gpu.software_adapter -ne $true -or $result.gameplay.configured_damage -ne 15 -or
+              !$result.gameplay.player_hits) {
+            throw 'Standalone Windows verification did not confirm the exact archive and WARP playback'
+          }
+          @{
+            status = 'passed'
+            source_revision = $env:GITHUB_SHA
+            archive_sha256 = $archiveHash
+            executable_sha256 = $playerHash
+            build_runner = $transfer.build_runner
+            build_computer_sha256 = $transfer.build_computer_sha256
+            verification_runner = $env:RUNNER_NAME
+            verification_computer_sha256 = $result.environment.computer_name_sha256
+            windows = $result.environment.os
+            windows_build = $result.environment.os_build
+            workflow_run = $env:GITHUB_RUN_ID
+            workflow_attempt = $env:GITHUB_RUN_ATTEMPT
+            evidence = 'package-validation.json'
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'separate-windows.json') -Encoding utf8NoBOM
+      - name: Upload Windows playback evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arena-windows-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maha-arena-evidence
+          if-no-files-found: warn
