@@ -78,7 +78,7 @@ function Measure-AssetCook([pscustomobject]$Case) {
 
 function Measure-Preset([pscustomobject]$Case, [int]$Repeat, [int]$Warmup, [int]$Duration, [switch]$Debug) {
     $label = if ($Debug) { "soak-$($Case.preset)" } else { "$Repeat-$($Case.preset)" }
-    if ((Get-Digest $Case.artifact) -ne $Case.artifact_sha256 -or (Get-Digest $Case.built_lock) -ne $Case.built_lock_sha256) {
+    if ((Get-Digest $Case.artifact) -ne $Case.artifact_sha256 -or (Get-Digest $Case.build_lock) -ne $Case.built_lock_sha256) {
         throw "Prepared build evidence changed for $($Case.preset)"
     }
     $capture = Join-Path $runDirectory "$label.bmp"
