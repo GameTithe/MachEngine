@@ -9,11 +9,13 @@
 #include <lualib.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <string_view>
 
 namespace maha::script {
@@ -21,6 +23,8 @@ namespace {
 
 constexpr int entity_tag = 1;
 constexpr double tick_seconds = 1.0 / 60.0;
+constexpr std::size_t navigation_trace_capacity = 256;
+enum class Phase { other, pre_physics, post_physics };
 
 struct LoadedModule {
     ModuleSource source;
@@ -42,7 +46,9 @@ struct Timer {
 };
 
 struct VmState {
-    VmState(world::PlayWorld& world, Limits limits) : world(world), limits(limits) {}
+    VmState(world::PlayWorld& world, Limits limits, NavigationContext navigation)
+        : world(world), limits(limits), navigation(navigation.provider),
+          motor_grants(navigation.motor_grants.begin(), navigation.motor_grants.end()) {}
     ~VmState() {
         if (vm) {
             lua_close(vm);
@@ -51,6 +57,8 @@ struct VmState {
 
     world::PlayWorld& world;
     Limits limits;
+    const contracts::navigation::Provider* navigation;
+    std::vector<MotorGrant> motor_grants;
     lua_State* vm{};
     std::size_t memory{};
     std::uint32_t interrupts_left{};
@@ -58,12 +66,17 @@ struct VmState {
     bool allocation_failed{};
     std::string binding_error;
     bool in_callback{};
+    Phase phase{Phase::other};
     std::map<std::string, LoadedModule*, std::less<>> modules;
     std::vector<std::unique_ptr<LoadedModule>> load_order;
     std::vector<world::Mutation> staged_mutations;
     std::vector<Timer> staged_timers;
     std::vector<Timer> timers;
+    std::vector<contracts::MoveIntent> staged_movement;
+    std::vector<contracts::MoveIntent> movement;
+    std::vector<NavigationTrace> navigation_trace;
     std::uint64_t tick{};
+    std::uint64_t last_post_tick{};
     bool started{};
     bool stopped{};
     bool stopping{};
@@ -147,6 +160,31 @@ double number_argument(lua_State* vm, int index)
     return value;
 }
 
+kernel::Vec3 vector_argument(lua_State* vm, int index)
+{
+    if (!lua_istable(vm, index)) reject(vm, "Expected a Vec3 table");
+    std::array<double, 3> coordinates{};
+    constexpr std::array names{"x", "y", "z"};
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        lua_rawgetfield(vm, index, names[i]);
+        coordinates[i] = number_argument(vm, -1);
+        lua_pop(vm, 1);
+    }
+    return {coordinates[0], coordinates[1], coordinates[2]};
+}
+
+void push_vector(lua_State* vm, kernel::Vec3 point)
+{
+    lua_createtable(vm, 0, 3);
+    lua_pushnumber(vm, point.x);
+    lua_rawsetfield(vm, -2, "x");
+    lua_pushnumber(vm, point.y);
+    lua_rawsetfield(vm, -2, "y");
+    lua_pushnumber(vm, point.z);
+    lua_rawsetfield(vm, -2, "z");
+    lua_setreadonly(vm, -1, true);
+}
+
 kernel::Handle entity_argument(lua_State* vm, int index)
 {
     if (!lua_isuserdata(vm, index) || lua_userdatatag(vm, index) != entity_tag) {
@@ -165,10 +203,90 @@ VmState& mutation_session(lua_State* vm)
     if (!session.in_callback) {
         reject(vm, "World mutations must be inside a lifecycle or timer callback");
     }
-    if (session.staged_mutations.size() + session.staged_timers.size() >= session.limits.commands_per_call) {
+    if (session.staged_mutations.size() + session.staged_timers.size()
+        + session.staged_movement.size() >= session.limits.commands_per_call) {
         reject(vm, "Callback command budget exceeded");
     }
     return session;
+}
+
+const LoadedModule& binding_owner(lua_State* vm)
+{
+    return *static_cast<const LoadedModule*>(lua_touserdata(vm, lua_upvalueindex(1)));
+}
+
+VmState& navigation_session(lua_State* vm)
+{
+    auto& session = state(vm);
+    if (!session.navigation || !session.in_callback || session.phase == Phase::other) {
+        reject(vm, "Navigation requires the fixed-update or post-physics phase");
+    }
+    return session;
+}
+
+const MotorGrant& movement_grant(lua_State* vm, kernel::Handle entity)
+{
+    const auto& session = state(vm);
+    const auto& source = binding_owner(vm).source.name;
+    const auto owner = std::ranges::find_if(session.motor_grants, [&](const MotorGrant& grant) {
+        return grant.module == source && session.world.resolve(grant.entity) == entity;
+    });
+    if (owner == session.motor_grants.end()) reject(vm, "The Luau module does not own this character movement intent");
+    return *owner;
+}
+
+void write_intent(std::vector<contracts::MoveIntent>& buffer, const contracts::MoveIntent& intent)
+{
+    const auto previous = std::ranges::find_if(buffer, [&](const auto& prior) {
+        return prior.owner.player == intent.owner.player && prior.owner.tick == intent.owner.tick;
+    });
+    if (previous == buffer.end()) buffer.push_back(intent);
+    else *previous = intent;
+}
+
+void stage_movement(lua_State* vm, const MotorGrant& grant, kernel::Vec3 velocity)
+{
+    auto& session = navigation_session(vm);
+    if (velocity.z != 0) reject(vm, "Character movement intent must be horizontal");
+    const auto post = session.phase == Phase::post_physics;
+    if (post && session.tick == std::numeric_limits<std::uint64_t>::max()) {
+        reject(vm, "Movement intent tick overflow");
+    }
+    write_intent(mutation_session(vm).staged_movement, {{grant.entity, grant.owner, session.tick + post}, velocity});
+}
+
+void publish_path(lua_State* vm, kernel::Vec3 start, kernel::Vec3 goal, const contracts::navigation::PathResult& result)
+{
+    auto& session = state(vm);
+    if (session.navigation_trace.size() == navigation_trace_capacity) {
+        session.navigation_trace.erase(session.navigation_trace.begin());
+    }
+    session.navigation_trace.push_back({session.tick, binding_owner(vm).source.name, start, goal,
+        result.status, result.reason, result.grid_revision, result.expanded_nodes, result.points.size(), result.truncated});
+
+    lua_createtable(vm, 0, 6);
+    const auto status = contracts::navigation::name(result.status);
+    lua_pushlstring(vm, status.data(), status.size());
+    lua_rawsetfield(vm, -2, "status");
+    const auto reason = contracts::navigation::name(result.reason);
+    if (!reason.empty()) {
+        lua_pushlstring(vm, reason.data(), reason.size());
+        lua_rawsetfield(vm, -2, "reason");
+    }
+    lua_pushnumber(vm, static_cast<double>(result.grid_revision));
+    lua_rawsetfield(vm, -2, "grid_revision");
+    lua_pushnumber(vm, static_cast<double>(result.expanded_nodes));
+    lua_rawsetfield(vm, -2, "expanded_nodes");
+    lua_pushboolean(vm, result.truncated);
+    lua_rawsetfield(vm, -2, "truncated");
+    lua_createtable(vm, static_cast<int>(result.points.size()), 0);
+    for (std::size_t i = 0; i < result.points.size(); ++i) {
+        push_vector(vm, result.points[i]);
+        lua_rawseti(vm, -2, static_cast<int>(i + 1));
+    }
+    lua_setreadonly(vm, -1, true);
+    lua_rawsetfield(vm, -2, "points");
+    lua_setreadonly(vm, -1, true);
 }
 
 void push_export_field(lua_State* vm, const LoadedModule& module, const char* field)
@@ -228,16 +346,34 @@ int load_module(lua_State* vm)
     auto& call = *static_cast<LoadCall*>(lua_touserdata(vm, 1));
     luaL_sandboxthread(vm);
     lua_newtable(vm);
-    for (const auto& binding : detail::bindings()) {
-        if (!detail::selected(binding, call.selected)) {
-            continue;
+    const auto install = [&](std::string_view group) {
+        bool installed = false;
+        for (const auto& binding : detail::bindings()) {
+            if (binding.group != group || !detail::selected(binding, call.selected)) continue;
+            lua_pushlightuserdata(vm, &call.module);
+            lua_pushcclosure(vm, binding.invoke, binding.name, 1);
+            lua_setfield(vm, -2, binding.name);
+            installed = true;
         }
-        lua_pushlightuserdata(vm, &call.module);
-        lua_pushcclosure(vm, binding.invoke, binding.name, 1);
-        lua_setfield(vm, -2, binding.name);
-    }
+        return installed;
+    };
+    install({});
     lua_setreadonly(vm, -1, true);
     lua_setglobal(vm, "maha");
+    if (state(vm).navigation) {
+        lua_newtable(vm);
+        for (const auto* group : {"navigation", "character"}) {
+            lua_newtable(vm);
+            if (install(group)) {
+                lua_setreadonly(vm, -1, true);
+                lua_setfield(vm, -2, group);
+            } else {
+                lua_pop(vm, 1);
+            }
+        }
+        lua_setreadonly(vm, -1, true);
+        lua_setglobal(vm, "ctx");
+    }
     lua_pushlightuserdata(vm, &call.module);
     lua_pushcclosure(vm, import_module, "require", 1);
     lua_setglobal(vm, "require");
@@ -249,7 +385,7 @@ int load_module(lua_State* vm)
     if (!lua_istable(vm, -1)) {
         luaL_error(vm, "Script module must return a table");
     }
-    for (const auto* name : {"start", "fixed_update", "stop"}) {
+    for (const auto* name : {"start", "fixed_update", "post_physics", "stop"}) {
         lua_rawgetfield(vm, -1, name);
         if (!lua_isnil(vm, -1) && !lua_isfunction(vm, -1)) {
             luaL_error(vm, "Lifecycle export %s must be a function", name);
@@ -308,12 +444,14 @@ kernel::Result<void> protected_call(VmState& session, lua_State* vm, lua_CFuncti
     return {};
 }
 
-kernel::Result<void> run_callback(VmState& session, LoadedModule& module, const char* name, bool fixed_update = false)
+kernel::Result<void> run_callback(VmState& session, LoadedModule& module, const char* name, Phase phase = Phase::other)
 {
     session.in_callback = true;
-    CallbackCall call{module, name, fixed_update};
+    session.phase = phase;
+    CallbackCall call{module, name, phase != Phase::other};
     const auto ran = protected_call(session, module.thread, invoke_callback, &call, module.file(), "E_SCRIPT_RUNTIME");
     session.in_callback = false;
+    session.phase = Phase::other;
     kernel::Result<void> result = ran;
     if (ran && !session.staged_mutations.empty()) {
         result = session.world.apply(session.staged_mutations);
@@ -322,9 +460,11 @@ kernel::Result<void> run_callback(VmState& session, LoadedModule& module, const 
         for (auto& timer : session.staged_timers) {
             session.timers.push_back(std::move(timer));
         }
+        for (const auto& intent : session.staged_movement) write_intent(session.movement, intent);
     }
     session.staged_mutations.clear();
     session.staged_timers.clear();
+    session.staged_movement.clear();
     return result;
 }
 
@@ -417,6 +557,46 @@ int schedule_timer(lua_State* vm)
     return 0;
 }
 
+int find_path(lua_State* vm)
+{
+    expect_arguments(vm, 2);
+    const auto& session = navigation_session(vm);
+    const auto start = vector_argument(vm, 1);
+    const auto goal = vector_argument(vm, 2);
+    const auto result = session.navigation->find_path(start, goal);
+    if (!result) reject(vm, result.error().message.c_str());
+    publish_path(vm, start, goal, *result);
+    return 1;
+}
+
+int move_toward(lua_State* vm)
+{
+    expect_arguments(vm, 3);
+    const auto& session = navigation_session(vm);
+    const auto entity = entity_argument(vm, 1);
+    const auto& grant = movement_grant(vm, entity);
+    const auto goal = vector_argument(vm, 2);
+    const auto speed = number_argument(vm, 3);
+    const auto matrix = session.world.world_transform(entity);
+    if (!matrix) reject(vm, "Stale navigation actor");
+    const auto& translation = matrix->rows[3];
+    const kernel::Vec3 start{translation[0], translation[1], translation[2]};
+    const auto result = session.navigation->steer(start, goal, speed);
+    if (!result) reject(vm, result.error().message.c_str());
+    stage_movement(vm, grant, result->velocity_mps);
+    publish_path(vm, start, goal, result->path);
+    return 1;
+}
+
+int desired_velocity(lua_State* vm)
+{
+    expect_arguments(vm, 2);
+    navigation_session(vm);
+    const auto& grant = movement_grant(vm, entity_argument(vm, 1));
+    stage_movement(vm, grant, vector_argument(vm, 2));
+    return 0;
+}
+
 }
 
 struct Runtime::Impl : VmState {
@@ -428,7 +608,7 @@ Runtime::~Runtime() = default;
 
 kernel::Result<std::unique_ptr<Runtime>> Runtime::create(
     world::PlayWorld& world, std::span<const ModuleSource> modules,
-    std::span<const std::string> selected_modules, Limits limits)
+    std::span<const std::string> selected_modules, Limits limits, NavigationContext navigation)
 {
     if (std::ranges::find(selected_modules, "maha.script.luau") == selected_modules.end()) {
         return std::unexpected(kernel::Diagnostic{"E_SCRIPT_API", "Luau is not selected", "maha.script.luau"});
@@ -436,6 +616,22 @@ kernel::Result<std::unique_ptr<Runtime>> Runtime::create(
     if (limits.memory_bytes == 0 || limits.interrupts_per_call == 0
         || limits.commands_per_call > 65536 || limits.timers > 65536) {
         return std::unexpected(kernel::Diagnostic{"E_SCRIPT_LIMIT", "Invalid session limits", ""});
+    }
+    const auto selected = [&](std::string_view id) {
+        return std::ranges::find(selected_modules, id) != selected_modules.end();
+    };
+    if (selected("maha.navigation.grid") != (navigation.provider != nullptr)
+        || (navigation.provider && navigation.provider->world_epoch() != world.epoch())) {
+        return std::unexpected(kernel::Diagnostic{"E_SCRIPT_API",
+            "Selected navigation requires a provider for this play world", "maha.navigation.grid"});
+    }
+    std::set<std::array<std::uint8_t, 16>> controlled;
+    for (const auto& grant : navigation.motor_grants) {
+        if (!navigation.provider || !selected("maha.move.character") || !grant.owner
+            || std::ranges::find(modules, grant.module, &ModuleSource::name) == modules.end()
+            || !world.resolve(grant.entity) || !controlled.insert(grant.entity.bytes).second) {
+            return std::unexpected(kernel::Diagnostic{"E_SCRIPT_API", "Invalid or duplicate Luau motor grant", grant.module});
+        }
     }
     const auto surface = build_api_surface(selected_modules);
     if (!surface) {
@@ -446,10 +642,13 @@ kernel::Result<std::unique_ptr<Runtime>> Runtime::create(
         return std::unexpected(checked.error());
     }
 
-    auto session = std::make_unique<Impl>(world, limits);
+    auto session = std::make_unique<Impl>(world, limits, navigation);
     session->staged_mutations.reserve(limits.commands_per_call);
     session->staged_timers.reserve(limits.commands_per_call);
     session->timers.reserve(limits.timers);
+    session->staged_movement.reserve(navigation.motor_grants.size());
+    session->movement.reserve(navigation.motor_grants.size() * 2);
+    if (navigation.provider) session->navigation_trace.reserve(navigation_trace_capacity);
     session->vm = lua_newstate(allocate, session.get());
     if (!session->vm) {
         return std::unexpected(kernel::Diagnostic{"E_SCRIPT_LIMIT", "Cannot allocate a Luau state", ""});
@@ -498,6 +697,7 @@ kernel::Result<void> Runtime::fixed_update()
         return std::unexpected(kernel::Diagnostic{"E_SCRIPT_SESSION", "Script session cannot advance", ""});
     }
     ++impl_->tick;
+    std::erase_if(impl_->movement, [&](const auto& intent) { return intent.owner.tick < impl_->tick; });
     std::optional<kernel::Diagnostic> error;
     std::vector<Timer> due;
     std::erase_if(impl_->timers, [&](Timer& timer) {
@@ -513,11 +713,25 @@ kernel::Result<void> Runtime::fixed_update()
         }
     }
     for (auto& module : impl_->load_order) {
-        keep_first(error, run_callback(*impl_, *module, "fixed_update", true));
+        keep_first(error, run_callback(*impl_, *module, "fixed_update", Phase::pre_physics));
     }
     if (error) {
         return std::unexpected(std::move(*error));
     }
+    return {};
+}
+
+kernel::Result<void> Runtime::post_physics()
+{
+    if (!impl_->started || impl_->stopped || impl_->tick == 0 || impl_->last_post_tick == impl_->tick) {
+        return std::unexpected(kernel::Diagnostic{"E_SCRIPT_SESSION", "Post-physics requires a new completed tick", ""});
+    }
+    impl_->last_post_tick = impl_->tick;
+    std::optional<kernel::Diagnostic> error;
+    for (auto& module : impl_->load_order) {
+        keep_first(error, run_callback(*impl_, *module, "post_physics", Phase::post_physics));
+    }
+    if (error) return std::unexpected(std::move(*error));
     return {};
 }
 
@@ -538,6 +752,7 @@ kernel::Result<void> Runtime::stop()
         }
     }
     impl_->stopped = true;
+    impl_->movement.clear();
     if (error) {
         return std::unexpected(std::move(*error));
     }
@@ -546,5 +761,16 @@ kernel::Result<void> Runtime::stop()
 
 std::uint64_t Runtime::tick() const { return impl_->tick; }
 std::size_t Runtime::pending_timers() const { return impl_->timers.size(); }
+
+std::vector<contracts::MoveIntent> Runtime::movement_intents() const
+{
+    std::vector<contracts::MoveIntent> current;
+    for (const auto& intent : impl_->movement) {
+        if (intent.owner.tick == impl_->tick) current.push_back(intent);
+    }
+    return current;
+}
+
+std::span<const NavigationTrace> Runtime::navigation_trace() const { return impl_->navigation_trace; }
 
 }

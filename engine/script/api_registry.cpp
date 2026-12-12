@@ -4,11 +4,11 @@
 
 #ifdef MAHA_HAS_INPUT_TYPES
 #include "engine/input/actions.hpp"
-#include <map>
 #endif
 
 #include <algorithm>
 #include <array>
+#include <map>
 #include <set>
 
 namespace maha::script {
@@ -22,13 +22,21 @@ std::span<const Binding> bindings()
         Binding{"maha.world", "move", "entity: Entity, dx: number, dy: number, dz: number", "()", "callback-transaction", &move_entity},
         Binding{"maha.world", "spawn", "x: number, y: number, z: number", "()", "callback-transaction", &spawn_entity},
         Binding{"maha.script.luau", "after", "ticks: number, callback: string", "()", "module-generation", &schedule_timer},
+        Binding{"maha.navigation.grid", "findPath", "start: Vec3, goal: Vec3", "PathResult", "fixed-physics-state",
+            &find_path, "navigation"},
+        Binding{"maha.navigation.grid", "moveToward", "entity: Entity, goal: Vec3, speed_mps: number", "PathResult",
+            "callback-transaction", &move_toward, "navigation", true},
+        Binding{"maha.move.character", "setDesiredVelocity", "entity: Entity, velocity: Vec3", "()",
+            "callback-transaction", &desired_velocity, "character", true},
     };
     return native_bindings;
 }
 
 bool selected(const Binding& binding, std::span<const std::string> modules)
 {
-    return std::ranges::find(modules, binding.owner) != modules.end();
+    const auto has = [&](std::string_view id) { return std::ranges::find(modules, id) != modules.end(); };
+    return has(binding.owner) && (!binding.requires_movement
+        || (has("maha.move.character") && has("maha.navigation.grid")));
 }
 
 }
@@ -65,7 +73,14 @@ kernel::Result<ApiSurface> build_api_surface(std::span<const std::string> select
         metadata["types"] = std::move(input_types);
     }
 #endif
+    const bool navigation = std::ranges::find(selected_modules, "maha.navigation.grid") != selected_modules.end();
+    if (navigation) {
+        declarations += "export type Vec3 = {x: number, y: number, z: number}\n"
+            "export type PathResult = {status: \"complete\" | \"partial\" | \"unreachable\", points: {Vec3}, "
+            "grid_revision: number, reason: string?, expanded_nodes: number, truncated: boolean}\n";
+    }
     declarations += "declare maha: {\n";
+    std::map<std::string_view, std::string> context;
     for (const auto& binding : detail::bindings()) {
         if (!detail::selected(binding, selected_modules)) {
             continue;
@@ -73,19 +88,30 @@ kernel::Result<ApiSurface> build_api_surface(std::span<const std::string> select
         if (!binding.invoke || !names.insert(binding.name).second) {
             return std::unexpected(kernel::Diagnostic{"E_SCRIPT_API", "Invalid native API registration", binding.name});
         }
+        const auto name = binding.group.empty() ? std::string(binding.name)
+            : "ctx." + std::string(binding.group) + "." + binding.name;
         metadata["functions"].push_back({
             {"provider", binding.owner},
-            {"name", binding.name},
+            {"name", name},
             {"parameters", binding.parameters},
             {"returns", binding.returns},
             {"lifetime", binding.lifetime},
             {"status", "implemented"},
             {"error", "E_SCRIPT_RUNTIME"},
         });
-        declarations += std::string("    ") + binding.name + ": (" + std::string(binding.parameters) +
-            ") -> " + std::string(binding.returns) + ",\n";
+        const auto signature = std::string("    ") + binding.name + ": (" + std::string(binding.parameters)
+            + ") -> " + std::string(binding.returns) + ",\n";
+        if (binding.group.empty()) declarations += signature;
+        else context[binding.group] += "    " + signature;
     }
     declarations += "}\n";
+    if (!context.empty()) {
+        declarations += "declare ctx: {\n";
+        for (const auto& [name, signature] : context) {
+            declarations += "    " + std::string(name) + ": {\n" + signature + "    },\n";
+        }
+        declarations += "}\n";
+    }
     const auto hash = modules::sha256(metadata.dump() + "\n" + declarations);
     metadata["sha256"] = hash;
     return ApiSurface{std::move(metadata), std::move(declarations), hash};

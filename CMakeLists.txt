@@ -239,6 +239,9 @@ if(BUILD_TESTING)
         target_link_libraries(physics_query_tests PRIVATE MahaModule_maha_dphysics_djolt)
         add_test(NAME jolt_physics_queries COMMAND physics_query_tests
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/physics_arena/query.scene.json")
+        if(NOT TARGET MahaModule_maha_dnavigation_dgrid)
+            add_subdirectory(modules/maha.navigation.grid)
+        endif()
         if(NOT TARGET MahaModule_maha_dmove_dcharacter)
             add_subdirectory(modules/maha.move.character)
         endif()
@@ -318,6 +321,12 @@ if(BUILD_TESTING)
         target_link_libraries(luau_tests PRIVATE maha_script)
         target_compile_definitions(luau_tests PRIVATE MAHA_HAS_INPUT_TYPES)
         add_test(NAME luau_lifecycle COMMAND luau_tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/foundation/primitive.scene.json")
+        add_executable(navigation_grid_tests tests/navigation_grid_tests.cpp)
+        target_link_libraries(navigation_grid_tests PRIVATE MahaModule_maha_dnavigation_dgrid
+            MahaModule_maha_dmove_dcharacter maha_script)
+        add_test(NAME navigation_grid_luau COMMAND navigation_grid_tests
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/navigation/grid.scene.json"
+            "${CMAKE_CURRENT_BINARY_DIR}/navigation-grid.evidence.json")
         add_executable(dx12_renderer_tests tests/dx12_renderer_tests.cpp)
         target_link_libraries(dx12_renderer_tests PRIVATE MahaModule_maha_drender_ddx12 maha_platform_win32)
         add_test(NAME dx12_renderer_hardware COMMAND dx12_renderer_tests)

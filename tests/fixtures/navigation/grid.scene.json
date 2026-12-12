@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "camera": {"eye": [-8, 0, 6], "direction": [1, 0, -0.5], "up": [0, 0, 1], "fov_degrees": 60, "near": 0.1, "far": 200},
+  "entities": [
+    {
+      "id": "71000000-0000-4000-8000-000000000000",
+      "parent": null,
+      "components": {
+        "transform": {"translation": [-9, 1, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+        "character_motor": {},
+        "collider": {"shape": "capsule", "layer": "Character", "local_offset": [0, 0, 0.9], "is_trigger": false, "radius": 0.35, "total_height": 1.8}
+      }
+    },
+    {
+      "id": "71000000-0000-4000-8000-000000000001",
+      "parent": null,
+      "components": {
+        "transform": {"translation": [-4, -2, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+        "character_motor": {},
+        "collider": {"shape": "capsule", "layer": "Character", "local_offset": [0, 0, 0.9], "is_trigger": false, "radius": 0.35, "total_height": 1.8}
+      }
+    },
+    {
+      "id": "71000000-0000-4000-8000-000000000002",
+      "parent": null,
+      "components": {
+        "transform": {"translation": [50, 0, -0.25], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+        "collider": {"shape": "box", "layer": "WorldStatic", "local_offset": [0, 0, 0], "is_trigger": false, "half_extents": [150, 100, 0.25]}
+      }
+    },
+    {
+      "id": "71000000-0000-4000-8000-000000000003",
+      "parent": null,
+      "components": {
+        "transform": {"translation": [0, -1, 1.2], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+        "collider": {"shape": "box", "layer": "WorldStatic", "local_offset": [0, 0, 0], "is_trigger": false, "half_extents": [0.15, 2, 1.2]}
+      }
+    },
+    {
+      "id": "71000000-0000-4000-8000-000000000004",
+      "parent": "71000000-0000-4000-8000-000000000001",
+      "components": {
+        "transform": {"translation": [0, 0, 0.9], "rotation": [0, 0, 0, 1], "scale": [0.45, 0.45, 1.7]},
+        "mesh_renderer": {"asset_id": "builtin.cube", "color": [0.92, 0.54, 0.18, 1]}
+      }
+    },
+    {
+      "id": "71000000-0000-4000-8000-000000000005",
+      "parent": "71000000-0000-4000-8000-000000000003",
+      "components": {
+        "transform": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [0.3, 4, 2.4]},
+        "mesh_renderer": {"asset_id": "builtin.cube", "color": [0.38, 0.51, 0.65, 1]}
+      }
+    },
+    {
+      "id": "71000000-0000-4000-8000-000000000006",
+      "parent": "71000000-0000-4000-8000-000000000002",
+      "components": {
+        "transform": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [300, 200, 0.5]},
+        "mesh_renderer": {"asset_id": "builtin.cube", "color": [0.21, 0.27, 0.32, 1]}
+      }
+    }
+  ]
+}
