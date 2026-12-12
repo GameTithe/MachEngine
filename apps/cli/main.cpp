@@ -40,7 +40,7 @@ struct Arguments {
                 continue;
             }
             if (value == L"--json") continue;
-            if (value == L"--headless" || value == L"--gpu-debug" || value == L"--reuse-native") {
+            if (value == L"--headless" || value == L"--gpu-debug" || value == L"--reuse-native" || value == L"--debug-overlay") {
                 if (!options.emplace(value, L"true").second) {
                     throw ValidationError("E_ARGUMENT", utf8(value), "Option is repeated");
                 }
@@ -153,15 +153,15 @@ Json describe_camera_change(const maha::commands::ProjectSnapshot& active, std::
         {"reason", "Camera selection requires confirming its matching control, aim and character presentation. Choose an action preset."}};
 }
 
-std::uint64_t revision_argument(std::wstring_view value)
+std::uint64_t unsigned_argument(std::wstring_view value, std::string_view option)
 {
     const auto bytes = utf8(value);
-    std::uint64_t revision{};
-    const auto parsed = std::from_chars(bytes.data(), bytes.data() + bytes.size(), revision);
+    std::uint64_t result{};
+    const auto parsed = std::from_chars(bytes.data(), bytes.data() + bytes.size(), result);
     if (parsed.ec != std::errc{} || parsed.ptr != bytes.data() + bytes.size()) {
-        throw ValidationError("E_ARGUMENT", "--expected-revision", "Expected a nonnegative revision number");
+        throw ValidationError("E_ARGUMENT", std::string(option), "Expected a nonnegative integer");
     }
-    return revision;
+    return result;
 }
 
 Json dispatch(const Arguments& args, Json& revision, const std::string& request_id)
@@ -228,17 +228,30 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
     }
     if (command == L"run") {
         args.check(1, {L"--project", L"--headless", L"--gpu-debug", L"--reuse-native", L"--ticks",
-                       L"--capture", L"--candidate"});
+                       L"--capture", L"--candidate", L"--benchmark", L"--warmup", L"--debug-overlay"});
         RunOptions options;
         options.headless = args.options.contains(L"--headless");
         options.gpu_debug = args.options.contains(L"--gpu-debug");
         options.reuse_native = args.options.contains(L"--reuse-native");
+        options.debug_overlay = args.options.contains(L"--debug-overlay");
         if (args.options.contains(L"--capture")) options.capture = args.required_path(L"--capture");
         if (args.options.contains(L"--candidate")) options.candidate = args.required_path(L"--candidate");
-        const auto tick_text = utf8(args.get(L"--ticks", L"0"));
-        const auto parsed = std::from_chars(tick_text.data(), tick_text.data() + tick_text.size(), options.ticks);
-        if (parsed.ec != std::errc{} || parsed.ptr != tick_text.data() + tick_text.size() || options.ticks > 36000) {
+        options.ticks = unsigned_argument(args.get(L"--ticks", L"0"), "--ticks");
+        if (options.ticks > 36000) {
             throw ValidationError("E_ARGUMENT", "--ticks", "Expected an integer from 0 to 36000");
+        }
+        if (args.options.contains(L"--benchmark")) {
+            options.benchmark_seconds = unsigned_argument(args.get(L"--benchmark"), "--benchmark");
+            if (options.benchmark_seconds == 0 || options.benchmark_seconds > 600 || options.headless ||
+                options.ticks || !options.candidate.empty() || options.reuse_native) {
+                throw ValidationError("E_ARGUMENT", "--benchmark", "Expected 1 to 600 seconds in a realtime, uncapped session");
+            }
+        }
+        if (args.options.contains(L"--warmup")) {
+            options.warmup_seconds = unsigned_argument(args.get(L"--warmup"), "--warmup");
+            if (!options.benchmark_seconds || options.warmup_seconds > 60) {
+                throw ValidationError("E_ARGUMENT", "--warmup", "Expected 0 to 60 warmup seconds for a benchmark");
+            }
         }
         auto result = run_player(args.required_path(L"--project"), catalog, options);
         revision = result.at("revision");
@@ -295,7 +308,7 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         const auto project = args.required_path(L"--project");
         const auto plan = read_document(args.required_path(L"--plan"), DocumentKind::plan);
         if (args.options.contains(L"--expected-revision") &&
-            plan.at("base_revision") != revision_argument(args.get(L"--expected-revision"))) {
+            plan.at("base_revision") != unsigned_argument(args.get(L"--expected-revision"), "--expected-revision")) {
             throw ValidationError("E_STALE_REVISION", "/base_revision", "Expected revision does not match the plan");
         }
         auto result = apply_change(project, plan, utf8(request), catalog, nullptr,

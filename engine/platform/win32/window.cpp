@@ -24,6 +24,7 @@ struct Window::State {
     inline static State* raw_mouse_owner{};
     HWND handle{};
     const DWORD thread_id{GetCurrentThreadId()};
+    DPI_AWARENESS_CONTEXT previous_dpi{};
     bool events_lost{};
     bool raw_mouse_enabled{};
     MouseDelta mouse_delta;
@@ -33,6 +34,7 @@ struct Window::State {
     {
         if (thread_id != GetCurrentThreadId()) std::terminate();
         if (handle && !DestroyWindow(handle)) std::terminate();
+        if (previous_dpi) SetThreadDpiAwarenessContext(previous_dpi);
     }
 
     void record(EventKind kind, int width = 0, int height = 0) noexcept
@@ -127,6 +129,34 @@ kernel::Result<Window> Window::create(std::wstring_view title, int width, int he
     }
     if (visible) ShowWindow(state->handle, SW_SHOW);
     return Window(std::move(state));
+}
+
+kernel::Result<Window> Window::create_client(std::wstring_view title, int width, int height)
+{
+    const auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if (!previous) return win32_error("SetThreadDpiAwarenessContext", GetLastError());
+    auto window = create(title, width, height, false);
+    if (!window) {
+        SetThreadDpiAwarenessContext(previous);
+        return std::unexpected(window.error());
+    }
+    window->state_->previous_dpi = previous;
+    const auto hwnd = window->state_->handle;
+    RECT outer{0, 0, width, height};
+    if (!AdjustWindowRectExForDpi(&outer, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForWindow(hwnd))) {
+        return win32_error("AdjustWindowRectExForDpi", GetLastError());
+    }
+    if (!SetWindowPos(hwnd, nullptr, 0, 0, outer.right - outer.left, outer.bottom - outer.top,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER)) {
+        return win32_error("SetWindowPos", GetLastError());
+    }
+    ShowWindow(hwnd, SW_SHOW);
+    RECT client{};
+    if (!GetClientRect(hwnd, &client)) return win32_error("GetClientRect", GetLastError());
+    if (client.right - client.left != width || client.bottom - client.top != height) {
+        return std::unexpected(kernel::Diagnostic{"E_WIN32", "Window client size does not match the requested pixel extent", {}});
+    }
+    return window;
 }
 
 Window::Window(std::unique_ptr<State> state) : state_(std::move(state)) {}

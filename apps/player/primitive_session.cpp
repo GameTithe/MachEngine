@@ -1,6 +1,9 @@
 #include "apps/player/primitive_session.hpp"
 #include "apps/player/asset_render_session.hpp"
 #include "apps/player/scene_style.hpp"
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+#include "apps/player/benchmark.hpp"
+#endif
 #ifdef MAHA_PLAYER_HAS_ARENA
 #include "apps/player/arena_round.hpp"
 #endif
@@ -114,9 +117,14 @@ struct Display {
     unsigned height;
 };
 
-Display create_display(bool visible, bool debug, std::wstring_view title)
+Display create_display(bool visible, bool debug, std::wstring_view title, [[maybe_unused]] bool benchmark)
 {
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+    auto window = benchmark ? require(platform::Window::create_client(title, Benchmark::width, Benchmark::height))
+                            : require(platform::Window::create(title, 960, 640, visible));
+#else
     auto window = require(platform::Window::create(title, 960, 640, visible));
+#endif
     RECT bounds{};
     if (!GetClientRect(static_cast<HWND>(window.native_handle()), &bounds)) {
         throw ValidationError("E_WIN32", "", "Could not read the initial client rectangle");
@@ -142,6 +150,33 @@ bool pump_display(Display& display)
     return true;
 }
 
+Json captured_render_snapshot(const contracts::RenderSnapshot& snapshot,
+    const std::optional<contracts::ActorRenderPose>& active_pose)
+{
+    auto draws = Json::array();
+    for (const auto& draw : snapshot.draws) {
+        draws.push_back({{"mesh", draw.mesh}, {"world", draw.world.rows}, {"color", draw.color}});
+    }
+    auto result = Json{{"tick", snapshot.tick}, {"world_epoch", snapshot.world_epoch},
+        {"project_revision", snapshot.project_revision}, {"view_projection", snapshot.view_projection.rows}, {"draws", std::move(draws)}};
+    if (!snapshot.mesh_draws.empty()) {
+        auto imported = Json::array();
+        for (const auto& draw : snapshot.mesh_draws) {
+            Json item{{"content_id", draw.asset->content_id}, {"primitive", draw.primitive},
+                {"world", draw.world.rows}, {"palette_joints", draw.pose ? draw.pose->joint_palette.size() : 0}};
+            if (draw.entity) item["entity"] = draw.entity->str();
+            if (draw.cooked_node) item["cooked_node"] = *draw.cooked_node;
+            item["visible"] = draw.visible;
+            item["casts_shadow"] = draw.casts_shadow;
+            item["world_outline"] = draw.world_outline;
+            if (draw.pose) item["pose_source"] = active_pose && active_pose->pose == draw.pose ? "animation" : "bind";
+            imported.push_back(std::move(item));
+        }
+        result["mesh_draws"] = std::move(imported);
+    }
+    return result;
+}
+
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
 
 struct CharacterKey {
@@ -164,6 +199,7 @@ struct ReplayKey {
     std::string_view key;
     bool down;
     std::optional<contracts::AxisPair> cursor_uv;
+    double delta{};
 };
 
 std::vector<ReplayKey> read_character_replay(const Json& replay, bool arena)
@@ -177,14 +213,27 @@ std::vector<ReplayKey> read_character_replay(const Json& replay, bool arena)
     std::uint64_t previous_tick = 0;
     for (const auto& event : replay) {
         if (!event.is_object() || !event.contains("tick") || !event["tick"].is_number_unsigned()
-            || !event.contains("key") || !event["key"].is_string() || !event.contains("down") || !event["down"].is_boolean()) {
-            throw ValidationError("E_INPUT_REPLAY", setting, "Expected a tick, key and down state for every replay event");
+            || !event.contains("key") || !event["key"].is_string()) {
+            throw ValidationError("E_INPUT_REPLAY", setting, "Expected a tick and key for every replay event");
         }
         const auto tick = event["tick"].get<std::uint64_t>();
         if (tick == 0 || tick > 36000 || tick < previous_tick) {
             throw ValidationError("E_INPUT_REPLAY", setting, "Replay ticks must be valid and nondecreasing");
         }
         const auto& control = event["key"].get_ref<const std::string&>();
+        previous_tick = tick;
+        if (control == "DX" || control == "DY") {
+            const auto delta = event.find("delta");
+            if (event.size() != 3 || delta == event.end() || !delta->is_number() ||
+                !std::isfinite(delta->get<double>()) || std::abs(delta->get<double>()) > 4096) {
+                throw ValidationError("E_INPUT_REPLAY", setting, "Mouse replay requires a signed delta within 4096 pixels");
+            }
+            events.push_back({tick, control == "DX" ? "DX" : "DY", false, {}, delta->get<double>()});
+            continue;
+        }
+        if (!event.contains("down") || !event["down"].is_boolean()) {
+            throw ValidationError("E_INPUT_REPLAY", setting, "Keyboard and button replay require a down state");
+        }
         const bool down = event["down"].get<bool>();
         if (control == "LEFT") {
             const auto uv = event.find("viewport_uv");
@@ -199,6 +248,8 @@ std::vector<ReplayKey> read_character_replay(const Json& replay, bool arena)
             events.push_back({tick, "LEFT", down, point});
         } else if (arena && control == "R" && event.size() == 3) {
             events.push_back({tick, "R", down, {}});
+        } else if ((control == "ZOOM_IN" || control == "ZOOM_OUT") && event.size() == 3) {
+            events.push_back({tick, control == "ZOOM_IN" ? "ZOOM_IN" : "ZOOM_OUT", down, {}});
         } else if (control == "UI_CAPTURE") {
             if (event.size() != 3) throw ValidationError("E_INPUT_REPLAY", setting, "Invalid UI capture replay event");
             events.push_back({tick, "UI_CAPTURE", down, {}});
@@ -209,7 +260,6 @@ std::vector<ReplayKey> read_character_replay(const Json& replay, bool arena)
             }
             events.push_back({tick, key->name, down, {}});
         }
-        previous_tick = tick;
     }
     return events;
 }
@@ -404,7 +454,7 @@ struct CharacterSession {
 
     void step(const modules::ModuleHost& host, std::uint64_t tick, platform::Window* display_window,
               std::uint32_t width, std::uint32_t height, std::span<const contracts::MoveIntent> scripted,
-              bool movement_enabled = true)
+              bool movement_enabled = true, std::string_view automated_move = {})
     {
         restart_pressed = false;
         const auto restart_key = [&](bool down) {
@@ -412,7 +462,12 @@ struct CharacterSession {
             restart_held = down;
         };
         bool cursor_in_view = false;
-        if (replay) {
+        if (!automated_move.empty()) {
+            actions.set_context(true, false);
+            for (const auto& key : character_keys) {
+                require(actions.push(input::Device::keyboard, key.name, key.name == automated_move ? 1.0 : 0.0));
+            }
+        } else if (replay) {
             while (next_event < replay->size() && (*replay)[next_event].tick == tick) {
                 const auto& event = (*replay)[next_event++];
                 if (event.cursor_uv) {
@@ -422,9 +477,18 @@ struct CharacterSession {
                     restart_key(event.down);
                 } else if (event.key == "UI_CAPTURE") {
                     actions.set_context(true, event.down);
+                } else if (event.key == "ZOOM_IN") {
+                    zoom_in_held = event.down;
+                } else if (event.key == "ZOOM_OUT") {
+                    zoom_out_held = event.down;
+                } else if (event.key == "DX" || event.key == "DY") {
+                    require(actions.push(input::Device::mouse, event.key, event.delta));
                 } else {
                     require(actions.push(input::Device::keyboard, event.key, event.down ? 1.0 : 0.0));
                 }
+            }
+            if (camera_provider == "maha.camera.top_down") {
+                zoom_m += (static_cast<int>(zoom_out_held) - static_cast<int>(zoom_in_held)) * 0.1;
             }
         } else {
             const auto window = display_window ? static_cast<HWND>(display_window->native_handle()) : nullptr;
@@ -512,6 +576,8 @@ struct CharacterSession {
     std::optional<kernel::Vec3> previous_ground_point;
     Json camera_output;
     double zoom_m{12.0};
+    bool zoom_in_held{};
+    bool zoom_out_held{};
 #ifdef MAHA_PLAYER_HAS_THIRD_PERSON
     camera::ThirdPersonCamera orbit;
 #endif
@@ -594,17 +660,32 @@ script::ModuleSource navigation_source(const NavigationGoal& plan)
 }
 
 Json run_primitive(const Json& request, const fs::path& request_directory, std::span<const std::string> activated,
-                   [[maybe_unused]] const Json& bindings, [[maybe_unused]] const modules::ModuleHost& host)
+                   [[maybe_unused]] const Json& bindings, [[maybe_unused]] const modules::ModuleHost& host,
+                   [[maybe_unused]] std::chrono::steady_clock::time_point startup)
 {
     const auto scene = path_from(request, "scene", request_directory);
-    const auto speed = request.value("movement_speed", 1.0);
+    const auto configured_speed = request.value("movement_speed", 1.0);
     const auto revision = request.value("revision", std::uint64_t{});
     const auto tick_limit = request.value("ticks", std::uint64_t{});
     const bool headless = request.value("headless", false);
     const bool debug = request.value("gpu_debug", false);
     const bool capture = request.contains("capture");
-    const auto stop_at = (headless || capture) && tick_limit == 0 ? 60 : tick_limit;
-    if (!std::isfinite(speed) || speed < 0.01 || speed > 32 || tick_limit > 36000) {
+    if (request.contains("debug_overlay") && !request.at("debug_overlay").is_boolean()) {
+        throw ValidationError("E_DEBUG_OVERLAY", "debug_overlay", "Expected a boolean overlay switch");
+    }
+    const bool debug_overlay = request.value("debug_overlay", false);
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+    auto benchmark = Benchmark::from_request(request, startup);
+    const bool measured = benchmark.has_value();
+#else
+    constexpr bool measured = false;
+    if (debug_overlay || request.contains("benchmark_seconds") || request.contains("warmup_seconds")) {
+        throw ValidationError("E_DEBUG_OVERLAY", "", "This Player does not contain development diagnostics");
+    }
+#endif
+    const auto speed = measured ? 5.0 : configured_speed;
+    const auto stop_at = !measured && (headless || capture) && tick_limit == 0 ? 60 : tick_limit;
+    if (!std::isfinite(configured_speed) || configured_speed < 0.01 || configured_speed > 32 || tick_limit > 36000) {
         throw ValidationError("E_SETTINGS", "movement_speed/ticks", "Invalid primitive test settings");
     }
     const auto project_root = request.contains("asset_project") ? path_from(request, "asset_project", request_directory) : request_directory;
@@ -627,6 +708,9 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     world::PlayWorld* play = nullptr;
     const bool has_character = authoring.has_character_motors();
     const bool arena_requested = request.contains("arena");
+    if (debug_overlay && !arena_requested) {
+        throw ValidationError("E_DEBUG_OVERLAY", "debug_overlay", "Arena diagnostics require a selected arena");
+    }
     if (request.contains("character_replay") && !has_character) {
         throw ValidationError("E_INPUT_REPLAY", string_path(scene), "Character replay requires a scene with a character motor");
     }
@@ -638,7 +722,7 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
             || bindings.at("rules.main").at("provider").get_ref<const std::string&>() != arena::rules_module) {
             throw ValidationError("E_ARENA_CONFIG", "/settings/arena", "Arena requires its rules binding, character scene and combat roster");
         }
-        arena_settings = ArenaSettings::read(request);
+        arena_settings = ArenaSettings::read(request, !measured);
     }
 #else
     if (arena_requested) throw ValidationError("E_ARENA_PROVIDER", "/settings/arena", "Arena rules must be selected");
@@ -648,7 +732,9 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #ifdef MAHA_PLAYER_HAS_ARENA
         if (arena_settings) {
             auto round_request = request;
-            if (arena_settings->replays.is_array()) {
+            if (measured) {
+                round_request.erase("character_replay");
+            } else if (arena_settings->replays.is_array()) {
                 round_request["character_replay"] = round < arena_settings->replays.size()
                     ? arena_settings->replays.at(round) : Json::array();
             }
@@ -773,20 +859,50 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #endif
 
     std::optional<Display> display;
-    if (!headless || capture || debug) {
-        display.emplace(create_display(!headless, debug, has_character ? L"MachEngine - Character Motor" : L"MachEngine - Foundation"));
+    if (!headless || capture || debug || debug_overlay) {
+        display.emplace(create_display(!headless, debug, has_character ? L"MachEngine - Character Motor" : L"MachEngine - Foundation", measured));
         if (scene_style) {
             require(display->renderer.install_style_pipeline(render::scene_render_graph(), scene_style->shaders));
         }
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
-        if (!headless && character && character->uses_relative_mouse()) require(display->window.enable_relative_mouse());
+        if (!headless && !measured && character && character->uses_relative_mouse()) {
+            require(display->window.enable_relative_mouse());
+        }
 #endif
     }
     kernel::FixedClock clock;
     auto now = platform::monotonic_now();
     Json captured_snapshot;
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+    Json benchmark_result;
+    std::optional<contracts::RenderSnapshot> benchmark_capture;
+    std::optional<contracts::ActorRenderPose> benchmark_last_pose;
+    std::optional<contracts::RenderDebugOverlay> displayed_overlay;
+#endif
     while (stop_at == 0 || clock.ticks() < stop_at) {
-        if (display && !pump_display(*display)) break;
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+        auto frame_started = measured ? platform::monotonic_now() : Benchmark::Clock::time_point{};
+        if (benchmark && benchmark->complete(frame_started)) {
+            benchmark_result = benchmark->finish(display->renderer, frame_started);
+            if (capture && benchmark_capture) {
+                require(display->renderer.capture_bmp(path_from(request, "capture", request_directory)));
+                captured_snapshot = captured_render_snapshot(*benchmark_capture, benchmark_last_pose);
+            }
+            break;
+        }
+#endif
+        if (display && !pump_display(*display)) {
+            if (measured) throw ValidationError("E_BENCHMARK_INTERRUPTED", "benchmark_seconds", "Benchmark window was closed early");
+            break;
+        }
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+        if (benchmark) {
+            if (display->width != Benchmark::width || display->height != Benchmark::height) {
+                throw ValidationError("E_BENCHMARK_EXTENT", "benchmark_seconds", "Benchmark window was resized or minimized");
+            }
+            frame_started = benchmark->prepare_frame(display->renderer, frame_started);
+        }
+#endif
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
         if (display && character && character->displayed_view &&
             (character->displayed_view->width != display->width || character->displayed_view->height != display->height)) {
@@ -825,9 +941,23 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                 }
                 const auto intents = arena_round->before_motor();
                 auto* window = !headless && display ? &display->window : nullptr;
+                std::string_view automated_move;
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+                if (benchmark) automated_move = Benchmark::movement(arena_round->tick());
+#endif
                 character->step(host, arena_round->tick(), window, display && display->width ? display->width : 960,
-                    display && display->height ? display->height : 640, intents, arena_round->state() == arena::RoundState::playing);
+                    display && display->height ? display->height : 640, intents, arena_round->state() == arena::RoundState::playing,
+                    automated_move);
                 arena_round->after_motor(character->combat_aim, character->restart_pressed);
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+                if (benchmark) {
+                    if (arena_round->state() != arena::RoundState::playing || !character->camera_view) {
+                        throw ValidationError("E_BENCHMARK_PATH", "benchmark_seconds", "Arena left the benchmark camera path");
+                    }
+                    const auto& view = *character->camera_view;
+                    benchmark->observe_camera(arena_round->tick(), view.description.position_m, view.sample.unjittered_view_projection);
+                }
+#endif
                 if (retired) arena_restarts.push_back(arena_round->reject_retired(*retired));
                 continue;
             }
@@ -891,32 +1021,26 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                 snapshot.lighting.eye_m = character->camera_view->description.position_m;
             }
 #endif
-            require(display->renderer.draw(snapshot, !headless));
+#if defined(MAHA_DEVELOPMENT_OVERLAY) && defined(MAHA_PLAYER_HAS_ARENA)
+            if (debug_overlay && arena_round) snapshot.overlay = arena_round->debug_overlay();
+#endif
+            require(display->renderer.draw(snapshot, !headless && !measured));
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+            if (benchmark) benchmark->submitted(frame_started);
+            if (snapshot.overlay) displayed_overlay = snapshot.overlay;
+#endif
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
             if (character && character->camera_view) character->displayed_view = character->camera_view->sample;
 #endif
-            if (capture && captured_snapshot.is_null() && snapshot.tick == stop_at) {
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+            if (benchmark && capture) {
+                benchmark_capture = std::move(snapshot);
+                benchmark_last_pose = std::move(active_pose);
+            }
+#endif
+            if (!measured && capture && captured_snapshot.is_null() && snapshot.tick == stop_at) {
                 require(display->renderer.capture_bmp(path_from(request, "capture", request_directory)));
-                auto draws = Json::array();
-                for (const auto& draw : snapshot.draws) {
-                    draws.push_back({{"mesh", draw.mesh}, {"world", draw.world.rows}, {"color", draw.color}});
-                }
-                auto imported = Json::array();
-                for (const auto& draw : snapshot.mesh_draws) {
-                    Json item{{"content_id", draw.asset->content_id}, {"primitive", draw.primitive},
-                        {"world", draw.world.rows}, {"palette_joints", draw.pose ? draw.pose->joint_palette.size() : 0}};
-                    if (draw.entity) item["entity"] = draw.entity->str();
-                    if (draw.cooked_node) item["cooked_node"] = *draw.cooked_node;
-                    item["visible"] = draw.visible;
-                    item["casts_shadow"] = draw.casts_shadow;
-                    item["world_outline"] = draw.world_outline;
-                    if (draw.pose) item["pose_source"] = active_pose && active_pose->pose == draw.pose ? "animation" : "bind";
-                    imported.push_back(std::move(item));
-                }
-                captured_snapshot = {{"tick", snapshot.tick}, {"world_epoch", snapshot.world_epoch},
-                    {"project_revision", snapshot.project_revision}, {"view_projection", snapshot.view_projection.rows},
-                    {"draws", std::move(draws)}};
-                if (!imported.empty()) captured_snapshot["mesh_draws"] = std::move(imported);
+                captured_snapshot = captured_render_snapshot(snapshot, active_pose);
             }
         } else if (!headless) {
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
@@ -928,6 +1052,14 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     if (script) require(script->stop());
     Json result = {{"ticks", clock.ticks()}, {"movement_speed", speed}, {"state", state},
                    {"scene", string_path(scene)}};
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+    if (benchmark) result["benchmark"] = std::move(benchmark_result);
+    if (displayed_overlay) {
+        const auto& overlay = *displayed_overlay;
+        result["debug_overlay"] = {{"tick", overlay.tick}, {"player_hp", overlay.player_hp}, {"enemy_hp", overlay.enemy_hp},
+            {"phase", overlay.phase}, {"cooldown_ticks", overlay.cooldown_ticks}};
+    }
+#endif
     if (scene_style) {
         result["render_style"] = {{"provider", scene_style->provider}, {"ibl_key", scene_style->ibl_key}};
     }

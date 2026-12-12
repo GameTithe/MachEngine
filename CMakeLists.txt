@@ -247,6 +247,10 @@ if(WIN32)
             "{\"source_revision\":${source_revision},\"source_dirty\":${source_dirty},\"static_crt\":${static_crt}}\n")
         target_sources(maha_foundation_player PRIVATE apps/player/primitive_session.cpp apps/player/asset_render_session.cpp
             apps/player/scene_style.cpp)
+        if(NOT MAHA_STATIC_PLAYER_RUNTIME)
+            target_sources(maha_foundation_player PRIVATE apps/player/benchmark.cpp)
+            target_compile_definitions(maha_foundation_player PRIVATE MAHA_DEVELOPMENT_OVERLAY)
+        endif()
         target_compile_definitions(maha_foundation_player PRIVATE MAHA_PRIMITIVE_PLAYER)
         target_link_libraries(maha_foundation_player PRIVATE maha_platform_win32 MahaModule_maha_drender_ddx12 maha_asset_ready)
     endif()
@@ -451,6 +455,18 @@ if(BUILD_TESTING)
             "-DMAHA_CLI=$<TARGET_FILE:maha>" "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/commands_cli.cmake")
         set_tests_properties(commands_cli PROPERTIES TIMEOUT 420)
+        if(TARGET navigation_grid_tests AND TARGET third_person_camera_tests AND TARGET dx12_renderer_tests
+           AND TARGET animation_pose_tests AND TARGET combat_melee_tests AND TARGET assetcook)
+            add_test(NAME arena_compatibility COMMAND "${CMAKE_COMMAND}"
+                "-DMAHA_CLI=$<TARGET_FILE:maha>" "-DASSETCOOK=$<TARGET_FILE:assetcook>"
+                "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}" "-DNAV_TEST=$<TARGET_FILE:navigation_grid_tests>"
+                "-DTHIRD_PERSON_TEST=$<TARGET_FILE:third_person_camera_tests>" "-DDX12_TEST=$<TARGET_FILE:dx12_renderer_tests>"
+                "-DPOSE_TEST=$<TARGET_FILE:animation_pose_tests>" "-DCOMBAT_TEST=$<TARGET_FILE:combat_melee_tests>"
+                "-DN12_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tests/compatibility/profile_restarts.cmake"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/compatibility/run.cmake")
+            set_tests_properties(arena_compatibility PROPERTIES RUN_SERIAL TRUE TIMEOUT 2100
+                ENVIRONMENT "CMAKE_BUILD_PARALLEL_LEVEL=3")
+        endif()
     endif()
     add_executable(render_graph_tests tests/render_graph_tests.cpp)
     target_link_libraries(render_graph_tests PRIVATE maha_render_graph)

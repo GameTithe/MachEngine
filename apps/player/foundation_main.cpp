@@ -37,6 +37,9 @@ std::filesystem::path executable_directory()
 
 int wmain(int argc, wchar_t** argv)
 try {
+#ifdef MAHA_PRIMITIVE_PLAYER
+    const auto startup = std::chrono::steady_clock::now();
+#endif
     using namespace maha::modules;
     namespace fs = std::filesystem;
     if (argc < 1 || argc > 3) throw std::invalid_argument("Expected a resolved module lock and optional session request");
@@ -79,7 +82,7 @@ try {
         std::ifstream input(request_file, std::ios::binary);
         if (!input) throw std::runtime_error("Missing primitive session request");
         result = maha::runtime::run_primitive(Json::parse(input), request_file.parent_path(), modules,
-                                              lock.at("bindings"), host);
+                                              lock.at("bindings"), host, startup);
 #else
         throw std::runtime_error("The selected Player does not include the primitive session");
 #endif

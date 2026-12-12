@@ -399,6 +399,11 @@ Json primitive_request(const fs::path& root, const ProjectSnapshot& project, con
     Json request{{"scene", path_text(scene)}, {"asset_project", path_text(root)},
                  {"revision", project.revision}, {"movement_speed", speed},
                  {"ticks", options.ticks}, {"headless", options.headless}, {"gpu_debug", options.gpu_debug}};
+    if (options.benchmark_seconds) {
+        request["benchmark_seconds"] = options.benchmark_seconds;
+        request["warmup_seconds"] = options.warmup_seconds;
+    }
+    if (options.debug_overlay) request["debug_overlay"] = true;
     if (settings.contains("character_presentation")) request["character_presentation"] = settings.at("character_presentation");
     if (settings.contains("pbr")) request["pbr"] = settings.at("pbr");
     if (settings.contains("toon")) request["toon"] = settings.at("toon");
@@ -486,6 +491,45 @@ struct PackageStage {
     }
 };
 
+struct NativeBuildDirectory {
+    fs::path path;
+    NativeHandle lease;
+};
+
+NativeBuildDirectory action_compile_directory(const fs::path& artifact_directory, const Json& lock,
+    std::string_view toolchain_hash, std::string_view configuration)
+{
+    if (configuration != "development" ||
+        !modules::is_action_profile(lock.at("project_profile").get_ref<const std::string&>())) {
+        return {artifact_directory, {}};
+    }
+    for (const auto* variable : {L"CMAKE_TOOLCHAIN_FILE", L"CMAKE_GENERATOR", L"CMAKE_GENERATOR_INSTANCE",
+                                 L"CMAKE_GENERATOR_PLATFORM", L"CMAKE_GENERATOR_TOOLSET", L"CC", L"CXX",
+                                 L"CFLAGS", L"CXXFLAGS", L"CL", L"_CL_", L"LDFLAGS"}) {
+        if (GetEnvironmentVariableW(variable, nullptr, 0) != 0) {
+            return {artifact_directory, {}};
+        }
+    }
+    const Json inputs{{"order", lock.at("activation_order")}, {"modules", lock.at("modules")},
+        {"configuration", configuration}, {"toolchain", toolchain_hash}};
+    const auto key = modules::sha256(inputs.dump());
+    // MSBuild tracks resource and compiler paths below this directory using Win32-sized buffers.
+    const auto directory = source_root / "out" / "p" / key.substr(0, 24);
+    fs::create_directories(directory);
+    NativeHandle lease(CreateFileW((directory / "build.lease").c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (lease.get() == INVALID_HANDLE_VALUE) {
+        return {artifact_directory, {}};
+    }
+    const auto identity = directory / "key.sha256";
+    if (fs::exists(identity)) {
+        if (read_all(identity) != key) return {artifact_directory, {}};
+    } else {
+        modules::replace_file_atomically(identity, key);
+    }
+    return {directory, std::move(lease)};
+}
+
 Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const ProjectSnapshot& active,
                     const Json& lock, std::string_view configuration)
 {
@@ -510,14 +554,15 @@ Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const
     fs::create_directories(build_dir);
     const auto selected_lock = build_dir / "selected.lock.json";
     modules::write_lock(selected_lock, lock);
+    const auto compiler = action_compile_directory(build_dir, lock, toolchain_hash, configuration);
 
     const auto suffix = configuration == "tests" ? "build-test" : configuration;
     const auto preset = fs::u8path("windows-" + std::string(suffix)).native();
     std::cerr << "Configuring and building Win32 Player\n";
-    require_success(cmake_exe, {L"--preset", preset, L"-B", build_dir.native(),
+    require_success(cmake_exe, {L"--preset", preset, L"-B", compiler.path.native(),
         L"-DBUILD_TESTING=OFF", L"-DMAHA_PLAYER_LOCK=" + selected_lock.native()},
         source_root, build_dir / "configure.log");
-    require_success(cmake_exe, {L"--build", build_dir.native(), L"--config", fs::path(mode).native(),
+    require_success(cmake_exe, {L"--build", compiler.path.native(), L"--config", fs::path(mode).native(),
         L"--target", L"maha_foundation_player"}, source_root, build_dir / "build.log");
 
     if (modules::sha256(read_all(toolchain_file)) != toolchain_hash) {
@@ -525,6 +570,10 @@ Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const
     }
     if (scene_profile) validate_scene(request_scene(primitive_request(root, active, {})), root, &active.document);
     const auto artifact = artifact_path(build_dir, configuration);
+    if (compiler.lease) {
+        fs::create_directories(artifact.parent_path());
+        fs::copy_file(artifact_path(compiler.path, configuration), artifact);
+    }
     const auto artifact_hash = modules::sha256(read_all(artifact));
     auto build_lock = lock;
     build_lock["status"] = "built";
@@ -548,7 +597,7 @@ Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const
         {"toolchain_lock_hash", toolchain_hash}
     };
     if (scene_profile) {
-        const auto source = Json::parse(read_all(build_dir / "player-source.json"));
+        const auto source = Json::parse(read_all(compiler.path / "player-source.json"));
         for (const auto* key : {"source_revision", "source_dirty", "static_crt"}) receipt[key] = source.at(key);
     }
     if (profile == "foundation.primitive") {
@@ -577,8 +626,9 @@ Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active,
         const auto request_path = build_dir / ("session-" + run_id + ".json");
         modules::replace_file_atomically(request_path, request.dump() + '\n');
         arguments.push_back(request_path.native());
-    } else if (options.ticks || options.gpu_debug || !options.capture.empty()) {
-        throw ValidationError("E_ARGUMENT", "", "Ticks, capture, and GPU debugging require a scene profile");
+    } else if (options.ticks || options.gpu_debug || !options.capture.empty() || options.benchmark_seconds ||
+               options.debug_overlay) {
+        throw ValidationError("E_ARGUMENT", "", "Rendering options require a scene profile");
     }
     const auto log = build_dir / ("run-" + run_id + ".json");
     const auto error_log = build_dir / ("run-" + run_id + ".log");
@@ -635,6 +685,9 @@ Json run_player(const fs::path& project, const modules::Catalog& catalog, const 
     const auto root = fs::absolute(project);
     auto active = snapshot_project(root);
     const auto lock = modules::resolve(catalog, active.document);
+    if (options.benchmark_seconds && !modules::is_action_profile(lock.at("project_profile").get_ref<const std::string&>())) {
+        throw ValidationError("E_ARGUMENT", "--benchmark", "A benchmark requires an action profile");
+    }
     const auto player = cached_player(root);
     const auto primitive = lock.at("project_profile") == "foundation.primitive";
     const auto reusable = reusable_movement_build(player, active, lock);

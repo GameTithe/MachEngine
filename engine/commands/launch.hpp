@@ -10,7 +10,10 @@ struct RunOptions {
     bool headless{};
     bool gpu_debug{};
     bool reuse_native{};
+    bool debug_overlay{};
     std::uint64_t ticks{};
+    std::uint64_t benchmark_seconds{};
+    std::uint64_t warmup_seconds{};
     std::filesystem::path capture;
     std::filesystem::path candidate;
 };

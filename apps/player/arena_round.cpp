@@ -49,7 +49,7 @@ Json vector(kernel::Vec3 value) { return {value.x, value.y, value.z}; }
 
 }
 
-ArenaSettings ArenaSettings::read(const Json& request)
+ArenaSettings ArenaSettings::read(const Json& request, bool use_replay)
 {
     const auto& config = request.at("arena");
     if (!config.is_object() || !config.contains("enemy") || !config.at("enemy").is_string()) {
@@ -62,7 +62,7 @@ ArenaSettings ArenaSettings::read(const Json& request)
     }
     auto result = ArenaSettings{require(kernel::Uuid::parse(config.at("enemy").get_ref<const std::string&>())),
         configured_number(config, "detection_m", 8, 30), configured_number(config, "chase_speed_mps", 3, 32), {}};
-    if (config.contains("replays")) {
+    if (use_replay && config.contains("replays")) {
         const auto& value = config.at("replays");
         if (!request.value("headless", false) || !value.is_array() || value.empty() || value.size() > 64
             || request.contains("character_replay")) {
@@ -183,5 +183,17 @@ Json ArenaRound::evidence() const
     record["navigation"] = std::move(paths);
     return record;
 }
+
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+contracts::RenderDebugOverlay ArenaRound::debug_overlay() const
+{
+    const auto fighters = combat_.fighters();
+    const auto player = std::ranges::find(fighters, player_, &combat::Status::entity);
+    const auto enemy = std::ranges::find(fighters, enemy_, &combat::Status::entity);
+    const auto now = tick();
+    const auto remaining = player->cooldown_until > now ? player->cooldown_until - now : 0;
+    return {now, player->health, enemy->health, static_cast<unsigned>(remaining), std::string(arena::name(state_))};
+}
+#endif
 
 }
