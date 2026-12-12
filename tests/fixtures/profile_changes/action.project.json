@@ -1,0 +1,89 @@
+{
+  "bindings": {
+    "aim.player": "maha.aim.cursor_ground",
+    "camera.primary": "maha.camera.top_down",
+    "control.player": "maha.control.top_down",
+    "movement.player": "maha.move.character",
+    "render.style": "maha.render.toon",
+    "rules.main": "game.rules.arena"
+  },
+  "modules": [
+    {
+      "id": "maha.script.luau",
+      "version": "0.1.0"
+    },
+    {
+      "id": "maha.render.dx12",
+      "version": "0.1.0"
+    },
+    {
+      "id": "maha.render.core",
+      "version": "0.1.0"
+    },
+    {
+      "id": "maha.presentation.character",
+      "version": "0.1.0"
+    },
+    {
+      "id": "maha.control.top_down",
+      "version": "0.1.0"
+    },
+    {
+      "id": "maha.camera.top_down",
+      "version": "0.1.0"
+    },
+    {
+      "id": "maha.aim.cursor_ground",
+      "version": "0.1.0"
+    },
+    {
+      "id": "maha.render.toon",
+      "version": "0.1.0"
+    },
+    {
+      "id": "game.rules.arena",
+      "version": "0.1.0"
+    }
+  ],
+  "name": "Arena Example",
+  "preset": {
+    "id": "action.top_down.toon",
+    "version": "0.1.0"
+  },
+  "project_id": "ea22b106-b3a4-4207-a6f7-afde94e92674",
+  "schema_version": 1,
+  "settings": {
+    "arena": {
+      "enemy": "73000000-0000-4000-8000-000000000010"
+    },
+    "character_presentation": {
+      "head_sections": [
+        {
+          "actor": "73000000-0000-4000-8000-000000000001",
+          "mesh_entity": "73000000-0000-4000-8000-000000000001",
+          "node": 0
+        }
+      ]
+    },
+    "combat": {
+      "actors": [
+        {
+          "health": 100,
+          "id": "73000000-0000-4000-8000-000000000001"
+        },
+        {
+          "health": 30,
+          "id": "73000000-0000-4000-8000-000000000010"
+        }
+      ],
+      "animation": {
+        "asset_id": "74000000-0000-4000-8000-000000000001",
+        "attack_clip": 0,
+        "skin": 0
+      }
+    },
+    "movement_speed": 5,
+    "simulation_hz": 60
+  },
+  "target": "windows-x64"
+}

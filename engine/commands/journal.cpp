@@ -13,6 +13,7 @@
 #include <Windows.h>
 
 #include "engine/modules/resolver.hpp"
+#include "engine/modules/player_profile.hpp"
 
 namespace maha::commands {
 namespace {
@@ -34,10 +35,12 @@ struct Workspace {
     fs::path state;
     fs::path pending;
     fs::path metadata;
+    fs::path build;
 
     explicit Workspace(const fs::path& root)
         : project(root / "project.maha.json"), lock(root / "modules.lock.json"),
-          state(root / ".maha" / "revision.json"), pending(root / ".maha" / "pending.json"), metadata(root / ".maha") {}
+          state(root / ".maha" / "revision.json"), pending(root / ".maha" / "pending.json"), metadata(root / ".maha"),
+          build(metadata / "build.json") {}
 };
 
 class ProjectLease {
@@ -167,6 +170,9 @@ Json recover(const Workspace& workspace)
         }
         restore(workspace.project, project_image);
         restore(workspace.lock, lock_image);
+        if (image.contains("build")) {
+            restore(workspace.build, image.at("build"));
+        }
         remove_pending(workspace);
     } catch (const Json::exception& error) {
         throw ValidationError("E_JOURNAL", path_text(workspace.pending), error.what());
@@ -287,6 +293,10 @@ Json make_plan(const ActiveProject& active, const Json& candidate, std::uint64_t
     if (rebuild) {
         required_actions.push_back("build the selected native closure");
     }
+    if (modules::is_action_profile(candidate.at("preset").at("id").get_ref<const std::string&>())) {
+        required_actions.push_back("validate the arena assets and required material variants");
+        required_actions.push_back("verify a fresh Win32 Player before publication");
+    }
     required_actions.push_back("apply and restart session");
     Json plan{{"schema_version", 1}, {"status", "ready"}, {"plan_id", identity}, {"base_revision", revision},
         {"base_profile", current.at("preset").at("id")}, {"target_profile", candidate.at("preset").at("id")},
@@ -302,6 +312,17 @@ Json base_lock(const std::optional<std::string>& old_lock, const ActiveProject& 
     const modules::Catalog& catalog, const Workspace& workspace)
 {
     return old_lock ? parse_metadata(*old_lock, workspace.lock) : modules::resolve(catalog, active.value);
+}
+
+bool matches_build_input(const Json& receipt, std::string_view digest, std::uint64_t revision)
+{
+    const auto receipt_revision = receipt.find("revision");
+    const auto receipt_digest = receipt.find("lock_sha256");
+    return receipt_revision != receipt.end() && receipt_revision->is_number_integer() &&
+        (receipt_revision->is_number_unsigned() || receipt_revision->get<std::int64_t>() >= 0) &&
+        receipt_revision->get<std::uint64_t>() == revision &&
+        receipt_digest != receipt.end() && receipt_digest->is_string() &&
+        receipt_digest->get_ref<const std::string&>() == digest;
 }
 
 } // namespace
@@ -349,15 +370,8 @@ void publish_build_receipt(const fs::path& project_dir, const modules::Catalog& 
     const Workspace workspace(project_dir);
     const ProjectLease lease(workspace);
     const auto active_revision = revision_of(recover(workspace));
-    const auto path = workspace.metadata / "build.json";
-    const auto receipt_revision = receipt.find("revision");
-    const auto receipt_digest = receipt.find("lock_sha256");
-    const bool revision_matches = receipt_revision != receipt.end() && receipt_revision->is_number_integer() &&
-        (receipt_revision->is_number_unsigned() || receipt_revision->get<std::int64_t>() >= 0) &&
-        receipt_revision->get<std::uint64_t>() == active_revision;
-    if (!revision_matches || receipt_digest == receipt.end() || !receipt_digest->is_string() ||
-        receipt_digest->get_ref<const std::string&>() != expected_lock_sha256) {
-        throw ValidationError("E_BUILD_STALE", path_text(path), "Build receipt does not match the current project revision and build input");
+    if (!matches_build_input(receipt, expected_lock_sha256, active_revision)) {
+        throw ValidationError("E_BUILD_STALE", path_text(workspace.build), "Build receipt does not match the current project revision and build input");
     }
 
     Json current_lock;
@@ -365,26 +379,30 @@ void publish_build_receipt(const fs::path& project_dir, const modules::Catalog& 
         const auto active = modules::read_document(workspace.project, DocumentKind::project);
         current_lock = modules::resolve(catalog, active);
     } catch (const ValidationError& error) {
-        throw ValidationError("E_BUILD_STALE", path_text(path), "Current project no longer resolves: " + std::string(error.what()));
+        throw ValidationError("E_BUILD_STALE", path_text(workspace.build), "Current project no longer resolves: " + std::string(error.what()));
     }
     if (sha256(current_lock.dump()) != expected_lock_sha256) {
-        throw ValidationError("E_BUILD_STALE", path_text(path), "Project or selected package content changed while building");
+        throw ValidationError("E_BUILD_STALE", path_text(workspace.build), "Project or selected package content changed while building");
     }
-    modules::replace_file_atomically(path, serialized(receipt));
+    modules::replace_file_atomically(workspace.build, serialized(receipt));
 }
 
-Json plan_change(const fs::path& project_dir, const Json& candidate, const modules::Catalog& catalog)
+Json plan_change(const fs::path& project_dir, const Json& candidate, const modules::Catalog& catalog,
+    const ProjectSnapshot* baseline)
 {
     const Workspace workspace(project_dir);
     const ProjectLease lease(workspace);
     const auto revision = revision_of(recover(workspace));
     const auto active = read_project(workspace);
+    if (baseline && (baseline->revision != revision || baseline->document != active.value)) {
+        throw ValidationError("E_STALE_REVISION", "/base_revision", "Project changed while preparing the profile selection");
+    }
     const auto lock = base_lock(read_existing_lock(workspace), active, catalog, workspace);
     return make_plan(active, candidate, revision, lock, modules::resolve(catalog, candidate));
 }
 
 Json apply_change(const fs::path& project_dir, const Json& plan, std::string_view request_id,
-    const modules::Catalog& catalog, CheckpointHook checkpoint)
+    const modules::Catalog& catalog, CheckpointHook checkpoint, const PrepareChange& prepare)
 {
     if (request_id.empty()) {
         throw ValidationError("E_REQUEST_ID", "/request_id", "Request ID is required");
@@ -426,12 +444,31 @@ Json apply_change(const fs::path& project_dir, const Json& plan, std::string_vie
     const auto project_bytes = serialized(candidate);
     const auto lock_bytes = serialized(new_lock);
     const auto committed_revision = base_revision + 1;
-    const Json reply{{"request_id", id}, {"status", "committed"}, {"revision", committed_revision}, {"plan_sha256", payload_hash},
+    Json reply{{"request_id", id}, {"status", "committed"}, {"revision", committed_revision}, {"plan_sha256", payload_hash},
         {"project_sha256", sha256(project_bytes)}, {"lock_sha256", sha256(lock_bytes)}};
+    Json before{{"project", active.bytes}, {"lock", old_lock ? Json(*old_lock) : Json(nullptr)}};
+    Json after{{"project", project_bytes}, {"lock", lock_bytes}};
+    if (modules::is_action_profile(candidate.at("preset").at("id").get_ref<const std::string&>())) {
+        if (!prepare) {
+            throw ValidationError("E_PROFILE_BUILD", "/candidate/preset", "Action changes require a verified candidate Player");
+        }
+        const auto prepared = prepare(candidate, new_lock, committed_revision);
+        if (!matches_build_input(prepared.build, sha256(new_lock.dump()), committed_revision) ||
+            !prepared.player.is_object()) {
+            throw ValidationError("E_BUILD_STALE", path_text(workspace.build), "Prepared Player does not match the candidate");
+        }
+        if (read_bytes(workspace.project) != active.bytes || read_existing_lock(workspace) != old_lock ||
+            modules::resolve(catalog, candidate) != new_lock) {
+            throw ValidationError("E_PLAN_CHANGED", "/plan_sha256", "Project or selected modules changed during candidate verification");
+        }
+        before["build"] = fs::exists(workspace.build) ? Json(read_bytes(workspace.build)) : Json(nullptr);
+        after["build"] = serialized(prepared.build);
+        reply["build"] = prepared.build;
+        reply["player"] = prepared.player;
+    }
     const Json receipt{{"payload_sha256", payload_hash}, {"reply", reply}};
     const Json pending{{"schema_version", 1}, {"request_id", id}, {"base_revision", base_revision}, {"receipt", receipt},
-        {"before", {{"project", active.bytes}, {"lock", old_lock ? Json(*old_lock) : Json(nullptr)}}},
-        {"after", {{"project", project_bytes}, {"lock", lock_bytes}}}};
+        {"before", std::move(before)}, {"after", std::move(after)}};
 
     modules::replace_file_atomically(workspace.pending, serialized(pending));
     try {
@@ -440,6 +477,12 @@ Json apply_change(const fs::path& project_dir, const Json& plan, std::string_vie
             checkpoint(ApplyCheckpoint::project_replaced);
         }
         modules::replace_file_atomically(workspace.lock, lock_bytes);
+        if (const auto build = pending.at("after").find("build"); build != pending.at("after").end()) {
+            restore(workspace.build, *build);
+            if (checkpoint) {
+                checkpoint(ApplyCheckpoint::build_replaced);
+            }
+        }
         state["revision"] = committed_revision;
         requests[id] = receipt;
         modules::replace_file_atomically(workspace.state, serialized(state));

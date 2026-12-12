@@ -13,6 +13,7 @@ struct CookRequest {
     std::filesystem::path source;
     std::filesystem::path variants;
     std::optional<std::string> asset_id;
+    std::optional<std::string> initial_asset_id;
     std::string style = "pbr";
     std::string target = "windows-x64";
 };

@@ -1,0 +1,303 @@
+{
+  "activation_order": [
+    "maha.assets",
+    "maha.animation",
+    "maha.input",
+    "maha.control.top_down",
+    "maha.world",
+    "maha.physics.jolt",
+    "maha.move.character",
+    "maha.script.luau",
+    "maha.combat.melee",
+    "maha.navigation.grid",
+    "maha.ai.basic",
+    "game.rules.arena",
+    "maha.camera.top_down",
+    "maha.aim.cursor_ground",
+    "maha.render.dx12",
+    "maha.render.core",
+    "maha.presentation.character",
+    "maha.render.toon"
+  ],
+  "bindings": {
+    "aim.player": {
+      "contract": "aim.query",
+      "contract_version": 1,
+      "instance_scope": "player",
+      "provider": "maha.aim.cursor_ground"
+    },
+    "camera.primary": {
+      "contract": "camera.strategy",
+      "contract_version": 1,
+      "instance_scope": "view",
+      "provider": "maha.camera.top_down"
+    },
+    "control.player": {
+      "contract": "control.intent",
+      "contract_version": 1,
+      "instance_scope": "player",
+      "provider": "maha.control.top_down"
+    },
+    "movement.player": {
+      "contract": "movement.intent",
+      "contract_version": 1,
+      "instance_scope": "player",
+      "provider": "maha.move.character"
+    },
+    "render.style": {
+      "contract": "render.style",
+      "contract_version": 1,
+      "instance_scope": "project",
+      "provider": "maha.render.toon"
+    },
+    "rules.main": {
+      "contract": "rules.main",
+      "contract_version": 1,
+      "instance_scope": "world",
+      "provider": "game.rules.arena"
+    }
+  },
+  "engine_api": 1,
+  "engine_build_id": null,
+  "input_sha256": "8784de5618c4447afadf9cedad3c5cb872bfa671240351dc72bde15b839c68ca",
+  "luau_revision": null,
+  "modules": [
+    {
+      "content_sha256": "b27dde2b78d8626960889460c5f66e0e67bc934665e0a95ddd581f3ceede8f86",
+      "id": "maha.assets",
+      "kind": "native",
+      "native_build_id": null,
+      "selection_reasons": [
+        "capability asset.registry for maha.animation",
+        "capability asset.registry for maha.world",
+        "dependency of maha.animation",
+        "dependency of maha.world"
+      ],
+      "version": "0.1.0"
+    },
+    {
+      "content_sha256": "eccedd5ae6887651f106e0ffa90ba2ac700991ff2f8cdfe264a94336b259df30",
+      "id": "maha.animation",
+      "kind": "native",
+      "native_build_id": null,
+      "selection_reasons": [
+        "capability animation.pose for maha.combat.melee",
+        "capability animation.pose for maha.presentation.character",
+        "dependency of maha.combat.melee",
+        "dependency of maha.presentation.character"
+      ],
+      "version": "0.1.0"
+    },
+    {
+      "content_sha256": "b54663fc2924f24c70b681e5ad11e8cfdf988c337b90885e7c10059a95bfcadd",
+      "id": "maha.input",
+      "kind": "native",
+      "native_build_id": null,
+      "selection_reasons": [
+        "capability input.actions for maha.control.top_down",
+        "dependency of maha.control.top_down"
+      ],
+      "version": "0.1.0"
+    },
+    {
+      "content_sha256": "070d14018971e1e32c7b072066dc9f927c6ca5f2ad7be5dde4b77112fca291ee",
+      "id": "maha.control.top_down",
+      "kind": "native",
+      "native_build_id": null,
+      "selection_reasons": [
+        "binding control.player (player)",
+        "capability control.intent for maha.aim.cursor_ground",
+        "capability control.intent for maha.camera.top_down",
+        "capability control.intent for maha.move.character",
+        "dependency of maha.aim.cursor_ground",
+        "dependency of maha.camera.top_down",
+        "project selection"
+      ],
+      "version": "0.1.0"
+    },
+    {
+      "content_sha256": "28fa7247fa19f3aacfb0ff135defd3681cf0bf666f1d209774f030aef3418537",
+      "id": "maha.world",
+      "kind": "native",
+      "native_build_id": null,
+      "selection_reasons": [
+        "capability world.commands for maha.move.character",
+        "capability world.commands for maha.script.luau",
+        "capability world.read for maha.physics.jolt",
+        "capability world.read for maha.render.core",
+        "capability world.read for maha.script.luau",
+        "dependency of maha.move.character",
+        "dependency of maha.physics.jolt",
+        "dependency of maha.render.core",
+        "dependency of maha.script.luau"
+      ],
+      "version": "0.1.0"
+    },
+    {
+      "content_sha256": "33615b9a22b85d459515ab58d7d8de63d857dfad153e9e87f0b3231b697a9602",
+      "id": "maha.physics.jolt",
+      "kind": "native",
+      "native_build_id": null,
+      "selection_reasons": [
+        "capability physics.query for maha.aim.cursor_ground",
+        "capability physics.query for maha.combat.melee",
+        "capability physics.query for maha.move.character",
+        "capability physics.query for maha.navigation.grid",
+        "dependency of maha.aim.cursor_ground",
+        "dependency of maha.move.character",
+        "dependency of maha.navigation.grid"
+      ],
+      "version": "0.1.0"
+    },
+    {
+      "content_sha256": "676ad73ba2ad0e1f8f7412a07a3972ed816a51e64787b0af33d4b4ccb8459140",
+      "id": "maha.move.character",
+      "kind": "native",
+      "native_build_id": null,
+      "selection_reasons": [
+        "binding movement.player (player)",
+        "capability movement.intent for maha.aim.cursor_ground",
+        "capability movement.intent for maha.camera.top_down",
+        "capability movement.intent for maha.combat.melee",
+        "dependency of maha.aim.cursor_ground",
+        "dependency of maha.camera.top_down",
+        "dependency of maha.combat.melee"
+      ],
+      "version": "0.1.0"
+    },
+    {
+      "content_sha256": "640e906c8221bec8018e07bf4163284a238ade13ddcb4810a462e4ece6ec9784",
+      "id": "maha.script.luau",
+      "kind": "native",
+      "native_build_id": null,
+      "selection_reasons": [
+        "capability script.runtime for game.rules.arena",
+        "capability script.runtime for maha.combat.melee",
+        "dependency of game.rules.arena",
+        "dependency of maha.combat.melee",
+        "project selection"
+      ],
+      "version": "0.1.0"
+    },
+    {
+      "content_sha256": "a65e4504b09d1d42b8769eb8b7e70fe4e1b497bfc22703854164355951fb6ec3",
+      "id": "maha.combat.melee",
+      "kind": "native",
+      "native_build_id": null,
+      "selection_reasons": [
+        "capability combat.melee for maha.ai.basic",
+        "dependency of maha.ai.basic"
+      ],
+      "version": "0.1.0"
+    },
+    {
+      "content_sha256": "7fdb8694b9286b0c67b63fc586fcd6b869426c3bf1de37739004b3c1c64b1039",
+      "id": "maha.navigation.grid",
+      "kind": "native",
+      "native_build_id": null,
+      "selection_reasons": [
+        "capability navigation.path for maha.ai.basic",
+        "dependency of maha.ai.basic"
+      ],
+      "version": "0.1.0"
+    },
+    {
+      "content_sha256": "9bce522c8bf7dbc132f091571078f37ec63736283e5f3cd55e9b213a1ea3308d",
+      "id": "maha.ai.basic",
+      "kind": "native",
+      "native_build_id": null,
+      "selection_reasons": [
+        "capability ai.behavior for game.rules.arena",
+        "dependency of game.rules.arena"
+      ],
+      "version": "0.1.0"
+    },
+    {
+      "content_sha256": "50b7636530bf10d2266520cf357f9a37395da8e528d99cb25f682008c9f34298",
+      "id": "game.rules.arena",
+      "kind": "native",
+      "native_build_id": null,
+      "selection_reasons": [
+        "binding rules.main (world)",
+        "project selection"
+      ],
+      "version": "0.1.0"
+    },
+    {
+      "content_sha256": "dc3e9921f0e97e9066bf79a839443818bd1a450eecf3be66ccc1a29c9d48e5fc",
+      "id": "maha.camera.top_down",
+      "kind": "native",
+      "native_build_id": null,
+      "selection_reasons": [
+        "binding camera.primary (view)",
+        "capability camera.strategy for maha.aim.cursor_ground",
+        "dependency of maha.aim.cursor_ground",
+        "project selection"
+      ],
+      "version": "0.1.0"
+    },
+    {
+      "content_sha256": "1fbb27c508cd6a6d556c4205366df2cd4781e9a541f5f35c3e097673b28f0deb",
+      "id": "maha.aim.cursor_ground",
+      "kind": "native",
+      "native_build_id": null,
+      "selection_reasons": [
+        "binding aim.player (player)",
+        "project selection"
+      ],
+      "version": "0.1.0"
+    },
+    {
+      "content_sha256": "17be2e95484f543e658b87146c3448f52f198d450adf0389eb7a59ba4176a282",
+      "id": "maha.render.dx12",
+      "kind": "native",
+      "native_build_id": null,
+      "selection_reasons": [
+        "capability gpu.device for maha.render.core",
+        "dependency of maha.render.core",
+        "project selection"
+      ],
+      "version": "0.1.0"
+    },
+    {
+      "content_sha256": "cf03d0c05650d74471d812685f081a178ca81222dc87a1627da20938d2e1e06e",
+      "id": "maha.render.core",
+      "kind": "native",
+      "native_build_id": null,
+      "selection_reasons": [
+        "capability render.submission for maha.presentation.character",
+        "capability render.submission for maha.render.toon",
+        "dependency of maha.presentation.character",
+        "dependency of maha.render.toon",
+        "project selection"
+      ],
+      "version": "0.1.0"
+    },
+    {
+      "content_sha256": "4acdcf268aaaf797b27afadf867c4cccc12b142a21dc8225298f2ec287189659",
+      "id": "maha.presentation.character",
+      "kind": "native",
+      "native_build_id": null,
+      "selection_reasons": [
+        "project selection"
+      ],
+      "version": "0.1.0"
+    },
+    {
+      "content_sha256": "e1112471ba00d1d117b753c32a78fb4ed79978fa4952cf31b310132e73a1c6d5",
+      "id": "maha.render.toon",
+      "kind": "native",
+      "native_build_id": null,
+      "selection_reasons": [
+        "binding render.style (project)",
+        "project selection"
+      ],
+      "version": "0.1.0"
+    }
+  ],
+  "project_profile": "action.top_down.toon",
+  "schema_version": 1,
+  "status": "not_built",
+  "target": "windows-x64",
+  "toolchain_lock_hash": null
+}

@@ -2,8 +2,8 @@
 
 #include "engine/assets/ready.hpp"
 #include "engine/assets/render_asset.hpp"
-#include "engine/commands/journal.hpp"
 #include "engine/kernel/kernel.hpp"
+#include "engine/modules/player_profile.hpp"
 #include "engine/modules/resolver.hpp"
 #include "engine/render/toon_material.hpp"
 #include "engine/world/world.hpp"
@@ -330,10 +330,8 @@ struct VerifiedPlayer {
     fs::path executable;
 };
 
-VerifiedPlayer cached_player(const fs::path& root)
+VerifiedPlayer verify_player(Json receipt, const fs::path& receipt_path)
 {
-    const auto receipt_path = root / ".maha" / "build.json";
-    auto receipt = Json::parse(read_all(receipt_path));
     const auto id = receipt.at("build_id").get<std::string>();
     const auto parsed_id = kernel::Uuid::parse(id);
     if (!parsed_id || parsed_id->str() != id) {
@@ -348,6 +346,12 @@ VerifiedPlayer cached_player(const fs::path& root)
         throw ValidationError("E_BUILD_STALE", path_text(build_dir), "Build artifact or selected lock changed");
     }
     return {std::move(receipt), std::move(lock), build_dir, asset};
+}
+
+VerifiedPlayer cached_player(const fs::path& root)
+{
+    const auto receipt_path = root / ".maha" / "build.json";
+    return verify_player(Json::parse(read_all(receipt_path)), receipt_path);
 }
 
 bool matches_build(const VerifiedPlayer& player, const ProjectSnapshot& project, const Json& lock)
@@ -377,9 +381,13 @@ bool same_combat_script_base(Json active, Json candidate)
 Json primitive_request(const fs::path& root, const ProjectSnapshot& project, const RunOptions& options)
 {
     const auto local_scene = root / "primitive.scene.json";
-    const auto scene = fs::exists(local_scene) ? local_scene :
+    const auto& profile = project.document.at("preset").at("id").get_ref<const std::string&>();
+    const auto scene = modules::is_action_profile(profile) || fs::exists(local_scene) ? local_scene :
         source_root / "tests" / "fixtures" / "foundation" / "primitive.scene.json";
     const auto& settings = project.document.at("settings");
+    if (modules::is_action_profile(profile) && (!settings.contains("arena") || !settings.at("arena").is_object())) {
+        throw ValidationError("E_ARENA_CONFIG", "/settings/arena", "An action profile requires arena settings");
+    }
     const auto configured_speed = settings.value("movement_speed", Json(1.0));
     if (!configured_speed.is_number()) {
         throw ValidationError("E_SETTINGS", "/settings/movement_speed", "Expected a number");
@@ -478,14 +486,10 @@ struct PackageStage {
     }
 };
 
-}
-
-Json build_player(const fs::path& project, const modules::Catalog& catalog, std::string_view configuration)
+Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const ProjectSnapshot& active,
+                    const Json& lock, std::string_view configuration)
 {
     const auto mode = build_configuration(configuration);
-    const auto active = snapshot_project(project);
-    const auto revision = active.revision;
-    const auto lock = modules::resolve(catalog, active.document);
     for (const auto& module : lock.at("modules")) {
         const auto id = module.at("id").get<std::string>();
         if (module.at("kind") != "native") {
@@ -495,10 +499,9 @@ Json build_player(const fs::path& project, const modules::Catalog& catalog, std:
             throw ValidationError("E_MODULE_SOURCE", id, "Native package source must be in the MachEngine source tree");
         }
     }
-    const auto root = fs::absolute(project);
-    const auto primitive = lock.at("project_profile") == "foundation.primitive";
-    const auto scene = primitive ? request_scene(primitive_request(root, active, {})) : fs::path{};
-    if (primitive) validate_scene(scene, root, &active.document);
+    const auto& profile = lock.at("project_profile").get_ref<const std::string&>();
+    const bool scene_profile = modules::is_scene_profile(profile);
+    if (scene_profile) validate_scene(request_scene(primitive_request(root, active, {})), root, &active.document);
     const auto toolchain_file = source_root / "toolchain.lock.json";
     const auto toolchain = read_all(toolchain_file);
     const auto toolchain_hash = modules::sha256(toolchain);
@@ -520,7 +523,7 @@ Json build_player(const fs::path& project, const modules::Catalog& catalog, std:
     if (modules::sha256(read_all(toolchain_file)) != toolchain_hash) {
         throw ValidationError("E_BUILD_STALE", path_text(toolchain_file), "Toolchain changed during the build");
     }
-    if (primitive) validate_scene(request_scene(primitive_request(root, active, {})), root, &active.document);
+    if (scene_profile) validate_scene(request_scene(primitive_request(root, active, {})), root, &active.document);
     const auto artifact = artifact_path(build_dir, configuration);
     const auto artifact_hash = modules::sha256(read_all(artifact));
     auto build_lock = lock;
@@ -539,58 +542,30 @@ Json build_player(const fs::path& project, const modules::Catalog& catalog, std:
     const auto selection_hash = modules::sha256(lock.dump());
     Json receipt = {
         {"artifact", path_text(artifact)}, {"artifact_sha256", artifact_hash}, {"engine_build_id", artifact_hash},
-        {"build_id", id}, {"configuration", configuration}, {"lock_sha256", selection_hash}, {"revision", revision},
+        {"build_id", id}, {"configuration", configuration}, {"lock_sha256", selection_hash}, {"revision", active.revision},
         {"configure_log", path_text(build_dir / "configure.log")}, {"build_log", path_text(build_dir / "build.log")},
         {"build_lock", path_text(built_lock_file)}, {"built_lock_sha256", modules::sha256(read_all(built_lock_file))},
         {"toolchain_lock_hash", toolchain_hash}
     };
-    if (primitive) {
+    if (scene_profile) {
         const auto source = Json::parse(read_all(build_dir / "player-source.json"));
         for (const auto* key : {"source_revision", "source_dirty", "static_crt"}) receipt[key] = source.at(key);
+    }
+    if (profile == "foundation.primitive") {
         receipt["movement_base_sha256"] = movement_base_sha256(active.document);
     }
-    publish_build_receipt(root, catalog, selection_hash, receipt);
     return receipt;
 }
 
-Json run_player(const fs::path& project, const modules::Catalog& catalog, const RunOptions& options)
+Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active, const Json& lock,
+                           const VerifiedPlayer& player, const RunOptions& options, DWORD timeout = INFINITE)
 {
-    auto active = snapshot_project(project);
-    const auto revision = active.revision;
-    const auto lock = modules::resolve(catalog, active.document);
     const auto lock_sha256 = modules::sha256(lock.dump());
-    const auto root = fs::absolute(project);
-    const auto player = cached_player(root);
     const auto& receipt = player.receipt;
     const auto& build_dir = player.directory;
-    const auto primitive = lock.at("project_profile") == "foundation.primitive";
-    const auto reusable = reusable_movement_build(player, active, lock);
-    if (!matches_build(player, active, lock) && !reusable) {
-        throw ValidationError("E_BUILD_STALE", path_text(root / ".maha" / "build.json"),
-                              "Project or selected package content changed");
-    }
-    if (primitive && (options.reuse_native || !options.candidate.empty()) && !reusable) {
-        throw ValidationError("E_BUILD_STALE", path_text(root / ".maha" / "build.json"),
-                              "Build this project before previewing settings changes");
-    }
-    if (!options.candidate.empty()) {
-        if (!primitive) {
-            throw ValidationError("E_CANDIDATE", path_text(options.candidate), "Candidates require foundation.primitive");
-        }
-        auto candidate = modules::read_document(options.candidate, modules::DocumentKind::project);
-        const auto& activated = lock.at("activation_order");
-        const bool combat_preview = std::find(activated.begin(), activated.end(), "maha.combat.melee") != activated.end()
-            && same_combat_script_base(active.document, candidate);
-        if ((!combat_preview && receipt.at("movement_base_sha256") != movement_base_sha256(candidate))
-            || !same_native_selection(lock, modules::resolve(catalog, candidate))) {
-            throw ValidationError("E_CANDIDATE", path_text(options.candidate),
-                                  "A candidate may change only the primitive movement speed or selected melee script");
-        }
-        active.document = std::move(candidate);
-    }
     const auto run_id = kernel::Uuid::generate().str();
     std::vector<std::wstring> arguments{(build_dir / "selected.lock.json").native()};
-    if (primitive) {
+    if (modules::is_scene_profile(lock.at("project_profile").get_ref<const std::string&>())) {
         auto request = primitive_request(root, active, options);
         const auto& settings = active.document.at("settings");
         const auto& selected = lock.at("activation_order");
@@ -602,14 +577,19 @@ Json run_player(const fs::path& project, const modules::Catalog& catalog, const 
         const auto request_path = build_dir / ("session-" + run_id + ".json");
         modules::replace_file_atomically(request_path, request.dump() + '\n');
         arguments.push_back(request_path.native());
-    } else if (options.ticks || options.gpu_debug || options.reuse_native || !options.capture.empty()) {
-        throw ValidationError("E_ARGUMENT", "", "Ticks, capture, GPU debugging, and native reuse require foundation.primitive");
+    } else if (options.ticks || options.gpu_debug || !options.capture.empty()) {
+        throw ValidationError("E_ARGUMENT", "", "Ticks, capture, and GPU debugging require a scene profile");
     }
     const auto log = build_dir / ("run-" + run_id + ".json");
     const auto error_log = build_dir / ("run-" + run_id + ".log");
     std::cerr << "Running the selected Win32 Player\n";
-    require_success(player.executable, arguments, root, log, error_log);
-    auto result = Json::parse(read_all(log));
+    require_success(player.executable, arguments, root, log, error_log, timeout);
+    Json result;
+    try {
+        result = Json::parse(read_all(log));
+    } catch (const Json::exception&) {
+        throw ValidationError("E_PLAYER_OUTPUT", path_text(log), "Player did not return a valid JSON result");
+    }
     if (result.contains("api_declarations")) {
         const auto declarations = build_dir / ("api-" + run_id + ".d.luau");
         const auto metadata = build_dir / ("api-" + run_id + ".json");
@@ -628,7 +608,7 @@ Json run_player(const fs::path& project, const modules::Catalog& catalog, const 
     }
     result["run_log"] = path_text(log);
     result["run_diagnostics"] = path_text(error_log);
-    result["revision"] = revision;
+    result["revision"] = active.revision;
     result["build_id"] = receipt.at("build_id");
     result["engine_build_id"] = receipt.at("engine_build_id");
     result["lock_sha256"] = lock_sha256;
@@ -636,6 +616,105 @@ Json run_player(const fs::path& project, const modules::Catalog& catalog, const 
         if (receipt.contains(key)) result[key] = receipt.at(key);
     }
     return result;
+}
+
+}
+
+Json build_player(const fs::path& project, const modules::Catalog& catalog, std::string_view configuration)
+{
+    const auto root = fs::absolute(project);
+    const auto active = snapshot_project(root);
+    const auto lock = modules::resolve(catalog, active.document);
+    auto receipt = prepare_player(root, catalog, active, lock, configuration);
+    publish_build_receipt(root, catalog, receipt.at("lock_sha256").get_ref<const std::string&>(), receipt);
+    return receipt;
+}
+
+Json run_player(const fs::path& project, const modules::Catalog& catalog, const RunOptions& options)
+{
+    const auto root = fs::absolute(project);
+    auto active = snapshot_project(root);
+    const auto lock = modules::resolve(catalog, active.document);
+    const auto player = cached_player(root);
+    const auto primitive = lock.at("project_profile") == "foundation.primitive";
+    const auto reusable = reusable_movement_build(player, active, lock);
+    if (!matches_build(player, active, lock) && !reusable) {
+        throw ValidationError("E_BUILD_STALE", path_text(root / ".maha" / "build.json"),
+                              "Project or selected package content changed");
+    }
+    if (primitive && (options.reuse_native || !options.candidate.empty()) && !reusable) {
+        throw ValidationError("E_BUILD_STALE", path_text(root / ".maha" / "build.json"),
+                              "Build this project before previewing settings changes");
+    }
+    if (!options.candidate.empty()) {
+        if (!primitive) {
+            throw ValidationError("E_CANDIDATE", path_text(options.candidate), "Candidates require foundation.primitive");
+        }
+        auto candidate = modules::read_document(options.candidate, modules::DocumentKind::project);
+        const auto& activated = lock.at("activation_order");
+        const bool combat_preview = std::find(activated.begin(), activated.end(), "maha.combat.melee") != activated.end()
+            && same_combat_script_base(active.document, candidate);
+        if ((!combat_preview && player.receipt.at("movement_base_sha256") != movement_base_sha256(candidate))
+            || !same_native_selection(lock, modules::resolve(catalog, candidate))) {
+            throw ValidationError("E_CANDIDATE", path_text(options.candidate),
+                                  "A candidate may change only the primitive movement speed or selected melee script");
+        }
+        active.document = std::move(candidate);
+    }
+    if (options.reuse_native && !primitive) {
+        throw ValidationError("E_ARGUMENT", "--reuse-native", "Native movement reuse requires foundation.primitive");
+    }
+    return launch_prepared_player(root, active, lock, player, options);
+}
+
+void validate_action_candidate(const fs::path& project, const Json& candidate)
+{
+    const auto& profile = candidate.at("preset").at("id").get_ref<const std::string&>();
+    if (!modules::is_action_profile(profile)) {
+        throw ValidationError("E_PROFILE", "/preset/id", "An action preset is required for arena validation");
+    }
+    const auto root = fs::absolute(project);
+    const auto request = primitive_request(root, ProjectSnapshot{candidate, 0}, {});
+    validate_scene(request_scene(request), root, &candidate);
+}
+
+PreparedChange prepare_action_change(const fs::path& project, const modules::Catalog& catalog, const Json& candidate,
+                                     const Json& lock, std::uint64_t next_revision)
+{
+    const auto& profile = candidate.at("preset").at("id").get_ref<const std::string&>();
+    if (!modules::is_action_profile(profile) || lock.at("project_profile") != profile) {
+        throw ValidationError("E_PROFILE", "/preset/id", "An action candidate must match its resolved profile");
+    }
+    const auto root = fs::absolute(project);
+    const ProjectSnapshot active{candidate, next_revision};
+    auto build = prepare_player(root, catalog, active, lock, "development");
+    const auto built_lock = fs::u8path(build.at("build_lock").get_ref<const std::string&>());
+    const auto verified = verify_player(build, built_lock);
+    const auto capture = verified.directory / "candidate.bmp";
+    constexpr std::uint64_t smoke_ticks = 2;
+    auto player = launch_prepared_player(root, active, lock, verified,
+        {.headless = true, .ticks = smoke_ticks, .capture = capture}, 30'000);
+    const auto& log = player.at("run_log").get_ref<const std::string&>();
+    const auto gpu = player.value("gpu", Json::object());
+    const auto shared = gpu.value("shared_scene", Json::object());
+    const auto arena = player.value("arena", Json::object());
+    const auto snapshot = player.value("render_snapshot", Json::object());
+    std::error_code capture_error;
+    const auto capture_bytes = fs::file_size(capture, capture_error);
+    if (player.value("ticks", std::uint64_t{}) != smoke_ticks ||
+        player.value("capture_tick", std::uint64_t{}) != smoke_ticks ||
+        snapshot.value("project_revision", std::uint64_t{}) != next_revision ||
+        capture_error || capture_bytes <= 54 ||
+        gpu.value("adapter", std::string{}).empty() || gpu.value("errors", -1) != 0 ||
+        gpu.value("submitted_frames", std::uint64_t{}) != smoke_ticks ||
+        shared.value("frames", std::uint64_t{}) != smoke_ticks ||
+        shared.value("visible_mesh_draws", std::uint64_t{}) == 0 || arena.value("process_id", std::uint32_t{}) == 0) {
+        throw ValidationError("E_ACTION_SMOKE", log, "Candidate did not render and capture two DX12 arena frames");
+    }
+    if (modules::resolve(catalog, candidate) != lock) {
+        throw ValidationError("E_BUILD_STALE", path_text(built_lock), "Selected module content changed during candidate preparation");
+    }
+    return {std::move(build), std::move(player)};
 }
 
 Json package_player(const fs::path& project, const modules::Catalog& catalog, const fs::path& output)

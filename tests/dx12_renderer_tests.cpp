@@ -589,6 +589,63 @@ void verify_builtin_normals()
         "Builtin normal validation did not complete on the styled DX12 renderer");
 }
 
+void verify_shadow_depth_bias()
+{
+    using namespace maha::contracts;
+    auto window = checked(Window::create(L"MachEngine grazing shadow", 420, 300, false));
+    const auto [width, height] = client_size(static_cast<HWND>(window.native_handle()));
+    auto renderer = checked(Dx12Renderer::create(window.native_handle(), width, height, true));
+    checked(renderer.install_style_pipeline(maha::render::scene_render_graph(), {R"hlsl(
+        float3 shade_surface(SurfaceInfo info) { return float3(info.shadow, info.shadow, info.shadow); }
+    )hlsl", {}}));
+
+    auto panel = std::make_shared<RenderAsset>();
+    panel->content_id = "fixture.grazing-shadow-panel";
+    RenderMaterial material;
+    material.double_sided = true;
+    panel->materials = {material};
+    RenderPrimitive primitive;
+    primitive.vertices = {{{0, -1.2F, -1.2F}}, {{0, -1.2F, 1.2F}},
+                          {{0, 1.2F, 1.2F}}, {{0, 1.2F, -1.2F}}};
+    primitive.indices = {0, 1, 2, 0, 2, 3};
+    panel->primitives = {std::move(primitive)};
+
+    auto snapshot = scene(width, height);
+    snapshot.draws.clear();
+    snapshot.lighting.light_direction = {-0.25, 0, 1};
+    RenderMeshDraw receiver{panel, 0, item("unused", {2, 0, 0}, 1, {}).world};
+    receiver.casts_shadow = false;
+    snapshot.mesh_draws = {receiver};
+    checked(renderer.draw(snapshot, false));
+    checked(renderer.capture_bmp("dx12-shadow-reference.bmp"));
+    const auto reference = read_bmp("dx12-shadow-reference.bmp", width, height);
+
+    snapshot.mesh_draws.front().casts_shadow = true;
+    checked(renderer.draw(snapshot, false));
+    checked(renderer.capture_bmp("dx12-shadow-grazing.bmp"));
+    const auto grazing = read_bmp("dx12-shadow-grazing.bmp", width, height);
+    unsigned mismatches = 0;
+    for (unsigned y = height / 3; y < 2 * height / 3; ++y) {
+        for (unsigned x = width / 3; x < 2 * width / 3; ++x) {
+            mismatches += reference.at(x, y) != grazing.at(x, y);
+        }
+    }
+    const auto lit = reference.at(width / 2, height / 2)[0];
+    require(lit >= 180 && mismatches == 0,
+        "Grazing light made a flat surface shadow itself, differing pixels: " + std::to_string(mismatches));
+
+    RenderMeshDraw blocker{panel, 0, item("unused", {1.75, 0, 1}, 0.25, {}).world};
+    blocker.visible = false;
+    snapshot.mesh_draws.push_back(std::move(blocker));
+    checked(renderer.draw(snapshot, false));
+    checked(renderer.capture_bmp("dx12-shadow-blocker.bmp"));
+    const auto shadow = read_bmp("dx12-shadow-blocker.bmp", width, height).at(width / 2, height / 2)[0];
+    require(shadow + 40 < lit && renderer.validation_errors().empty(),
+        "Depth bias erased a real shadow or introduced a DX12 error");
+    std::cout << "Grazing shadow: matching surface pixels, real blocker " << static_cast<int>(lit)
+              << " -> " << static_cast<int>(shadow) << '\n';
+}
+
 void verify_toon(const std::filesystem::path& directory)
 {
     using namespace maha::contracts;
@@ -692,6 +749,7 @@ try {
         verify_scene_graph();
         verify_skinned_frames();
         verify_builtin_normals();
+        verify_shadow_depth_bias();
         return 0;
     }
     verify_hardware_rendering();

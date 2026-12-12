@@ -129,6 +129,10 @@ if(WIN32)
 
     add_library(maha_commands STATIC engine/commands/project.cpp engine/commands/launch.cpp)
     target_link_libraries(maha_commands PUBLIC maha_journal maha_kernel PRIVATE maha_world_core maha_asset_ready)
+    if(TARGET maha_asset_cook_core)
+        target_compile_definitions(maha_commands PRIVATE MAHA_PROJECT_SEED_COOKER)
+        target_link_libraries(maha_commands PRIVATE maha_asset_cook_core)
+    endif()
     if(TARGET MahaModule_maha_drender_dpbr AND TARGET MahaModule_maha_drender_dtoon)
         target_compile_definitions(maha_commands PRIVATE MAHA_STYLE_BUILD_PREFLIGHT)
         target_link_libraries(maha_commands PRIVATE MahaModule_maha_drender_dpbr MahaModule_maha_drender_dtoon)
@@ -386,6 +390,11 @@ if(BUILD_TESTING)
                 "-DMAHA_CLI=$<TARGET_FILE:maha>" "-DASSETCOOK=$<TARGET_FILE:assetcook>"
                 "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/arena_rounds.cmake")
             set_tests_properties(luau_arena_rounds PROPERTIES TIMEOUT 540)
+            add_test(NAME profile_transitions COMMAND "${CMAKE_COMMAND}"
+                "-DMAHA_CLI=$<TARGET_FILE:maha>" "-DASSETCOOK=$<TARGET_FILE:assetcook>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/profile_transitions.cmake")
+            set_tests_properties(profile_transitions PROPERTIES TIMEOUT 1740 RUN_SERIAL TRUE
+                ENVIRONMENT "CMAKE_BUILD_PARALLEL_LEVEL=3")
         endif()
         add_executable(luau_tests tests/luau_tests.cpp)
         target_link_libraries(luau_tests PRIVATE maha_script)

@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "materials": [
+    {
+      "index": 0,
+      "toon": {
+        "bands": [
+          0.27,
+          0.65
+        ],
+        "shadow_color": [
+          0.12,
+          0.15,
+          0.19
+        ],
+        "outline_width": 2.2
+      }
+    },
+    {
+      "index": 1,
+      "toon": {
+        "bands": [
+          0.32,
+          0.68
+        ],
+        "shadow_color": [
+          0.11,
+          0.18,
+          0.25
+        ],
+        "outline_width": 2.2
+      }
+    },
+    {
+      "index": 2,
+      "toon": {
+        "bands": [
+          0.45
+        ],
+        "shadow_color": [
+          0.045,
+          0.06,
+          0.08
+        ],
+        "outline_width": 1.3
+      }
+    }
+  ]
+}

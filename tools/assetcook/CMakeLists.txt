@@ -12,8 +12,10 @@ target_include_directories(maha_asset_import SYSTEM PRIVATE "${maha_cgltf_SOURCE
 target_link_libraries(maha_asset_import PUBLIC maha_asset_ready PRIVATE ole32 windowscodecs)
 target_compile_definitions(maha_asset_import PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 
-add_executable(assetcook main.cpp cook.cpp)
-target_link_libraries(assetcook PRIVATE maha_asset_import maha_resolver maha_world_core)
+add_library(maha_asset_cook_core STATIC cook.cpp)
+target_link_libraries(maha_asset_cook_core PRIVATE maha_asset_import maha_resolver maha_world_core)
+add_executable(assetcook main.cpp)
+target_link_libraries(assetcook PRIVATE maha_asset_cook_core maha_resolver)
 set(asset_manifest "${PROJECT_SOURCE_DIR}/modules/maha.assets/module.json")
 set(material_schema "${PROJECT_SOURCE_DIR}/schemas/material/variants.schema.json")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${asset_manifest}" "${material_schema}")
@@ -31,7 +33,7 @@ foreach(source_path IN LISTS importer_sources)
     string(APPEND importer_hashes "${source_hash}")
 endforeach()
 string(SHA256 importer_sha256 "${importer_hashes}")
-target_compile_definitions(assetcook PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN
+target_compile_definitions(maha_asset_cook_core PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN
     "MAHA_CGLTF_REVISION=\"${cgltf_revision}\""
     "MAHA_ASSET_IMPORTER_SHA256=\"${importer_sha256}\""
     "MAHA_ASSET_MODULE_VERSION=\"${asset_module_version}\""
