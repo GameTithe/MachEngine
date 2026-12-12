@@ -549,6 +549,46 @@ unsigned inner_border(const Bitmap& image)
     return count;
 }
 
+void verify_builtin_normals()
+{
+    using namespace maha::contracts;
+    auto window = checked(Window::create(L"MachEngine primitive normals", 128, 96, false));
+    auto renderer = checked(Dx12Renderer::create(window.native_handle(), 128, 96, true));
+    const auto graph = maha::render::scene_render_graph();
+    checked(renderer.install_style_pipeline(graph, {R"hlsl(
+        float3 shade_surface(SurfaceInfo info) { return info.normal * 0.5 + 0.5; }
+    )hlsl", {}}));
+
+    RenderSnapshot snapshot;
+    auto projection = checked(maha::kernel::perspective_lh(maha::kernel::radians_from_degrees(60), 128.0 / 96, 0.1, 20));
+    const auto verify_from = [&](std::string_view mesh, Vec3 side, int index) {
+        const Vec3 eye{3 * side.x, 3 * side.y, 3 * side.z};
+        const auto up = side.z != 0 ? Vec3{0, 1, 0} : Vec3{0, 0, 1};
+        snapshot.view_projection = checked(maha::kernel::look_to_lh(eye, {-side.x, -side.y, -side.z}, up)) * projection;
+        snapshot.draws = {item(mesh, {0, 0, 0}, 1, {1, 1, 1, 1})};
+        checked(renderer.draw(snapshot, false));
+        const auto filename = "dx12-builtin-normal-" + std::to_string(index) + ".bmp";
+        checked(renderer.capture_bmp(filename));
+        const auto color = read_bmp(filename, 128, 96).at(64, 48);
+        const std::array expected{
+            toon_channel(static_cast<float>(side.x * 0.5 + 0.5)),
+            toon_channel(static_cast<float>(side.y * 0.5 + 0.5)),
+            toon_channel(static_cast<float>(side.z * 0.5 + 0.5)),
+        };
+        for (std::size_t channel = 0; channel < expected.size(); ++channel) {
+            require(std::abs(static_cast<int>(color[channel]) - expected[channel]) <= 2,
+                "Builtin mesh did not produce its outward normal in the styled DX12 path");
+        }
+    };
+    constexpr std::array cube_sides{Vec3{-1, 0, 0}, Vec3{1, 0, 0}, Vec3{0, -1, 0}, Vec3{0, 1, 0}, Vec3{0, 0, -1}, Vec3{0, 0, 1}};
+    for (std::size_t i = 0; i < cube_sides.size(); ++i) verify_from(cube_mesh, cube_sides[i], static_cast<int>(i));
+    verify_from(triangle_mesh, {-1, 0, 0}, 6);
+    verify_from(triangle_mesh, {1, 0, 0}, 7);
+    checked(renderer.wait_idle());
+    require(renderer.stats().scene_frames == 8 && renderer.validation_errors().empty(),
+        "Builtin normal validation did not complete on the styled DX12 renderer");
+}
+
 void verify_toon(const std::filesystem::path& directory)
 {
     using namespace maha::contracts;
@@ -651,6 +691,7 @@ try {
     if (argc == 2 && std::string_view(argv[1]) == "--scene-graph") {
         verify_scene_graph();
         verify_skinned_frames();
+        verify_builtin_normals();
         return 0;
     }
     verify_hardware_rendering();

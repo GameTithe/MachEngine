@@ -692,9 +692,25 @@ std::shared_ptr<const RenderAsset> primitive_asset(std::string_view name)
     auto result = std::make_shared<RenderAsset>();
     result->content_id = name;
     RenderPrimitive primitive;
-    primitive.vertices.reserve(mesh->vertices.size());
-    for (const auto& vertex : mesh->vertices) primitive.vertices.push_back({{vertex.x, vertex.y, vertex.z}});
-    primitive.indices.assign(mesh->indices.begin(), mesh->indices.end());
+    primitive.vertices.reserve(mesh->indices.size());
+    primitive.indices.reserve(mesh->indices.size());
+    for (std::size_t i = 0; i < mesh->indices.size(); i += 3) {
+        const auto& a = mesh->vertices[mesh->indices[i]];
+        // The original unlit meshes used inward winding.
+        const auto& b = mesh->vertices[mesh->indices[i + 2]];
+        const auto& c = mesh->vertices[mesh->indices[i + 1]];
+        const std::array u{b.x - a.x, b.y - a.y, b.z - a.z};
+        const std::array v{c.x - a.x, c.y - a.y, c.z - a.z};
+        const std::array cross{u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+        const auto length = std::hypot(cross[0], cross[1], cross[2]);
+        const auto tangent_length = std::hypot(u[0], u[1], u[2]);
+        const std::array normal{cross[0] / length, cross[1] / length, cross[2] / length};
+        const std::array tangent{u[0] / tangent_length, u[1] / tangent_length, u[2] / tangent_length, 1.0F};
+        for (const auto& point : {a, b, c}) {
+            primitive.indices.push_back(static_cast<std::uint32_t>(primitive.vertices.size()));
+            primitive.vertices.push_back({{point.x, point.y, point.z}, normal, tangent});
+        }
+    }
     result->primitives.push_back(std::move(primitive));
     result->materials.push_back(RenderMaterial{.double_sided = true, .toon = RenderToonMaterial{{0.3F, 0.65F}}});
     return result;
