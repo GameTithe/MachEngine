@@ -1,0 +1,13 @@
+{
+  "base_color_linear": [0.62, 0.28, 0.11],
+  "metallic": [0, 1],
+  "roughness": [0, 0.5, 1],
+  "light_lux": 3.0,
+  "light_direction": [0.35, 0.25, 1],
+  "scene_eye_m": [0, 0, 8],
+  "texture_rgba": [128, 91, 41, 255],
+  "metallic_roughness_rgba": [244, 128, 64, 255],
+  "normal_positive_rgba": [230, 128, 230, 255],
+  "normal_negative_rgba": [25, 128, 230, 255],
+  "channel_tolerance": 2
+}

@@ -1,0 +1,9 @@
+#pragma once
+
+#include <string_view>
+
+namespace maha::pbr {
+
+inline constexpr std::string_view pbr_material_source = R"pbr_hlsl(@pbr_material_source@)pbr_hlsl";
+
+}
