@@ -180,7 +180,7 @@ Result<std::vector<Event>> Melee::step(std::uint64_t fixed_tick, std::span<const
     std::vector<bool> received(staged.size());
     for (const auto& request : requests) {
         const auto found = std::ranges::find(staged, request.attacker, &Fighter::handle);
-        if (found == staged.end() || !session.world.position(request.attacker)) {
+        if (found == staged.end() || !session.world.world_transform(request.attacker)) {
             return std::unexpected(fail("E_COMBAT_STALE", "Attack refers to a stale or unknown world handle"));
         }
         const auto index = static_cast<std::size_t>(found - staged.begin());
@@ -204,8 +204,8 @@ Result<std::vector<Event>> Melee::step(std::uint64_t fixed_tick, std::span<const
         auto& fighter = staged[index];
         if (!fighter.health) continue;
         if (fighter.attack && fixed_tick >= fighter.cooldown) fighter.attack.reset();
-        const auto position = session.world.position(fighter.handle);
-        if (!position) return std::unexpected(fail("E_COMBAT_STALE", "A living participant left its World", fighter.authored.entity.str()));
+        const auto transform = session.world.world_transform(fighter.handle);
+        if (!transform) return std::unexpected(fail("E_COMBAT_STALE", "A living participant left its World", fighter.authored.entity.str()));
         const CombatFrame frame{fixed_tick, fighter.health, presses[index].has_value(),
             fighter.attack ? std::optional(fighter.attack->start) : std::nullopt, fighter.cooldown,
             rules.windup_ticks, rules.active_ticks};
@@ -232,7 +232,8 @@ Result<std::vector<Event>> Melee::step(std::uint64_t fixed_tick, std::span<const
         if (!strike) continue;
         auto& attack = *fighter.attack;
         const double radius = rules.reach_m * 0.5;
-        const Vec3 center{position->x + radius * attack.direction.x, position->y + radius * attack.direction.y, position->z + 0.9};
+        const auto& feet = transform->rows[3];
+        const Vec3 center{feet[0] + radius * attack.direction.x, feet[1] + radius * attack.direction.y, feet[2] + 0.9};
         using namespace contracts::physics;
         auto overlaps = session.physics.overlap_sphere(center, radius, {attack_layers, fighter.handle}, max_overlap_results);
         if (!overlaps) return std::unexpected(std::move(overlaps.error()));

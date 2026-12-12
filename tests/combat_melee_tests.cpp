@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -290,6 +291,44 @@ void shared_target(const std::filesystem::path& scene)
     require(melee->snapshot().at(0).health == 0, "Combined damage did not clamp health to zero");
 }
 
+void parented_ground_attack(const std::filesystem::path& scene)
+{
+    using maha::kernel::Vec3;
+    const Actors actors;
+    const std::string parent = "60000000-0000-4000-8000-000000000030";
+    auto document = read(scene);
+    auto& entities = document["entities"];
+    entities[0]["parent"] = parent;
+    entities[3]["parent"] = parent;
+    const auto turn = std::sqrt(0.5);
+    const Json transform{{"translation", {10, 6, 0}}, {"rotation", {0, 0, turn, turn}}, {"scale", {1, 1, 1}}};
+    entities.push_back({{"id", parent}, {"parent", nullptr}, {"components", {{"transform", transform}}}});
+
+    maha::movement::CharacterMotor motor;
+    get(motor.open_candidate(get(maha::world::AuthoringWorld::from_json(document))));
+    const auto actor = get(motor.world()->resolve(actors.player));
+    const auto enemy = get(motor.world()->resolve(actors.enemy));
+    auto melee = get(Melee::open(*motor.world(), *motor.queries(), actors.roster, modules, {.windup_ticks = 0}));
+    get(melee->replace_rules(maha::combat::default_rules(), 1));
+    get(motor.step(1, {}));
+    const Vec3 feet = get(motor.state(actor)).foot_position;
+    const Vec3 target = get(motor.state(enemy)).foot_position;
+    const Vec3 local = get(motor.world()->position(actor));
+    require(std::abs(feet.x - 10) < 1e-4 && std::abs(feet.y - 6) < 1e-4 && std::abs(local.x) < 1e-4
+        && std::abs(target.x - feet.x) < 1e-4 && std::abs(target.y - feet.y - 1.15) < 1e-4,
+        "Fixture did not establish distinct local and world feet with a quarter-turn parent");
+    auto attack = press(actor, actors.player, actors.owner, 1);
+    attack.aim = maha::combat::aim_at_ground(attack.aim, feet, target);
+    require(attack.aim.attack_requested && attack.aim.ray && attack.aim.ray->origin_m.x == feet.x
+        && attack.aim.ray->origin_m.y == feet.y && std::abs(attack.aim.ray->unit_direction.x) < 1e-4
+        && std::abs(attack.aim.ray->unit_direction.y - 1) < 1e-4,
+        "Parented cursor attack did not retain the world-space origin and heading");
+    const auto result = get(melee->step(1, std::array{attack}));
+    require(result.size() == 2 && result[1].kind == EventKind::hit && result[1].target == actors.enemy
+        && result[1].damage == 10 && melee->snapshot().at(1).health == 20,
+        "World-space attack missed the rotated parented target or hit it more than once");
+}
+
 }
 
 int wmain(int argc, wchar_t** argv)
@@ -306,6 +345,7 @@ int wmain(int argc, wchar_t** argv)
         ground_aim();
         lethal_trades(argv[1]);
         shared_target(argv[1]);
+        parented_ground_attack(argv[1]);
         const auto at_60 = replay(argv[1], actions, mapping, cooked, 60);
         require(replay(argv[1], actions, mapping, cooked, 30) == at_60, "30 FPS changed fixed-tick replay");
         require(replay(argv[1], actions, mapping, cooked, 144) == at_60, "144 FPS changed fixed-tick replay");
@@ -314,7 +354,7 @@ int wmain(int argc, wchar_t** argv)
             {"checks", {{"stale_epoch_and_generation", "passed"}, {"wrong_owner", "passed"}, {"candidate_recovery", "passed"},
                 {"damage_once_and_death", "passed"}, {"fixed_tick_transform_and_aim_replay", "passed"},
                 {"top_down_ground_heading", "passed"}, {"same_tick_lethal_trades_both_uuid_orders", "passed"},
-                {"same_tick_shared_target_immunity_and_dedup", "passed"}}}}.dump() << '\n';
+                {"same_tick_shared_target_immunity_and_dedup", "passed"}, {"translated_rotated_parent_ground_attack", "passed"}}}}.dump() << '\n';
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
