@@ -17,11 +17,11 @@
       "version": "0.1.0"
     },
     {
-      "id": "maha.control.look",
+      "id": "maha.control.orbit",
       "version": "0.1.0"
     },
     {
-      "id": "maha.camera.first_person",
+      "id": "maha.camera.third_person",
       "version": "0.1.0"
     },
     {
@@ -34,8 +34,8 @@
     }
   ],
   "bindings": {
-    "control.player": "maha.control.look",
-    "camera.primary": "maha.camera.first_person",
+    "control.player": "maha.control.orbit",
+    "camera.primary": "maha.camera.third_person",
     "aim.player": "maha.aim.camera_ray",
     "movement.player": "maha.move.character",
     "rules.main": "game.rules.arena"

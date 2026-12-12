@@ -241,6 +241,12 @@ struct CharacterSession {
         if (const auto selected = bindings.find("aim.player"); selected != bindings.end()) {
             aim_provider = selected->at("provider").get<std::string>();
         }
+#ifdef MAHA_PLAYER_HAS_THIRD_PERSON
+        if (arena && camera_provider == "maha.camera.third_person") {
+            orbit = camera::ThirdPersonCamera({.pivot_offset_m = {0, 0.75, 1.4}});
+            orientation.pitch_rad = 0.22;
+        }
+#endif
         const auto playable = std::ranges::find_if(actors, [&](const auto& entry) { return entry.entity != opponent; });
         if (playable == actors.end()) {
             throw ValidationError("E_ARENA_CONFIG", "/settings/arena", "A player character is required");
@@ -589,7 +595,8 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     std::optional<ArenaSettings> arena_settings;
     if (arena_requested) {
         if (!request.contains("combat") || request.contains("navigation_goal") || !has_character
-            || !bindings.contains("rules.main") || bindings.at("rules.main").at("provider") != arena::rules_module) {
+            || !bindings.contains("rules.main")
+            || bindings.at("rules.main").at("provider").get_ref<const std::string&>() != arena::rules_module) {
             throw ValidationError("E_ARENA_CONFIG", "/settings/arena", "Arena requires its rules binding, character scene and combat roster");
         }
         arena_settings = ArenaSettings::read(request);

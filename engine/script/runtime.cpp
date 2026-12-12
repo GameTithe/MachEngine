@@ -861,6 +861,13 @@ kernel::Result<arena::Subscription> Runtime::round_subscription() const
     if (!impl_->arena_enabled || !impl_->started || impl_->stopped || found == impl_->modules.end()) {
         return std::unexpected(kernel::Diagnostic{"E_ARENA_CALLBACK", "No round rules subscription is active", ""});
     }
+    const auto& module = *found->second;
+    push_export_field(module.thread, module, "round_update");
+    const bool callback = lua_isfunction(module.thread, -1);
+    lua_pop(module.thread, 1);
+    if (!module.active || !callback) {
+        return std::unexpected(kernel::Diagnostic{"E_ARENA_CALLBACK", "No round update callback is registered", module.file()});
+    }
     return arena::Subscription{impl_->world.epoch()};
 }
 

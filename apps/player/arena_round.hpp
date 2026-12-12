@@ -5,6 +5,8 @@
 #include "modules/maha.move.character/motor.hpp"
 #include "modules/maha.navigation.grid/grid.hpp"
 
+namespace maha::modules { class ModuleHost; }
+
 namespace maha::runtime {
 
 struct ArenaSettings {
