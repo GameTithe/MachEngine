@@ -30,6 +30,12 @@ struct AttackRequest {
     contracts::AimIntent aim;
 };
 
+struct TargetAttack {
+    kernel::Handle attacker;
+    kernel::Handle target;
+    contracts::IntentOwner owner;
+};
+
 enum class EventKind { attack_started, hit, death };
 
 struct Event {

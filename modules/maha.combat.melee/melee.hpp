@@ -19,7 +19,8 @@ public:
     ~Melee();
 
     kernel::Result<void> replace_rules(std::string_view source, std::uint64_t revision);
-    kernel::Result<std::vector<Event>> step(std::uint64_t fixed_tick, std::span<const AttackRequest> requests = {});
+    kernel::Result<std::vector<Event>> step(std::uint64_t fixed_tick, std::span<const AttackRequest> requests = {},
+        std::span<const TargetAttack> targeted = {});
     std::vector<Status> snapshot() const;
     std::uint64_t tick() const;
     std::uint64_t rules_revision() const;
