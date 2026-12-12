@@ -4,6 +4,10 @@
 #ifdef MAHA_PLAYER_HAS_ANIMATION
 #include "engine/contracts/animation_pose.hpp"
 #endif
+#ifdef MAHA_PLAYER_HAS_CHARACTER_PRESENTATION
+#include "engine/world/world.hpp"
+#include "modules/maha.presentation.character/presentation.hpp"
+#endif
 
 #include <algorithm>
 
@@ -43,7 +47,45 @@ bool AssetRenderSession::ensure_loaded(kernel::Uuid id)
     return true;
 }
 
-void AssetRenderSession::append_mesh_draws(contracts::RenderSnapshot& snapshot, const contracts::ActorRenderPose* actor_pose) const
+#ifdef MAHA_PLAYER_HAS_CHARACTER_PRESENTATION
+void AssetRenderSession::validate_head_sections(
+    const presentation::CharacterPresentation& presentation, const world::AuthoringWorld& scene) const
+{
+    const auto authored = scene.to_json();
+    const auto& entities = authored.at("entities");
+    const auto find_entity = [&](std::string_view id) {
+        return std::ranges::find_if(entities, [&](const modules::Json& entity) {
+            return entity.at("id").get_ref<const std::string&>() == id;
+        });
+    };
+    for (const auto& section : presentation.head_sections()) {
+        const auto actor = find_entity(section.actor.str());
+        const auto mesh = find_entity(section.mesh_entity.str());
+        constexpr auto location = "/settings/character_presentation/head_sections";
+        if (actor == entities.end() || !actor->at("components").contains("character_motor")
+            || mesh == entities.end() || !mesh->at("components").contains("mesh_renderer")) {
+            throw modules::ValidationError("E_CHARACTER_PRESENTATION", location, "Head sections require a motor and a mesh entity");
+        }
+        const auto asset_key = mesh->at("components").at("mesh_renderer").at("asset_id").get_ref<const std::string&>();
+        const auto entry = entries_.find(asset_key);
+        if (entry == entries_.end() || std::ranges::find(entry->second.asset.parts, section.node, &assets::RenderPart::node)
+            == entry->second.asset.parts.end()) {
+            throw modules::ValidationError("E_CHARACTER_PRESENTATION", location, "Head section does not refer to a cooked mesh node");
+        }
+        auto ancestor = mesh;
+        while (ancestor != actor && ancestor != entities.end()
+            && !ancestor->at("components").contains("character_motor") && !ancestor->at("parent").is_null()) {
+            ancestor = find_entity(ancestor->at("parent").get_ref<const std::string&>());
+        }
+        if (ancestor != actor) {
+            throw modules::ValidationError("E_CHARACTER_PRESENTATION", location, "Head mesh must belong to the selected actor");
+        }
+    }
+}
+#endif
+
+void AssetRenderSession::append_mesh_draws(contracts::RenderSnapshot& snapshot, const contracts::ActorRenderPose* actor_pose,
+    [[maybe_unused]] const CharacterPresentationFrame* character) const
 {
     std::erase_if(snapshot.draws, [&](const contracts::DrawInstance& draw) {
         if (contracts::primitive_mesh(draw.mesh)) return false;
@@ -68,8 +110,19 @@ void AssetRenderSession::append_mesh_draws(contracts::RenderSnapshot& snapshot, 
             } else {
                 transform = part.bind_world * transform;
             }
-            snapshot.mesh_draws.push_back({entry->second.asset.geometry, part.primitive, transform,
-                std::move(pose), draw.color, draw.entity});
+            contracts::RenderMeshDraw packet{entry->second.asset.geometry, part.primitive, transform,
+                std::move(pose), draw.color, draw.entity};
+#ifdef MAHA_PLAYER_HAS_CHARACTER_PRESENTATION
+            if (character && draw.entity) {
+                const auto flag = character->presentation.visibility(*draw.entity, part.node, snapshot.world_epoch,
+                    character->view, character->owner);
+                packet.visible = flag.visible;
+                packet.casts_shadow = flag.casts_shadow;
+                packet.world_outline = flag.visible;
+            }
+#endif
+            packet.cooked_node = part.node;
+            snapshot.mesh_draws.push_back(std::move(packet));
         }
         return true;
     });

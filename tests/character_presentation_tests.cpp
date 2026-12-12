@@ -1,0 +1,65 @@
+#include "engine/modules/module_host.hpp"
+#include "modules/maha.presentation.character/presentation.hpp"
+
+#include <array>
+#include <iostream>
+#include <stdexcept>
+
+#include <nlohmann/json.hpp>
+
+namespace maha::modules {
+ModuleDefinition RegisterModule_maha_dpresentation_dcharacter();
+}
+
+int main()
+try {
+    using namespace maha;
+    using nlohmann::json;
+    const auto check = [](bool passed, const char* message) {
+        if (!passed) throw std::runtime_error(message);
+    };
+    const std::array definitions{
+        modules::ModuleDefinition{.id = "maha.animation", .register_services = [](modules::ModuleContext& ctx) {
+            ctx.service("animation.pose", [] {});
+        }},
+        modules::ModuleDefinition{.id = "maha.render.core"},
+        modules::RegisterModule_maha_dpresentation_dcharacter(),
+    };
+    const std::array<std::string, 3> order{"maha.animation", "maha.render.core", presentation::module_id};
+    modules::ModuleHost host(definitions);
+    check(host.start(order), "Presentation fixture did not register");
+
+    constexpr auto actor_id = "68000000-0000-4000-8000-000000000001";
+    constexpr auto mesh_id = "68000000-0000-4000-8000-000000000010";
+    const auto actor = *kernel::Uuid::parse(actor_id);
+    const auto mesh = *kernel::Uuid::parse(mesh_id);
+    const json section{{"actor", actor_id}, {"mesh_entity", mesh_id}, {"node", 0}};
+    const json settings{{"head_sections", json::array({section})}};
+    const auto configured = presentation::CharacterPresentation::create(host, settings);
+    check(configured.has_value(), "Valid presentation settings were rejected");
+    auto duplicate = settings;
+    duplicate["head_sections"].push_back(section);
+    check(!presentation::CharacterPresentation::create(host, duplicate), "Duplicate skin section was accepted");
+    auto invalid = settings;
+    invalid["head_sections"][0]["node"] = -1;
+    check(!presentation::CharacterPresentation::create(host, invalid), "Negative skin node was accepted");
+
+    const kernel::Handle target{3, 0, 1};
+    const auto owner_view = camera::ViewDescription{.target = target, .view_id = 17};
+    const presentation::OwnerHeadView local{actor, target, 17, true, true, true};
+    const auto head = configured->visibility(mesh, 0, 3, &owner_view, &local);
+    check(!head.visible && head.casts_shadow, "Local head was visible or lost its shadow");
+    const auto body = configured->visibility(mesh, 1, 3, &owner_view, &local);
+    check(body.visible && body.casts_shadow, "Local view hid another skin section");
+    const auto world_view = camera::ViewDescription{.target = target, .view_id = 18};
+    check(configured->visibility(mesh, 0, 3, &world_view, &local).visible, "Another view lost the actor's head");
+    check(configured->visibility(mesh, 0, 4, &owner_view, &local).visible, "Stale owner hid a section in a new world");
+    const auto different_target = camera::ViewDescription{.target = kernel::Handle{3, 1, 1}, .view_id = 17};
+    check(configured->visibility(mesh, 0, 3, &different_target, &local).visible, "Foreign target hid the actor's head");
+    host.stop();
+    check(!presentation::CharacterPresentation::create(host, settings), "Stopped presentation provider accepted a request");
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}
