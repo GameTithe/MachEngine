@@ -1,0 +1,456 @@
+#include "engine/world/world.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <initializer_list>
+#include <iterator>
+#include <map>
+#include <set>
+#include <system_error>
+#include <utility>
+
+namespace maha::world {
+namespace {
+
+using Json = nlohmann::json;
+using kernel::Diagnostic;
+using kernel::Mat4;
+using kernel::Result;
+using UuidKey = std::array<std::uint8_t, 16>;
+
+struct SceneValidation {
+    Diagnostic diagnostic;
+};
+
+[[noreturn]] void reject(std::string code, std::string message, std::string path)
+{
+    throw SceneValidation{{std::move(code), std::move(message), std::move(path)}};
+}
+
+std::string path_text(const std::filesystem::path& path)
+{
+    const auto bytes = path.generic_u8string();
+    return {bytes.begin(), bytes.end()};
+}
+
+void fields(const Json& object, std::string_view path, std::initializer_list<std::string_view> allowed)
+{
+    if (!object.is_object()) reject("E_SCENE_FORMAT", "Expected an object", std::string(path));
+    for (const auto& [key, unused] : object.items()) {
+        if (std::ranges::find(allowed, key) == allowed.end()) {
+            reject("E_SCENE_FORMAT", "Unknown scene field", std::string(path) + "/" + key);
+        }
+    }
+}
+
+const Json& required(const Json& object, std::string_view key, std::string_view path)
+{
+    const auto entry = object.find(key);
+    if (entry == object.end()) {
+        reject("E_SCENE_FORMAT", "Missing scene field", std::string(path) + "/" + std::string(key));
+    }
+    return *entry;
+}
+
+double number(const Json& value, const std::string& path)
+{
+    if (!value.is_number()) reject("E_SCENE_FORMAT", "Expected a number", path);
+    const double result = value.get<double>();
+    if (!std::isfinite(result)) reject("E_SCENE_FORMAT", "Non-finite number", path);
+    return result;
+}
+
+template<std::size_t Size>
+std::array<double, Size> numbers(const Json& values, const std::string& path)
+{
+    if (!values.is_array() || values.size() != Size) {
+        reject("E_SCENE_FORMAT", "Invalid numeric vector length", path);
+    }
+    std::array<double, Size> result;
+    for (std::size_t i = 0; i < Size; ++i) {
+        result[i] = number(values[i], path + "/" + std::to_string(i));
+    }
+    return result;
+}
+
+kernel::Vec3 vector3(const Json& values, const std::string& path)
+{
+    const auto points = numbers<3>(values, path);
+    return {points[0], points[1], points[2]};
+}
+
+Json vector_json(kernel::Vec3 point)
+{
+    return Json::array({point.x, point.y, point.z});
+}
+
+kernel::Uuid uuid(const Json& value, const std::string& path)
+{
+    if (!value.is_string()) reject("E_SCENE_FORMAT", "Expected a UUID", path);
+    auto id = kernel::Uuid::parse(value.get_ref<const std::string&>());
+    if (!id) reject(id.error().code, id.error().message, path);
+    return *id;
+}
+
+Result<Mat4> view_projection(const SceneCamera& camera, double aspect)
+{
+    const auto view = kernel::look_to_lh(camera.eye, camera.direction, camera.up);
+    if (!view) return std::unexpected(view.error());
+    const auto projection = kernel::perspective_lh(
+        kernel::radians_from_degrees(camera.fov_degrees), aspect, camera.near_plane, camera.far_plane);
+    if (!projection) return std::unexpected(projection.error());
+
+    auto combined = *view * *projection;
+    for (const auto& row : combined.rows) {
+        if (!std::ranges::all_of(row, [](auto value) { return std::isfinite(value); })) {
+            return std::unexpected(Diagnostic{"E_MATH", "Non-finite scene view projection", "/camera"});
+        }
+    }
+    return combined;
+}
+
+SceneCamera parse_camera(const Json& input)
+{
+    const std::string path{"/camera"};
+    fields(input, path, {"eye", "direction", "up", "fov_degrees", "near", "far"});
+    SceneCamera result{
+        vector3(required(input, "eye", path), path + "/eye"),
+        vector3(required(input, "direction", path), path + "/direction"),
+        vector3(required(input, "up", path), path + "/up"),
+        number(required(input, "fov_degrees", path), path + "/fov_degrees"),
+        number(required(input, "near", path), path + "/near"),
+        number(required(input, "far", path), path + "/far"),
+    };
+    if (const auto checked = view_projection(result, 1.0); !checked) {
+        reject(checked.error().code, checked.error().message, path);
+    }
+    return result;
+}
+
+kernel::Transform parse_transform(const Json& input, const std::string& path)
+{
+    fields(input, path, {"translation", "rotation", "scale"});
+    const auto rotation = numbers<4>(required(input, "rotation", path), path + "/rotation");
+    return {
+        vector3(required(input, "translation", path), path + "/translation"),
+        {rotation[0], rotation[1], rotation[2], rotation[3]},
+        vector3(required(input, "scale", path), path + "/scale"),
+    };
+}
+
+MeshRenderer parse_mesh(const Json& input, const std::string& path)
+{
+    fields(input, path, {"asset_id", "color"});
+    const auto& id = required(input, "asset_id", path);
+    if (!id.is_string()) reject("E_SCENE_FORMAT", "Expected a primitive asset ID", path + "/asset_id");
+    auto asset = AssetId::parse(id.get_ref<const std::string&>());
+    if (!asset) reject(asset.error().code, asset.error().message, path + "/asset_id");
+    const auto color = numbers<4>(required(input, "color", path), path + "/color");
+    if (!std::ranges::all_of(color, [](double channel) { return channel >= 0 && channel <= 1; })) {
+        reject("E_SCENE_FORMAT", "Color channels must be in [0, 1]", path + "/color");
+    }
+    return {std::move(*asset), color};
+}
+
+SceneEntity parse_entity(const Json& value, const std::string& path)
+{
+    fields(value, path, {"id", "parent", "components"});
+    auto id = uuid(required(value, "id", path), path + "/id");
+    std::optional<kernel::Uuid> parent;
+    if (const auto entry = value.find("parent"); entry != value.end() && !entry->is_null()) {
+        parent = uuid(*entry, path + "/parent");
+    }
+
+    const auto component_path = path + "/components";
+    const auto& components = required(value, "components", path);
+    fields(components, component_path, {"transform", "mesh_renderer"});
+    auto transform = parse_transform(required(components, "transform", component_path), component_path + "/transform");
+    std::optional<MeshRenderer> mesh;
+    if (const auto entry = components.find("mesh_renderer"); entry != components.end()) {
+        mesh = parse_mesh(*entry, component_path + "/mesh_renderer");
+    }
+    return {id, parent, transform, std::move(mesh)};
+}
+
+Result<std::vector<Mat4>> matrices(std::span<const SceneEntity> entities)
+{
+    std::map<UuidKey, std::size_t> indices;
+    for (std::size_t i = 0; i < entities.size(); ++i) {
+        if (!indices.emplace(entities[i].id.bytes, i).second) {
+            return std::unexpected(Diagnostic{
+                "E_SCENE_DUPLICATE", "Entity UUID is declared more than once", "/entities/" + std::to_string(i) + "/id"});
+        }
+    }
+    std::vector<kernel::TransformNode> nodes;
+    nodes.reserve(entities.size());
+    for (const auto& entity : entities) {
+        std::optional<std::size_t> parent_index;
+        if (entity.parent) {
+            const auto parent = indices.find(entity.parent->bytes);
+            if (parent == indices.end()) {
+                return std::unexpected(Diagnostic{"E_PARENT", "Unknown parent UUID", entity.id.str()});
+            }
+            parent_index = parent->second;
+        }
+        nodes.push_back({entity.transform, parent_index});
+    }
+    auto transformed = kernel::world_matrices(nodes);
+    if (!transformed) transformed.error().path.insert(0, "/entities/");
+    return transformed;
+}
+
+Json entity_json(const SceneEntity& entity)
+{
+    const auto& transform = entity.transform;
+    Json components{{"transform", {
+        {"translation", vector_json(transform.translation)},
+        {"rotation", Json::array({transform.rotation.x, transform.rotation.y, transform.rotation.z, transform.rotation.w})},
+        {"scale", vector_json(transform.scale)},
+    }}};
+    if (entity.mesh_renderer) {
+        components["mesh_renderer"] = {
+            {"asset_id", entity.mesh_renderer->mesh.value()}, {"color", entity.mesh_renderer->color},
+        };
+    }
+    return Json{
+        {"id", entity.id.str()}, {"parent", entity.parent ? Json(entity.parent->str()) : Json(nullptr)},
+        {"components", std::move(components)},
+    };
+}
+
+std::vector<SceneEntity>::const_iterator by_uuid(const std::vector<SceneEntity>& entities, const kernel::Uuid& id)
+{
+    return std::ranges::lower_bound(entities, id.bytes, {}, [](const SceneEntity& entity) { return entity.id.bytes; });
+}
+
+}
+
+Result<AuthoringWorld> AuthoringWorld::from_json(const Json& document)
+{
+    try {
+        fields(document, "", {"schema_version", "camera", "entities"});
+        const auto& schema = required(document, "schema_version", "");
+        if (!schema.is_number_integer() || schema != 1) {
+            reject("E_SCENE_VERSION", "Unsupported scene schema", "/schema_version");
+        }
+        AuthoringWorld scene;
+        scene.camera_ = parse_camera(required(document, "camera", ""));
+        const auto& entities = required(document, "entities", "");
+        if (!entities.is_array()) reject("E_SCENE_FORMAT", "Expected an entity array", "/entities");
+        scene.entities_.reserve(entities.size());
+        for (std::size_t i = 0; i < entities.size(); ++i) {
+            scene.entities_.push_back(parse_entity(entities[i], "/entities/" + std::to_string(i)));
+        }
+        if (auto checked = matrices(scene.entities_); !checked) return std::unexpected(checked.error());
+
+        std::ranges::sort(scene.entities_, {}, [](const SceneEntity& entity) { return entity.id.bytes; });
+        return scene;
+    } catch (const SceneValidation& e) {
+        return std::unexpected(e.diagnostic);
+    }
+}
+
+Result<AuthoringWorld> AuthoringWorld::load(const std::filesystem::path& path)
+{
+    std::ifstream file(path, std::ios::binary);
+    const auto source = path_text(path);
+    if (!file) return std::unexpected(Diagnostic{"E_SCENE_IO", "Cannot open scene", source});
+    const std::string text{std::istreambuf_iterator<char>(file), {}};
+    if (file.bad()) return std::unexpected(Diagnostic{"E_SCENE_IO", "Cannot read scene", source});
+    if (text.find(char{}) != std::string::npos) {
+        return std::unexpected(Diagnostic{"E_SCENE_FORMAT", "NUL byte in scene", source});
+    }
+    try {
+        std::vector<std::set<std::string>> keys;
+        auto parsed = Json::parse(text, [&](int, Json::parse_event_t event, const Json& data) {
+            if (event == Json::parse_event_t::object_start) keys.emplace_back();
+            if (event == Json::parse_event_t::object_end) keys.pop_back();
+            if (event == Json::parse_event_t::key && !keys.back().insert(data.get_ref<const std::string&>()).second) {
+                reject("E_SCENE_DUPLICATE", "Duplicate JSON field", data.get<std::string>());
+            }
+            return true;
+        });
+        auto scene = from_json(parsed);
+        if (!scene) scene.error().path = source + "#" + scene.error().path;
+        return scene;
+    } catch (const SceneValidation& e) {
+        return std::unexpected(Diagnostic{e.diagnostic.code, e.diagnostic.message, source + "#" + e.diagnostic.path});
+    } catch (const Json::exception& e) {
+        return std::unexpected(Diagnostic{"E_SCENE_FORMAT", e.what(), source});
+    }
+}
+
+Json AuthoringWorld::to_json() const
+{
+    Json entities = Json::array();
+    for (const auto& entity : entities_) entities.push_back(entity_json(entity));
+    return Json{{"schema_version", 1}, {"camera", {
+        {"eye", vector_json(camera_.eye)}, {"direction", vector_json(camera_.direction)}, {"up", vector_json(camera_.up)},
+        {"fov_degrees", camera_.fov_degrees}, {"near", camera_.near_plane}, {"far", camera_.far_plane},
+    }}, {"entities", std::move(entities)}};
+}
+
+Result<void> AuthoringWorld::save(const std::filesystem::path& path) const
+{
+    auto temporary = path;
+    temporary += ".tmp-" + kernel::Uuid::generate().str();
+    const auto bytes = to_json().dump(2);
+    std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+    if (file) {
+        file << bytes << '\n';
+        file.close();
+    }
+    std::error_code error;
+    if (file) {
+        std::filesystem::rename(temporary, path, error);
+        if (!error) return {};
+    }
+    std::error_code ignored;
+    std::filesystem::remove(temporary, ignored);
+    return std::unexpected(Diagnostic{
+        "E_SCENE_IO", error ? error.message() : "Cannot write scene", path_text(path)});
+}
+
+std::unique_ptr<PlayWorld> AuthoringWorld::create_play_world() const
+{
+    return std::unique_ptr<PlayWorld>(new PlayWorld(*this));
+}
+
+struct PlayWorld::State {
+    kernel::HandlePool handles;
+    std::map<UuidKey, kernel::Handle> by_id;
+    std::map<std::uint32_t, kernel::Uuid> by_index;
+    SceneCamera camera;
+    std::vector<SceneEntity> entities;
+};
+
+PlayWorld::PlayWorld(const AuthoringWorld& authoring)
+    : state_(std::make_unique<State>())
+{
+    state_->camera = authoring.camera_;
+    state_->entities = authoring.entities_;
+    for (const auto& entity : state_->entities) {
+        auto handle = state_->handles.create();
+        state_->by_id.emplace(entity.id.bytes, handle);
+        state_->by_index.emplace(handle.index, entity.id);
+    }
+}
+
+PlayWorld::~PlayWorld() = default;
+
+Result<kernel::Handle> PlayWorld::resolve(const kernel::Uuid& id) const
+{
+    const auto found = state_->by_id.find(id.bytes);
+    if (found == state_->by_id.end()) {
+        return std::unexpected(Diagnostic{"E_ENTITY_MISSING", "Entity UUID is not live", id.str()});
+    }
+    return found->second;
+}
+
+Result<kernel::Vec3> PlayWorld::position(kernel::Handle entity) const
+{
+    if (auto checked = state_->handles.validate(entity); !checked) return std::unexpected(checked.error());
+    return by_uuid(state_->entities, state_->by_index.at(entity.index))->transform.translation;
+}
+
+Result<void> PlayWorld::destroy(kernel::Handle entity)
+{
+    if (auto checked = state_->handles.validate(entity); !checked) return checked;
+    const auto id = state_->by_index.at(entity.index);
+    if (std::ranges::any_of(state_->entities, [&](const SceneEntity& child) { return child.parent == id; })) {
+        return std::unexpected(Diagnostic{"E_PARENT", "Evict child entities before deleting their parent", id.str()});
+    }
+    if (auto checked = state_->handles.destroy(entity); !checked) return checked;
+    state_->entities.erase(by_uuid(state_->entities, id));
+    state_->by_index.erase(entity.index);
+    state_->by_id.erase(id.bytes);
+    return {};
+}
+
+Result<void> PlayWorld::apply(std::span<const Mutation> mutations)
+{
+    if (mutations.empty()) return {};
+    auto entities = state_->entities;
+    std::vector<kernel::Uuid> spawned;
+    for (const auto& operation : mutations) {
+        if (const auto* move = std::get_if<Move>(&operation)) {
+            if (auto valid = state_->handles.validate(move->entity); !valid) return valid;
+            const auto& id = state_->by_index.at(move->entity.index);
+            const auto offset = by_uuid(entities, id) - entities.cbegin();
+            auto& p = entities[offset].transform.translation;
+            p = {p.x + move->delta.x, p.y + move->delta.y, p.z + move->delta.z};
+        } else {
+            const auto& spawn = std::get<Spawn>(operation);
+            const auto next = by_uuid(entities, spawn.id);
+            if (next != entities.end() && next->id == spawn.id) {
+                return std::unexpected(Diagnostic{"E_SCENE_DUPLICATE", "Spawn UUID is already present", spawn.id.str()});
+            }
+            entities.insert(next, SceneEntity{spawn.id, {}, {spawn.position}, {}});
+            spawned.push_back(spawn.id);
+        }
+    }
+    if (auto valid = matrices(entities); !valid) return std::unexpected(valid.error());
+
+    if (!spawned.empty()) {
+        auto by_id = state_->by_id;
+        auto by_index = state_->by_index;
+        std::vector<kernel::Handle> allocated;
+        allocated.reserve(spawned.size());
+        try {
+            for (const auto& id : spawned) {
+                const auto handle = state_->handles.create();
+                allocated.push_back(handle);
+                by_id.emplace(id.bytes, handle);
+                by_index.emplace(handle.index, id);
+            }
+        } catch (const std::exception&) {
+            for (const auto allocated_handle : allocated) {
+                (void)state_->handles.destroy(allocated_handle);
+            }
+            return std::unexpected(Diagnostic{"E_ENTITY_RESOURCE", "Cannot allocate spawned entity handles", {}});
+        }
+        state_->by_id.swap(by_id);
+        state_->by_index.swap(by_index);
+    }
+    state_->entities.swap(entities);
+    return {};
+}
+
+Result<contracts::RenderSnapshot> PlayWorld::capture(
+    std::uint64_t tick, std::uint64_t project_revision, double aspect) const
+{
+    auto transform = matrices(state_->entities);
+    if (!transform) return std::unexpected(transform.error());
+    auto projection = view_projection(state_->camera, aspect);
+    if (!projection) return std::unexpected(projection.error());
+
+    contracts::RenderSnapshot result{
+        .view_projection = *projection,
+        .tick = tick,
+        .world_epoch = state_->handles.epoch(),
+        .project_revision = project_revision,
+    };
+    result.draws.reserve(state_->entities.size());
+    for (std::size_t i = 0; i < state_->entities.size(); ++i) {
+        if (const auto& mesh = state_->entities[i].mesh_renderer) {
+            const auto& color = mesh->color;
+            result.draws.push_back({mesh->mesh.value(), (*transform)[i],
+                {static_cast<float>(color[0]), static_cast<float>(color[1]),
+                 static_cast<float>(color[2]), static_cast<float>(color[3])}});
+        }
+    }
+    return result;
+}
+
+Json PlayWorld::state(std::uint64_t tick, std::uint64_t project_revision) const
+{
+    Json entities = Json::array();
+    for (const auto& entity : state_->entities) {
+        entities.push_back({{"id", entity.id.str()}, {"position", vector_json(entity.transform.translation)}});
+    }
+    return Json{{"tick", tick}, {"world_epoch", state_->handles.epoch()},
+        {"project_revision", project_revision}, {"entities", std::move(entities)}};
+}
+
+}

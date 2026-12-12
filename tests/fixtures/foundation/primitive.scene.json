@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "camera": {
+    "eye": [
+      -3.8,
+      0,
+      0.9
+    ],
+    "direction": [
+      1,
+      0,
+      -0.2
+    ],
+    "up": [
+      0,
+      0,
+      1
+    ],
+    "fov_degrees": 60,
+    "near": 0.1,
+    "far": 200
+  },
+  "entities": [
+    {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "parent": null,
+      "components": {
+        "transform": {
+          "translation": [
+            0,
+            -0.75,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0.258819045102521,
+            0.9659258262890683
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "mesh_renderer": {
+          "asset_id": "builtin.cube",
+          "color": [
+            0.21,
+            0.65,
+            0.94,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000002",
+      "parent": null,
+      "components": {
+        "transform": {
+          "translation": [
+            0,
+            0.8,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "mesh_renderer": {
+          "asset_id": "builtin.triangle",
+          "color": [
+            0.96,
+            0.55,
+            0.16,
+            1
+          ]
+        }
+      }
+    }
+  ]
+}
