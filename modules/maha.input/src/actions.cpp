@@ -1,4 +1,5 @@
 #include "engine/input/actions.hpp"
+#include "engine/camera/view.hpp"
 #include "engine/kernel/fixed_clock.hpp"
 #include "engine/modules/module_host.hpp"
 
@@ -113,26 +114,6 @@ bool valid_sample(Shape type, double value)
     case Shape::unknown: return false;
     }
     return false;
-}
-
-std::optional<contracts::AimRay> unproject(const contracts::ViewSample& view, AxisPair pixel)
-{
-    if (view.id == 0 || view.width == 0 || view.height == 0 || !finite(pixel)
-        || pixel.x < 0 || pixel.y < 0 || pixel.x > view.width || pixel.y > view.height) {
-        return std::nullopt;
-    }
-    const auto inverse = kernel::inverse(view.unjittered_view_projection);
-    if (!inverse) return std::nullopt;
-    const double x = 2.0 * pixel.x / view.width - 1.0;
-    const double y = 1.0 - 2.0 * pixel.y / view.height;
-    const auto a = kernel::Vec4{x, y, 0, 1} * *inverse;
-    const auto b = kernel::Vec4{x, y, 1, 1} * *inverse;
-    if (!std::isfinite(a.w) || !std::isfinite(b.w) || a.w == 0 || b.w == 0) return std::nullopt;
-    const kernel::Vec3 near{a.x / a.w, a.y / a.w, a.z / a.w};
-    const kernel::Vec3 delta{b.x / b.w - near.x, b.y / b.w - near.y, b.z / b.w - near.z};
-    const auto length = std::hypot(delta.x, delta.y, delta.z);
-    if (length == 0 || !std::isfinite(length)) return std::nullopt;
-    return contracts::AimRay{near, {delta.x / length, delta.y / length, delta.z / length}};
 }
 
 }
@@ -380,7 +361,7 @@ kernel::Result<contracts::ControlIntents> ControlRoster::evaluate(
         }
         if (pixel) {
             intents.aim.view_sample_id = recorded_view->id;
-            intents.aim.ray = unproject(*recorded_view, *pixel);
+            if (const auto ray = camera::view_ray(*recorded_view, *pixel)) intents.aim.ray = *ray;
             intents.aim.attack_requested = intents.aim.ray.has_value() && frame.attack.pressed;
         }
     }

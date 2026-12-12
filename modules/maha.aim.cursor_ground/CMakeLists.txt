@@ -1,0 +1,3 @@
+add_library(MahaModule_maha_daim_dcursor_uground STATIC src/cursor_ground.cpp src/module.cpp)
+target_link_libraries(MahaModule_maha_daim_dcursor_uground PUBLIC maha_camera_view
+    PRIVATE maha_module_host MahaModule_maha_dmove_dcharacter)

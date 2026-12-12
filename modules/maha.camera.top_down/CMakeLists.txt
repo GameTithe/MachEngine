@@ -1,0 +1,3 @@
+add_library(MahaModule_maha_dcamera_dtop_udown STATIC src/top_down.cpp src/module.cpp)
+target_link_libraries(MahaModule_maha_dcamera_dtop_udown PUBLIC maha_camera_view
+    PRIVATE maha_module_host MahaModule_maha_dmove_dcharacter)

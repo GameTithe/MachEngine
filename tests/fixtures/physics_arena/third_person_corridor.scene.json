@@ -1,0 +1,158 @@
+{
+  "schema_version": 1,
+  "camera": {
+    "eye": [-3.8, 0, 1.4],
+    "direction": [1, 0, 0],
+    "up": [0, 0, 1],
+    "fov_degrees": 60,
+    "near": 0.1,
+    "far": 200
+  },
+  "entities": [
+    {
+      "id": "70000000-0000-4000-8000-000000000001",
+      "parent": null,
+      "components": {
+        "transform": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+        "character_motor": {},
+        "collider": {"shape": "capsule", "radius": 0.35, "total_height": 1.8, "layer": "Character", "local_offset": [0, 0, 0.9], "is_trigger": false}
+      }
+    },
+    {
+      "id": "70000000-0000-4000-8000-000000000101",
+      "parent": "70000000-0000-4000-8000-000000000001",
+      "components": {
+        "transform": {"translation": [0, 0, 0.78], "rotation": [0, 0, 0, 1], "scale": [0.46, 0.44, 1.48]},
+        "mesh_renderer": {"asset_id": "builtin.cube", "color": [0.95, 0.53, 0.17, 1]}
+      }
+    },
+    {
+      "id": "70000000-0000-4000-8000-000000000002",
+      "parent": "70000000-0000-4000-8000-000000000001",
+      "components": {
+        "transform": {"translation": [0, -0.3, 1.4], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+        "collider": {"shape": "sphere", "radius": 0.09, "layer": "Hurtbox", "local_offset": [0, 0, 0], "is_trigger": true}
+      }
+    },
+    {
+      "id": "70000000-0000-4000-8000-000000000003",
+      "parent": null,
+      "components": {
+        "transform": {"translation": [0, -0.31, 1.4], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+        "collider": {"shape": "sphere", "radius": 0.1, "layer": "Trigger", "local_offset": [0, 0, 0], "is_trigger": true}
+      }
+    },
+    {
+      "id": "70000000-0000-4000-8000-000000000009",
+      "parent": null,
+      "components": {
+        "transform": {"translation": [0, 1, -0.2], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+        "collider": {"shape": "box", "half_extents": [6, 6, 0.2], "layer": "WorldStatic", "local_offset": [0, 0, 0], "is_trigger": false}
+      }
+    },
+    {
+      "id": "70000000-0000-4000-8000-000000000109",
+      "parent": "70000000-0000-4000-8000-000000000009",
+      "components": {
+        "transform": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [12, 12, 0.4]},
+        "mesh_renderer": {"asset_id": "builtin.cube", "color": [0.26, 0.29, 0.34, 1]}
+      }
+    },
+    {
+      "id": "70000000-0000-4000-8000-000000000010",
+      "parent": null,
+      "components": {
+        "transform": {"translation": [0, -0.8, 1.5], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+        "collider": {"shape": "box", "half_extents": [5, 0.2, 1.5], "layer": "WorldStatic", "local_offset": [0, 0, 0], "is_trigger": false}
+      }
+    },
+    {
+      "id": "70000000-0000-4000-8000-000000000110",
+      "parent": "70000000-0000-4000-8000-000000000010",
+      "components": {
+        "transform": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [10, 0.4, 3]},
+        "mesh_renderer": {"asset_id": "builtin.cube", "color": [0.44, 0.57, 0.69, 1]}
+      }
+    },
+    {
+      "id": "70000000-0000-4000-8000-000000000011",
+      "parent": null,
+      "components": {
+        "transform": {"translation": [-0.5, 0.8, 1.5], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+        "collider": {"shape": "box", "half_extents": [3.9, 0.2, 1.5], "layer": "WorldStatic", "local_offset": [0, 0, 0], "is_trigger": false}
+      }
+    },
+    {
+      "id": "70000000-0000-4000-8000-000000000111",
+      "parent": "70000000-0000-4000-8000-000000000011",
+      "components": {
+        "transform": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [7.8, 0.4, 3]},
+        "mesh_renderer": {"asset_id": "builtin.cube", "color": [0.35, 0.46, 0.59, 1]}
+      }
+    },
+    {
+      "id": "70000000-0000-4000-8000-000000000012",
+      "parent": null,
+      "components": {
+        "transform": {"translation": [3.2, 2.5, 1.5], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+        "collider": {"shape": "box", "half_extents": [0.2, 1.9, 1.5], "layer": "WorldStatic", "local_offset": [0, 0, 0], "is_trigger": false}
+      }
+    },
+    {
+      "id": "70000000-0000-4000-8000-000000000112",
+      "parent": "70000000-0000-4000-8000-000000000012",
+      "components": {
+        "transform": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [0.4, 3.8, 3]},
+        "mesh_renderer": {"asset_id": "builtin.cube", "color": [0.35, 0.46, 0.59, 1]}
+      }
+    },
+    {
+      "id": "70000000-0000-4000-8000-000000000013",
+      "parent": null,
+      "components": {
+        "transform": {"translation": [4.8, 2, 1.5], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+        "collider": {"shape": "box", "half_extents": [0.2, 2.6, 1.5], "layer": "WorldStatic", "local_offset": [0, 0, 0], "is_trigger": false}
+      }
+    },
+    {
+      "id": "70000000-0000-4000-8000-000000000113",
+      "parent": "70000000-0000-4000-8000-000000000013",
+      "components": {
+        "transform": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [0.4, 5.2, 3]},
+        "mesh_renderer": {"asset_id": "builtin.cube", "color": [0.44, 0.57, 0.69, 1]}
+      }
+    },
+    {
+      "id": "70000000-0000-4000-8000-000000000014",
+      "parent": null,
+      "components": {
+        "transform": {"translation": [0.1, 0, 2.6], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+        "collider": {"shape": "box", "half_extents": [4.5, 0.6, 0.1], "layer": "WorldStatic", "local_offset": [0, 0, 0], "is_trigger": false}
+      }
+    },
+    {
+      "id": "70000000-0000-4000-8000-000000000114",
+      "parent": "70000000-0000-4000-8000-000000000014",
+      "components": {
+        "transform": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [9, 1.2, 0.2]},
+        "mesh_renderer": {"asset_id": "builtin.cube", "color": [0.38, 0.5, 0.58, 1]}
+      }
+    },
+    {
+      "id": "70000000-0000-4000-8000-000000000015",
+      "parent": null,
+      "components": {
+        "transform": {"translation": [4, 2.5, 2.6], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]},
+        "collider": {"shape": "box", "half_extents": [0.6, 1.9, 0.1], "layer": "WorldStatic", "local_offset": [0, 0, 0], "is_trigger": false}
+      }
+    },
+    {
+      "id": "70000000-0000-4000-8000-000000000115",
+      "parent": "70000000-0000-4000-8000-000000000015",
+      "components": {
+        "transform": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1.2, 3.8, 0.2]},
+        "mesh_renderer": {"asset_id": "builtin.cube", "color": [0.38, 0.5, 0.58, 1]}
+      }
+    }
+  ]
+}

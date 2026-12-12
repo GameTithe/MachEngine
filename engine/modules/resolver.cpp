@@ -158,6 +158,18 @@ constexpr std::array binding_contracts{
     BindingContract{"rules.main", "rules.main", "world"},
 };
 
+struct CameraBindings {
+    std::string_view camera;
+    std::string_view control;
+    std::string_view aim;
+};
+
+constexpr std::array camera_bindings{
+    CameraBindings{"maha.camera.first_person", "maha.control.look", "maha.aim.camera_ray"},
+    CameraBindings{"maha.camera.third_person", "maha.control.orbit", "maha.aim.camera_ray"},
+    CameraBindings{"maha.camera.top_down", "maha.control.top_down", "maha.aim.cursor_ground"},
+};
+
 bool provides(const Json& manifest, std::string_view capability, std::uint64_t version)
 {
     return std::ranges::any_of(manifest.at("provides"), [&](const Json& entry) {
@@ -323,6 +335,17 @@ private:
             node->second.reasons.insert("binding " + slot + " (" + std::string(contract->instance_scope) + ")");
             bindings_[slot] = {{"provider", provider}, {"contract", contract->capability},
                 {"contract_version", 1}, {"instance_scope", contract->instance_scope}};
+        }
+        const auto camera = std::ranges::find(camera_bindings, definitions.value("camera.primary", ""), &CameraBindings::camera);
+        if (camera != camera_bindings.end()) {
+            if (definitions.value("control.player", "") != camera->control) {
+                throw ValidationError("E_CAMERA_BINDING", "/bindings/control.player",
+                    std::string(camera->camera) + " requires " + std::string(camera->control));
+            }
+            if (definitions.contains("aim.player") && definitions.at("aim.player").get_ref<const std::string&>() != camera->aim) {
+                throw ValidationError("E_CAMERA_BINDING", "/bindings/aim.player",
+                    std::string(camera->camera) + " requires " + std::string(camera->aim) + " when aim is bound");
+            }
         }
         if (profile_.starts_with("action.")) {
             for (const auto& contract : binding_contracts) {

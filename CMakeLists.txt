@@ -51,6 +51,9 @@ endif()
 add_library(maha_kernel STATIC engine/kernel/kernel.cpp)
 target_include_directories(maha_kernel PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 
+add_library(maha_camera_view STATIC engine/camera/view.cpp)
+target_link_libraries(maha_camera_view PUBLIC maha_kernel)
+
 add_library(maha_module_host STATIC engine/modules/module_host.cpp)
 target_link_libraries(maha_module_host PUBLIC maha_kernel)
 
@@ -138,6 +141,26 @@ if(WIN32)
         target_compile_definitions(maha_foundation_player PRIVATE MAHA_PLAYER_HAS_CHARACTER_MOTOR)
         target_link_libraries(maha_foundation_player PRIVATE MahaModule_maha_dmove_dcharacter)
     endif()
+    if(MahaModule_maha_dcamera_dfirst_uperson IN_LIST maha_selected_native_targets)
+        target_compile_definitions(maha_foundation_player PRIVATE MAHA_PLAYER_HAS_FIRST_PERSON)
+        target_link_libraries(maha_foundation_player PRIVATE MahaModule_maha_dcamera_dfirst_uperson)
+    endif()
+    if(MahaModule_maha_dcamera_dthird_uperson IN_LIST maha_selected_native_targets)
+        target_compile_definitions(maha_foundation_player PRIVATE MAHA_PLAYER_HAS_THIRD_PERSON)
+        target_link_libraries(maha_foundation_player PRIVATE MahaModule_maha_dcamera_dthird_uperson)
+    endif()
+    if(MahaModule_maha_dcamera_dtop_udown IN_LIST maha_selected_native_targets)
+        target_compile_definitions(maha_foundation_player PRIVATE MAHA_PLAYER_HAS_TOP_DOWN)
+        target_link_libraries(maha_foundation_player PRIVATE MahaModule_maha_dcamera_dtop_udown)
+    endif()
+    if(MahaModule_maha_daim_dcamera_uray IN_LIST maha_selected_native_targets)
+        target_compile_definitions(maha_foundation_player PRIVATE MAHA_PLAYER_HAS_CAMERA_RAY)
+        target_link_libraries(maha_foundation_player PRIVATE MahaModule_maha_daim_dcamera_uray)
+    endif()
+    if(MahaModule_maha_daim_dcursor_uground IN_LIST maha_selected_native_targets)
+        target_compile_definitions(maha_foundation_player PRIVATE MAHA_PLAYER_HAS_CURSOR_GROUND)
+        target_link_libraries(maha_foundation_player PRIVATE MahaModule_maha_daim_dcursor_uground)
+    endif()
     if(MahaModule_maha_dscript_dluau IN_LIST maha_selected_native_targets)
         target_compile_definitions(maha_foundation_player PRIVATE MAHA_PLAYER_HAS_LUAU)
         target_link_libraries(maha_foundation_player PRIVATE maha_script)
@@ -222,6 +245,40 @@ if(BUILD_TESTING)
             "-DMAHA_CLI=$<TARGET_FILE:maha>" "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/character_player_cli.cmake")
         set_tests_properties(character_player_cli PROPERTIES TIMEOUT 360)
+
+        foreach(module IN ITEMS maha.camera.first_person maha.camera.third_person maha.camera.top_down
+            maha.aim.camera_ray maha.aim.cursor_ground)
+            string(REPLACE "_" "_u" module_target "${module}")
+            string(REPLACE "." "_d" module_target "${module_target}")
+            if(NOT TARGET MahaModule_${module_target})
+                add_subdirectory("modules/${module}")
+            endif()
+        endforeach()
+        set(camera_fixture_modules MahaModule_maha_dassets MahaModule_maha_dworld MahaModule_maha_dinput
+            MahaModule_maha_dphysics_djolt MahaModule_maha_dmove_dcharacter)
+        add_executable(first_person_tests tests/first_person_tests.cpp)
+        target_link_libraries(first_person_tests PRIVATE ${camera_fixture_modules}
+            MahaModule_maha_dcontrol_dlook MahaModule_maha_dcamera_dfirst_uperson MahaModule_maha_daim_dcamera_uray)
+        add_test(NAME first_person_camera COMMAND first_person_tests
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/physics_arena/character.scene.json"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/camera_views/first_person.json"
+            "${CMAKE_CURRENT_BINARY_DIR}/first-person.evidence.json")
+        add_executable(third_person_camera_tests tests/third_person_camera_tests.cpp)
+        target_link_libraries(third_person_camera_tests PRIVATE ${camera_fixture_modules}
+            MahaModule_maha_dcontrol_dorbit MahaModule_maha_dcamera_dthird_uperson)
+        add_test(NAME third_person_camera COMMAND third_person_camera_tests
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/physics_arena/third_person_corridor.scene.json"
+            "${CMAKE_CURRENT_BINARY_DIR}/third-person.evidence.json")
+        add_executable(top_down_camera_tests tests/top_down_camera_tests.cpp)
+        target_link_libraries(top_down_camera_tests PRIVATE ${camera_fixture_modules}
+            MahaModule_maha_dcontrol_dtop_udown MahaModule_maha_dcamera_dtop_udown MahaModule_maha_daim_dcursor_uground)
+        add_test(NAME top_down_camera COMMAND top_down_camera_tests
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/physics_arena/character.scene.json"
+            "${CMAKE_CURRENT_BINARY_DIR}/top-down.evidence.json")
+        add_test(NAME camera_player_cli COMMAND "${CMAKE_COMMAND}"
+            "-DMAHA_CLI=$<TARGET_FILE:maha>" "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}" "-DMAHA_TEST_CAMERA=ON"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/character_player_cli.cmake")
+        set_tests_properties(camera_player_cli PROPERTIES TIMEOUT 360)
     endif()
     if(TARGET assetcook)
         add_executable(animation_pose_tests tests/animation_pose_tests.cpp)
