@@ -617,6 +617,7 @@ struct Dx12Scene::Work {
     ComPtr<ID3D12DescriptorHeap> srvs, samplers;
     std::vector<GpuDraw> draws;
     std::vector<TextureUpload> textures;
+    std::size_t mesh_draw_count{};
 };
 
 struct Dx12Scene::State {
@@ -752,6 +753,7 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
     if (!state_->programs) install(scene_render_graph(), {});
     auto work = std::make_shared<Work>();
     work->programs = state_->programs;
+    work->mesh_draw_count = snapshot.mesh_draws.size();
     auto draws = snapshot.mesh_draws;
     std::map<std::string, std::shared_ptr<const RenderAsset>> builtins;
     for (const auto& primitive : snapshot.draws) {
@@ -867,6 +869,15 @@ void Dx12Scene::record(const Work& work, ID3D12GraphicsCommandList* commands, ID
         else if (pass.name == "present") commands->CopyResource(swap_buffer, sdr);
     }
     state_->barriers(work, commands, work.programs->graph.final_transitions, sdr, swap_buffer);
+}
+
+Dx12Scene::SkinBuffer Dx12Scene::skin_buffer(const Work& work, std::size_t mesh_draw)
+{
+    if (mesh_draw >= work.mesh_draw_count || !work.draws[mesh_draw].skinned) {
+        fail("E_SKIN_READBACK_DRAW", "The rendered mesh draw has no GPU-skinned buffer");
+    }
+    const auto& draw = work.draws[mesh_draw];
+    return {draw.skinned.Get(), draw.vertex_count};
 }
 
 }
