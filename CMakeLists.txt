@@ -56,6 +56,9 @@ target_link_libraries(maha_module_host PUBLIC maha_kernel)
 
 add_subdirectory(modules/maha.assets)
 add_subdirectory(modules/maha.world)
+if(WIN32 AND NOT MAHA_STATIC_PLAYER_RUNTIME)
+    add_subdirectory(tools/assetcook)
+endif()
 
 set(MAHA_PLAYER_LOCK "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/module_host/lifecycle.lock.json"
     CACHE FILEPATH "Resolved module lock for the native registration table")

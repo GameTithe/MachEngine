@@ -49,7 +49,8 @@ const Json& schema_for(DocumentKind kind)
         Json::parse(schema_resources::project),
         Json::parse(schema_resources::preset),
         Json::parse(schema_resources::lock),
-        Json::parse(schema_resources::plan)
+        Json::parse(schema_resources::plan),
+        Json::parse(schema_resources::material_variants)
     };
     return definitions.at(static_cast<std::size_t>(kind));
 }
@@ -338,6 +339,8 @@ void validate_document(const Json& document, DocumentKind kind, std::string_view
         break;
     case DocumentKind::plan:
         check_plan(document, source);
+        break;
+    case DocumentKind::material_variants:
         break;
     }
 }

@@ -41,5 +41,12 @@
     "sha256": "42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa",
     "license": "MIT",
     "included_in_build": true
+  },
+  "cgltf": {
+    "version": "1.15",
+    "revision": "bbeb5b0b070ddacddac6852fb72143eb68454937",
+    "source_url": "https://codeload.github.com/jkuhlmann/cgltf/tar.gz/bbeb5b0b070ddacddac6852fb72143eb68454937",
+    "source_sha256": "98b987d9a6b0443a830af5bcc019eb2e75d8f2d79988e0aec02db5c849c43ee4",
+    "license": "MIT"
   }
 }

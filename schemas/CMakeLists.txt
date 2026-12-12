@@ -1,8 +1,12 @@
 set(schema_kinds module project preset lock plan)
+list(APPEND schema_kinds material_variants)
 set(schema_source "")
 
 foreach(kind IN LISTS schema_kinds)
     set(schema_file "${CMAKE_CURRENT_SOURCE_DIR}/${kind}.schema.json")
+    if(kind STREQUAL "material_variants")
+        set(schema_file "${CMAKE_CURRENT_SOURCE_DIR}/material/variants.schema.json")
+    endif()
     file(READ "${schema_file}" schema_json)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${schema_file}")
     string(APPEND schema_source
