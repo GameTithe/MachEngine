@@ -165,6 +165,12 @@ string(JSON stale_code GET "${stale}" diagnostics 0 code)
 if(NOT stale_code STREQUAL "E_BUILD_STALE")
     message(FATAL_ERROR "The CLI did not reject a stale native build: ${stale}")
 endif()
+call_cli(unsupported_ask failed ask "Double the movement speed" --project "${project_dir}"
+    --request-id "unsupported-${nonce}")
+string(JSON unsupported_ask_code GET "${unsupported_ask}" diagnostics 0 code)
+if(NOT unsupported_ask_code STREQUAL "E_UNSUPPORTED")
+    message(FATAL_ERROR "AgentHost did not reject the lifecycle preset before requesting a proposal.")
+endif()
 
 set(primitive_project "${scratch}/primitive project")
 call_cli(primitive_created succeeded project create "${primitive_project}" --preset foundation.primitive)
@@ -247,6 +253,53 @@ if(NOT regenerated_hash STREQUAL api_hash OR NOT regenerated_types STREQUAL api_
     message(FATAL_ERROR "Editing a generated file affected the registry output.")
 endif()
 message(STATUS "Selected native API hash ${api_hash}; declarations ${regenerated_types_path}")
+
+set(primitive_profile "${primitive_project}/project.maha.json")
+set(primitive_candidate "${scratch}/primitive.candidate.json")
+file(READ "${primitive_profile}" primitive_original)
+file(SHA256 "${primitive_project}/modules.lock.json" original_lock_sha)
+file(SHA256 "${primitive_project}/.maha/build.json" original_receipt_sha)
+string(JSON doubled_profile SET "${primitive_original}" settings movement_speed 2)
+file(WRITE "${primitive_candidate}" "${doubled_profile}\n")
+call_cli(preview succeeded run --project "${primitive_project}" --headless --ticks 60
+    --candidate "${primitive_candidate}")
+string(JSON preview_revision GET "${preview}" project_revision)
+string(JSON preview_y GET "${preview}" result state entities 0 position 1)
+string(JSON preview_build GET "${preview}" result build_id)
+string(JSON original_build GET "${primitive_run}" result build_id)
+string(JSON preview_api GET "${preview}" result api_sha256)
+if(NOT preview_revision EQUAL 0 OR preview_y LESS 1.2499 OR preview_y GREATER 1.2501
+   OR NOT preview_build STREQUAL original_build OR NOT preview_api STREQUAL api_hash)
+    message(FATAL_ERROR "A settings-only candidate did not run with the original native build and API.")
+endif()
+
+string(JSON unsupported_profile SET "${doubled_profile}" settings simulation_hz 30)
+file(WRITE "${primitive_candidate}" "${unsupported_profile}\n")
+call_cli(unsupported_candidate failed run --project "${primitive_project}" --headless --ticks 60
+    --candidate "${primitive_candidate}")
+file(READ "${primitive_profile}" source_after_preview)
+file(SHA256 "${primitive_project}/modules.lock.json" lock_after_preview)
+file(SHA256 "${primitive_project}/.maha/build.json" receipt_after_preview)
+if(NOT source_after_preview STREQUAL primitive_original OR NOT lock_after_preview STREQUAL original_lock_sha
+   OR NOT receipt_after_preview STREQUAL original_receipt_sha)
+    message(FATAL_ERROR "Candidate verification modified the active project or successful build receipt.")
+endif()
+
+file(WRITE "${primitive_candidate}" "${doubled_profile}\n")
+call_cli(primitive_plan succeeded profile plan --project "${primitive_project}" --candidate "${primitive_candidate}")
+string(JSON movement_plan GET "${primitive_plan}" result)
+file(WRITE "${plan_file}" "${movement_plan}\n")
+call_cli(movement_applied succeeded change apply --project "${primitive_project}" --plan "${plan_file}"
+    --request-id "movement-${nonce}")
+call_cli(movement_restarted succeeded run --project "${primitive_project}" --headless --ticks 60)
+string(JSON movement_revision GET "${movement_restarted}" project_revision)
+string(JSON movement_y GET "${movement_restarted}" result state entities 0 position 1)
+string(JSON movement_build GET "${movement_restarted}" result build_id)
+string(JSON movement_api GET "${movement_restarted}" result api_sha256)
+if(NOT movement_revision EQUAL 1 OR movement_y LESS 1.2499 OR movement_y GREATER 1.2501
+   OR NOT movement_build STREQUAL original_build OR NOT movement_api STREQUAL api_hash)
+    message(FATAL_ERROR "Restart did not match the verified candidate after committing the speed change.")
+endif()
 
 cmake_path(IS_PREFIX CMAKE_CURRENT_BINARY_DIR "${scratch}" NORMALIZE inside_build)
 if(inside_build)

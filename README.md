@@ -49,3 +49,17 @@ npm --prefix tools/agent run test:live
 ```
 
 실제 검증은 로그인한 계정의 Codex 사용량을 사용합니다. 검증 로그에는 작업 ID, Codex 스레드 ID, 선택 모델, 소요 시간과 토큰 사용량이 기록됩니다.
+
+## Codex로 도형 이동 속도 변경
+
+`maha ask`는 `foundation.primitive`에서 이동 속도 배율을 제안받습니다. 후보를 60틱 실행해 이동 결과를 확인한 뒤 적용하고, 새 실행 결과를 후보와 비교합니다.
+
+```powershell
+$maha = 'out/build/windows-build-test/Debug/maha.exe'
+& $maha project create 'out/primitive-demo' --preset foundation.primitive --json
+& $maha build --project 'out/primitive-demo' --json
+& $maha ask '도형 이동 속도를 두 배로 바꿔줘' --project 'out/primitive-demo' --request-id 'speed-double-01' --json
+& $maha run --project 'out/primitive-demo' --headless --ticks 60 --json
+```
+
+결과의 작업 저널 경로에서 제안, 설정 diff, 적용 전후 좌표와 실패 시 복구 결과를 확인할 수 있습니다. 같은 요청 ID를 반복하면 기존 결과를 확인할 수 있습니다. 새 변경에 요청 ID를 다시 사용하면 요청이 거부됩니다.

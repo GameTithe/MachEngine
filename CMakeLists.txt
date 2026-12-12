@@ -105,9 +105,14 @@ if(WIN32)
 
     add_library(maha_commands STATIC engine/commands/project.cpp engine/commands/launch.cpp)
     target_link_libraries(maha_commands PUBLIC maha_journal maha_kernel)
+    find_program(MAHA_NODE_COMMAND NAMES node.exe node)
+    if(NOT MAHA_NODE_COMMAND)
+        set(MAHA_NODE_COMMAND "")
+    endif()
     target_compile_definitions(maha_commands PRIVATE
         "MAHA_SOURCE_ROOT=\"${CMAKE_CURRENT_SOURCE_DIR}\""
         "MAHA_CMAKE_COMMAND=\"${CMAKE_COMMAND}\""
+        "MAHA_NODE_COMMAND=\"${MAHA_NODE_COMMAND}\""
     )
 
     add_executable(maha apps/cli/main.cpp)

@@ -35,7 +35,7 @@ struct Arguments {
                 continue;
             }
             if (value == L"--json") continue;
-            if (value == L"--headless" || value == L"--gpu-debug") {
+            if (value == L"--headless" || value == L"--gpu-debug" || value == L"--reuse-native") {
                 if (!options.emplace(value, L"true").second) {
                     throw ValidationError("E_ARGUMENT", utf8(value), "Option is repeated");
                 }
@@ -78,7 +78,7 @@ struct Arguments {
     }
 };
 
-Json dispatch(const Arguments& args, Json& revision)
+Json dispatch(const Arguments& args, Json& revision, const std::string& request_id)
 {
     using namespace maha::modules;
     using namespace maha::commands;
@@ -145,17 +145,29 @@ Json dispatch(const Arguments& args, Json& revision)
         return result;
     }
     if (command == L"run") {
-        args.check(1, {L"--project", L"--headless", L"--gpu-debug", L"--ticks", L"--capture"});
+        args.check(1, {L"--project", L"--headless", L"--gpu-debug", L"--reuse-native", L"--ticks",
+                       L"--capture", L"--candidate"});
         RunOptions options;
         options.headless = args.options.contains(L"--headless");
         options.gpu_debug = args.options.contains(L"--gpu-debug");
+        options.reuse_native = args.options.contains(L"--reuse-native");
         if (args.options.contains(L"--capture")) options.capture = args.required_path(L"--capture");
+        if (args.options.contains(L"--candidate")) options.candidate = args.required_path(L"--candidate");
         const auto tick_text = utf8(args.get(L"--ticks", L"0"));
         const auto parsed = std::from_chars(tick_text.data(), tick_text.data() + tick_text.size(), options.ticks);
         if (parsed.ec != std::errc{} || parsed.ptr != tick_text.data() + tick_text.size() || options.ticks > 36000) {
             throw ValidationError("E_ARGUMENT", "--ticks", "Expected an integer from 0 to 36000");
         }
         auto result = run_player(args.required_path(L"--project"), catalog, options);
+        revision = result.at("revision");
+        return result;
+    }
+    if (command == L"ask") {
+        args.check(2, {L"--project"});
+        if (args.options.contains(L"--catalog")) {
+            throw ValidationError("E_ARGUMENT", "--catalog", "AgentHost uses the repository module catalog");
+        }
+        auto result = ask_player(args.required_path(L"--project"), verb, request_id);
         revision = result.at("revision");
         return result;
     }
@@ -187,7 +199,7 @@ int wmain(int argc, wchar_t** argv)
     try {
         const Arguments args(argc, argv);
         if (const auto id = args.get(L"--request-id"); !id.empty()) reply["request_id"] = utf8(id);
-        reply["result"] = dispatch(args, reply["project_revision"]);
+        reply["result"] = dispatch(args, reply["project_revision"], reply.at("request_id").get_ref<const std::string&>());
         if (reply["result"].contains("plan_sha256")) reply["plan_hash"] = reply["result"]["plan_sha256"];
         reply["status"] = "succeeded";
     } catch (const ValidationError& error) {
