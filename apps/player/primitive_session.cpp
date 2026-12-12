@@ -1,5 +1,6 @@
 #include "apps/player/primitive_session.hpp"
 #include "apps/player/asset_render_session.hpp"
+#include "apps/player/scene_style.hpp"
 #ifdef MAHA_PLAYER_HAS_ARENA
 #include "apps/player/arena_round.hpp"
 #endif
@@ -30,6 +31,9 @@
 
 #ifdef MAHA_PLAYER_HAS_FIRST_PERSON
 #include "modules/maha.camera.first_person/first_person.hpp"
+#endif
+#ifdef MAHA_PLAYER_HAS_CHARACTER_PRESENTATION
+#include "modules/maha.presentation.character/presentation.hpp"
 #endif
 #ifdef MAHA_PLAYER_HAS_THIRD_PERSON
 #include "modules/maha.camera.third_person/third_person.hpp"
@@ -195,6 +199,9 @@ std::vector<ReplayKey> read_character_replay(const Json& replay, bool arena)
             events.push_back({tick, "LEFT", down, point});
         } else if (arena && control == "R" && event.size() == 3) {
             events.push_back({tick, "R", down, {}});
+        } else if (control == "UI_CAPTURE") {
+            if (event.size() != 3) throw ValidationError("E_INPUT_REPLAY", setting, "Invalid UI capture replay event");
+            events.push_back({tick, "UI_CAPTURE", down, {}});
         } else {
             const auto key = std::ranges::find(character_keys, control, &CharacterKey::name);
             if (event.size() != 3 || key == character_keys.end()) {
@@ -310,6 +317,9 @@ struct CharacterSession {
 #ifdef MAHA_PLAYER_HAS_MELEE
         combat_aim.reset();
 #endif
+#ifdef MAHA_PLAYER_HAS_CHARACTER_PRESENTATION
+        owner_head_view.reset();
+#endif
         if (camera_provider.empty()) return;
         Json details = Json::object();
         std::optional<contracts::AimRay> aim_ray;
@@ -319,6 +329,10 @@ struct CharacterSession {
             details["owner_head_visibility"] = {{"hide_head_for_owner", first.visibility.hide_head_for_owner},
                 {"show_head_in_world", first.visibility.show_head_in_world},
                 {"cast_head_shadow", first.visibility.cast_head_shadow}};
+#ifdef MAHA_PLAYER_HAS_CHARACTER_PRESENTATION
+            owner_head_view = presentation::OwnerHeadView{player, first.visibility.target, first.visibility.view_id,
+                first.visibility.hide_head_for_owner, first.visibility.show_head_in_world, first.visibility.cast_head_shadow};
+#endif
             camera_view = std::move(first.view);
         } else
 #endif
@@ -326,6 +340,10 @@ struct CharacterSession {
         if (camera_provider == "maha.camera.third_person") {
             auto third = require(orbit.update(host, motor, actor, look, frame.tick, width, height));
             details["arm_length_m"] = third.arm_length_m;
+            if (third.obstruction) {
+                details["obstruction"] = {{"distance_m", third.obstruction->distance},
+                    {"point_m", vector_json(third.obstruction->position)}, {"normal", vector_json(third.obstruction->normal)}};
+            }
             camera_view = std::move(third.view);
         } else
 #endif
@@ -354,6 +372,9 @@ struct CharacterSession {
             details["aim_view_id"] = aim.intent.view_sample_id;
             details["aim_point_m"] = aim.point_m ? vector_json(*aim.point_m) : Json(nullptr);
             details["attack_requested"] = aim.intent.attack_requested;
+            details["ground_query"] = frame.ui_capture ? "ui_capture" : !aim.intent.ray ? "not_sampled"
+                : aim.point_m && !aim.using_previous ? "hit" : "miss";
+            details["using_previous"] = aim.using_previous;
             if (frame.cursor) {
                 details["cursor_px"] = Json::array({frame.cursor->pixel.x, frame.cursor->pixel.y});
             }
@@ -399,6 +420,8 @@ struct CharacterSession {
                     cursor_in_view = record_pointer({event.cursor_uv->x * width, event.cursor_uv->y * height}, width, height);
                 } else if (event.key == "R") {
                     restart_key(event.down);
+                } else if (event.key == "UI_CAPTURE") {
+                    actions.set_context(true, event.down);
                 } else {
                     require(actions.push(input::Device::keyboard, event.key, event.down ? 1.0 : 0.0));
                 }
@@ -482,6 +505,9 @@ struct CharacterSession {
     std::string aim_provider;
     input::Orientation orientation;
     std::optional<camera::CameraView> camera_view;
+#ifdef MAHA_PLAYER_HAS_CHARACTER_PRESENTATION
+    std::optional<presentation::OwnerHeadView> owner_head_view;
+#endif
     std::optional<contracts::ViewSample> displayed_view;
     std::optional<kernel::Vec3> previous_ground_point;
     Json camera_output;
@@ -582,8 +608,21 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
         throw ValidationError("E_SETTINGS", "movement_speed/ticks", "Invalid primitive test settings");
     }
     const auto project_root = request.contains("asset_project") ? path_from(request, "asset_project", request_directory) : request_directory;
+    const auto scene_style = select_scene_style(request, project_root, bindings, host);
     AssetRenderSession assets(project_root, host);
     const auto authoring = require(world::AuthoringWorld::load(scene, [&](const kernel::Uuid& id) { return assets.ensure_loaded(id); }));
+#ifdef MAHA_PLAYER_HAS_CHARACTER_PRESENTATION
+    std::optional<presentation::CharacterPresentation> presentation_state;
+    if (request.contains("character_presentation")) {
+        presentation_state = require(presentation::CharacterPresentation::create(host, request.at("character_presentation")));
+        assets.validate_head_sections(*presentation_state, authoring);
+    }
+#else
+    if (request.contains("character_presentation")) {
+        throw ValidationError("E_CHARACTER_PRESENTATION", "/settings/character_presentation",
+            "Character presentation requires a selected provider");
+    }
+#endif
     std::unique_ptr<world::PlayWorld> render_world;
     world::PlayWorld* play = nullptr;
     const bool has_character = authoring.has_character_motors();
@@ -736,6 +775,9 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     std::optional<Display> display;
     if (!headless || capture || debug) {
         display.emplace(create_display(!headless, debug, has_character ? L"MachEngine - Character Motor" : L"MachEngine - Foundation"));
+        if (scene_style) {
+            require(display->renderer.install_style_pipeline(render::scene_render_graph(), scene_style->shaders));
+        }
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
         if (!headless && character && character->uses_relative_mouse()) require(display->window.enable_relative_mouse());
 #endif
@@ -815,6 +857,11 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #endif
             auto snapshot = require(play->capture(clock.ticks(), revision,
                 static_cast<double>(display->width) / display->height));
+            if (scene_style) {
+                const auto eye = snapshot.lighting.eye_m;
+                snapshot.lighting = scene_style->lighting;
+                snapshot.lighting.eye_m = eye;
+            }
             std::optional<contracts::ActorRenderPose> active_pose;
 #ifdef MAHA_PLAYER_HAS_MELEE
             if (melee_session) active_pose = melee_session->render_pose(snapshot.tick);
@@ -822,10 +869,26 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #ifdef MAHA_PLAYER_HAS_ARENA
             if (arena_round) active_pose = arena_round->combat().render_pose(snapshot.tick);
 #endif
-            assets.append_mesh_draws(snapshot, active_pose ? &*active_pose : nullptr);
+            std::optional<CharacterPresentationFrame> presentation_frame;
+#ifdef MAHA_PLAYER_HAS_CHARACTER_PRESENTATION
+            if (presentation_state) {
+                const camera::ViewDescription* view = nullptr;
+                const presentation::OwnerHeadView* owner = nullptr;
+#ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
+                if (character && character->camera_view) {
+                    view = &character->camera_view->description;
+                    if (character->owner_head_view) owner = &*character->owner_head_view;
+                }
+#endif
+                presentation_frame.emplace(CharacterPresentationFrame{*presentation_state, view, owner});
+            }
+#endif
+            assets.append_mesh_draws(snapshot, active_pose ? &*active_pose : nullptr,
+                presentation_frame ? &*presentation_frame : nullptr);
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
             if (character && character->camera_view) {
                 snapshot.view_projection = character->camera_view->sample.unjittered_view_projection;
+                snapshot.lighting.eye_m = character->camera_view->description.position_m;
             }
 #endif
             require(display->renderer.draw(snapshot, !headless));
@@ -843,6 +906,10 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                     Json item{{"content_id", draw.asset->content_id}, {"primitive", draw.primitive},
                         {"world", draw.world.rows}, {"palette_joints", draw.pose ? draw.pose->joint_palette.size() : 0}};
                     if (draw.entity) item["entity"] = draw.entity->str();
+                    if (draw.cooked_node) item["cooked_node"] = *draw.cooked_node;
+                    item["visible"] = draw.visible;
+                    item["casts_shadow"] = draw.casts_shadow;
+                    item["world_outline"] = draw.world_outline;
                     if (draw.pose) item["pose_source"] = active_pose && active_pose->pose == draw.pose ? "animation" : "bind";
                     imported.push_back(std::move(item));
                 }
@@ -861,6 +928,9 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     if (script) require(script->stop());
     Json result = {{"ticks", clock.ticks()}, {"movement_speed", speed}, {"state", state},
                    {"scene", string_path(scene)}};
+    if (scene_style) {
+        result["render_style"] = {{"provider", scene_style->provider}, {"ibl_key", scene_style->ibl_key}};
+    }
 #ifdef MAHA_PLAYER_HAS_NAVIGATION
     if (nav_selected && script) result["navigation_trace"] = navigation_trace(*script);
 #endif
@@ -888,7 +958,8 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                          {"debug_layer", stats.debug_layer}, {"errors", errors.size()}};
         if (stats.scene_frames != 0) {
             result["gpu"]["shared_scene"] = {{"frames", stats.scene_frames}, {"skinned_draws", stats.skinned_draws},
-                {"pipeline_generation", stats.pipeline_generation}};
+                {"pipeline_generation", stats.pipeline_generation},
+                {"visible_mesh_draws", stats.visible_mesh_draws}, {"shadow_mesh_draws", stats.shadow_mesh_draws}};
         }
         if (!errors.empty()) throw ValidationError(errors.front().code, errors.front().path, errors.front().message);
     }

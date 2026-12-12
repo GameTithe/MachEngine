@@ -104,6 +104,12 @@ if(maha_module_count GREATER 0)
     endforeach()
 endif()
 set(maha_registry_source "${CMAKE_CURRENT_BINARY_DIR}/generated/module_registry.cpp")
+if(WIN32 AND NOT MAHA_STATIC_PLAYER_RUNTIME)
+    if(NOT TARGET MahaModule_maha_drender_dpbr)
+        add_subdirectory(modules/maha.render.pbr)
+    endif()
+    add_subdirectory(tools/ibl_cook)
+endif()
 set(maha_registry_script "${CMAKE_CURRENT_SOURCE_DIR}/tools/module_registry/generate.cmake")
 add_custom_command(OUTPUT "${maha_registry_source}"
     COMMAND "${CMAKE_COMMAND}" "-DLOCK_FILE=${MAHA_PLAYER_LOCK}"
@@ -178,6 +184,18 @@ if(WIN32)
         target_compile_definitions(maha_foundation_player PRIVATE MAHA_PLAYER_HAS_ANIMATION)
         target_link_libraries(maha_foundation_player PRIVATE maha_animation_core)
     endif()
+    if(MahaModule_maha_dpresentation_dcharacter IN_LIST maha_selected_native_targets)
+        target_compile_definitions(maha_foundation_player PRIVATE MAHA_PLAYER_HAS_CHARACTER_PRESENTATION)
+        target_link_libraries(maha_foundation_player PRIVATE MahaModule_maha_dpresentation_dcharacter)
+    endif()
+    if(MahaModule_maha_drender_dpbr IN_LIST maha_selected_native_targets)
+        target_compile_definitions(maha_foundation_player PRIVATE MAHA_PLAYER_HAS_PBR)
+        target_link_libraries(maha_foundation_player PRIVATE MahaModule_maha_drender_dpbr)
+    endif()
+    if(MahaModule_maha_drender_dtoon IN_LIST maha_selected_native_targets)
+        target_compile_definitions(maha_foundation_player PRIVATE MAHA_PLAYER_HAS_TOON)
+        target_link_libraries(maha_foundation_player PRIVATE MahaModule_maha_drender_dtoon)
+    endif()
     if(MahaModule_maha_dnavigation_dgrid IN_LIST maha_selected_native_targets)
         target_compile_definitions(maha_foundation_player PRIVATE MAHA_PLAYER_HAS_NAVIGATION)
         target_link_libraries(maha_foundation_player PRIVATE MahaModule_maha_dnavigation_dgrid)
@@ -216,7 +234,8 @@ if(WIN32)
         endif()
         file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/player-source.json"
             "{\"source_revision\":${source_revision},\"source_dirty\":${source_dirty},\"static_crt\":${static_crt}}\n")
-        target_sources(maha_foundation_player PRIVATE apps/player/primitive_session.cpp apps/player/asset_render_session.cpp)
+        target_sources(maha_foundation_player PRIVATE apps/player/primitive_session.cpp apps/player/asset_render_session.cpp
+            apps/player/scene_style.cpp)
         target_compile_definitions(maha_foundation_player PRIVATE MAHA_PRIMITIVE_PLAYER)
         target_link_libraries(maha_foundation_player PRIVATE maha_platform_win32 MahaModule_maha_drender_ddx12 maha_asset_ready)
     endif()
@@ -305,6 +324,16 @@ if(BUILD_TESTING)
         set_tests_properties(camera_player_cli PROPERTIES TIMEOUT 360)
     endif()
     if(TARGET assetcook)
+        if(NOT TARGET MahaModule_maha_dpresentation_dcharacter)
+            add_subdirectory(modules/maha.presentation.character)
+        endif()
+        add_executable(character_presentation_tests tests/character_presentation_tests.cpp)
+        target_link_libraries(character_presentation_tests PRIVATE MahaModule_maha_dpresentation_dcharacter maha_module_host)
+        add_test(NAME character_presentation_contracts COMMAND character_presentation_tests)
+        add_test(NAME character_presentation_player COMMAND "${CMAKE_COMMAND}"
+            "-DMAHA=$<TARGET_FILE:maha>" "-DASSETCOOK=$<TARGET_FILE:assetcook>" "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/character_presentation_player.cmake")
+        set_tests_properties(character_presentation_player PROPERTIES TIMEOUT 420)
         add_test(NAME render_asset_player COMMAND "${CMAKE_COMMAND}"
             "-DASSETCOOK=$<TARGET_FILE:assetcook>" "-DMAHA=$<TARGET_FILE:maha>" "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/render_asset_player.cmake")
@@ -362,11 +391,21 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/navigation/grid.scene.json"
             "${CMAKE_CURRENT_BINARY_DIR}/navigation-grid.evidence.json")
         add_executable(dx12_renderer_tests tests/dx12_renderer_tests.cpp)
-        target_link_libraries(dx12_renderer_tests PRIVATE MahaModule_maha_drender_ddx12 maha_platform_win32)
+        if(NOT TARGET MahaModule_maha_drender_dtoon)
+            add_subdirectory(modules/maha.render.toon)
+        endif()
+        target_link_libraries(dx12_renderer_tests PRIVATE MahaModule_maha_drender_ddx12 maha_platform_win32 MahaModule_maha_drender_dtoon)
         add_test(NAME dx12_renderer_hardware COMMAND dx12_renderer_tests)
         set_tests_properties(dx12_renderer_hardware PROPERTIES TIMEOUT 180)
         add_test(NAME dx12_scene_graph_hardware COMMAND dx12_renderer_tests --scene-graph)
         set_tests_properties(dx12_scene_graph_hardware PROPERTIES TIMEOUT 180)
+        if(TARGET assetcook)
+            add_test(NAME toon_reference COMMAND "${CMAKE_COMMAND}"
+                "-DGPU_TEST=$<TARGET_FILE:dx12_renderer_tests>" "-DASSETCOOK=$<TARGET_FILE:assetcook>"
+                "-DMAHA_CLI=$<TARGET_FILE:maha>" "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/toon_reference.cmake")
+            set_tests_properties(toon_reference PROPERTIES TIMEOUT 420)
+        endif()
         add_executable(gpu_skin_parity_tests tests/gpu_skin_parity_tests.cpp)
         target_link_libraries(gpu_skin_parity_tests PRIVATE maha_asset_ready maha_module_host maha_platform_win32
             MahaModule_maha_dassets MahaModule_maha_danimation MahaModule_maha_dworld
@@ -376,6 +415,16 @@ if(BUILD_TESTING)
             "-DGPU_TEST=$<TARGET_FILE:gpu_skin_parity_tests>" "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
             "-DBUILD_CONFIGURATION=$<CONFIG>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/gpu_skin_parity.cmake")
         set_tests_properties(dx12_gpu_skin_parity PROPERTIES TIMEOUT 360)
+        if(TARGET ibl_cook)
+            add_executable(pbr_reference_tests tests/pbr_reference_tests.cpp)
+            target_link_libraries(pbr_reference_tests PRIVATE MahaModule_maha_drender_dpbr maha_ibl_cooker
+                MahaModule_maha_drender_ddx12 maha_resolver maha_platform_win32)
+            add_test(NAME pbr_reference COMMAND "${CMAKE_COMMAND}"
+                "-DPBR_TEST=$<TARGET_FILE:pbr_reference_tests>" "-DIBL_COOK=$<TARGET_FILE:ibl_cook>"
+                "-DMAHA_CLI=$<TARGET_FILE:maha>" "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
+                "-DBUILD_CONFIGURATION=$<CONFIG>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/pbr_reference.cmake")
+            set_tests_properties(pbr_reference PROPERTIES TIMEOUT 420)
+        endif()
         add_executable(resolver_tests tests/resolver_tests.cpp)
         target_link_libraries(resolver_tests PRIVATE maha_resolver)
         add_test(NAME module_resolver COMMAND resolver_tests)
