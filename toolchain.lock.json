@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "target": "windows-x64",
+  "compiler": {
+    "family": "MSVC",
+    "version": "19.51.36260.0"
+  },
+  "windows_sdk": {
+    "version": "10.0.26100.0"
+  },
+  "cmake": {
+    "version": "4.3.1-msvc1"
+  },
+  "dxc": {
+    "version": "1.8.2502.11"
+  },
+  "node": {
+    "version": "v24.21.0",
+    "lts": "Krypton"
+  },
+  "luau": {
+    "version": "0.749",
+    "revision": "5d0e79e61d11ac01888802afabf2476d4e18a0f4",
+    "url": "https://github.com/luau-lang/luau",
+    "license": "MIT",
+    "included_in_build": false
+  },
+  "nlohmann_json": {
+    "version": "3.12.0",
+    "url": "https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz",
+    "sha256": "42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa",
+    "license": "MIT",
+    "included_in_build": true
+  }
+}

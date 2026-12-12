@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "id": "maha.foundation.lifecycle",
+  "version": "0.1.0",
+  "kind": "native",
+  "scope": "runtime",
+  "engine_api": 1,
+  "platforms": ["windows-x64"],
+  "provides": [{"contract": "foundation.lifecycle", "version": 1}],
+  "requires": [],
+  "dependencies": [],
+  "conflicts": [],
+  "schemas": {},
+  "reload": {"configuration": "session", "implementation": "rebuild", "state": "session"},
+  "tests": ["T-M1-05"],
+  "implementation_status": "implemented"
+}
