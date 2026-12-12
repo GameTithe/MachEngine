@@ -1,0 +1,142 @@
+name: Approve completed Codex reviews
+
+on:
+  issue_comment:
+    types: [created, edited]
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: 'PR number whose Codex review should be checked'
+        required: true
+        type: number
+
+permissions: {}
+
+jobs:
+  approve:
+    if: >-
+      (github.event.issue.pull_request &&
+       github.event.comment.user.id == 199175422 &&
+       github.event.sender.id == 199175422 &&
+       startsWith(github.event.comment.body, '<!-- codex-pull-request-review-summary -->')) ||
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    concurrency:
+      group: codex-approval-${{ github.event.issue.number || inputs.pull_request }}
+    steps:
+      - name: Apply the review verdict to the reviewed commit
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const codexId = 199175422;
+            const summaryMarker = '<!-- codex-pull-request-review-summary -->';
+            const approvalMarker = '<!-- machengine-codex-approval -->';
+            const pullNumber = Number(context.payload.issue?.number ?? context.payload.inputs?.pull_request);
+            if (!Number.isSafeInteger(pullNumber) || pullNumber < 1) {
+              throw new Error('A positive pull request number is required.');
+            }
+            const target = { ...context.repo, pull_number: pullNumber };
+
+            const getPull = async () => (await github.rest.pulls.get(target)).data;
+            const pull = await getPull();
+            const isSamePull = candidate => candidate.state === 'open' && !candidate.draft &&
+              candidate.head.sha === pull.head.sha && candidate.base.ref === pull.base.ref &&
+              candidate.base.sha === pull.base.sha;
+            if (!isSamePull(pull)) return;
+
+            const issueTarget = { ...context.repo, issue_number: pullNumber, per_page: 100 };
+            const issueComments = await github.paginate(github.rest.issues.listComments, issueTarget);
+            const summary = issueComments.findLast(comment =>
+              comment.user?.id === codexId && comment.body?.startsWith(summaryMarker));
+            if (!summary) return core.info('No Codex review summary is available.');
+
+            // The connector edits this comment in place as reviews start and complete.
+            const body = summary.body.match(/^<!-- codex-review-state:v1 (\{[^\r\n]+\}) -->\r?$/m);
+            const verdict = body ? JSON.parse(body[1])?.code_review : null;
+            if (verdict?.status !== 'completed' || verdict.commit_sha !== pull.head.sha ||
+                typeof verdict.has_any_findings !== 'boolean' ||
+                typeof verdict.has_unresolved_findings !== 'boolean') {
+              return core.info('Waiting for a completed Codex review of the current commit.');
+            }
+
+            const reviews = await github.paginate(github.rest.pulls.listReviews, { ...target, per_page: 100 });
+            const currentReviews = reviews.filter(review => review.commit_id === pull.head.sha);
+            const approvals = currentReviews.filter(review => review.state === 'APPROVED' &&
+              review.user?.login === 'github-actions[bot]' && review.body?.startsWith(approvalMarker));
+
+            const important = /\[important\]|\[p[01]\]|!\[p[01] badge\]/i;
+            const advisory = /\[recommand\]|^\s*\**(?:<sub>)*!\[p[23] badge\]\(https:\/\/img\.shields\.io\/badge\/P[23]-/i;
+            let blocking = currentReviews.some(review => review.user?.id === codexId &&
+              review.state !== 'DISMISSED' && review.state !== 'PENDING' &&
+              (review.state === 'CHANGES_REQUESTED' || important.test(review.body ?? '')));
+
+            let hasCurrentFinding = false;
+            let cursor = null;
+            do {
+              const page = await github.graphql(`
+                query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+                  repository(owner: $owner, name: $repo) {
+                    pullRequest(number: $number) {
+                      reviewThreads(first: 100, after: $cursor) {
+                        pageInfo { hasNextPage endCursor }
+                        nodes {
+                          isResolved
+                          isOutdated
+                          comments(first: 1) {
+                            nodes { body originalCommit { oid } author { ... on Bot { databaseId } } }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              `, { ...context.repo, number: pullNumber, cursor });
+              const { nodes, pageInfo } = page.repository.pullRequest.reviewThreads;
+              for (const thread of nodes) {
+                const finding = thread.comments.nodes[0];
+                if (finding?.author?.databaseId !== codexId) continue;
+                const current = finding.originalCommit?.oid === pull.head.sha;
+                hasCurrentFinding ||= current;
+                if (thread.isResolved || (thread.isOutdated && !current)) continue;
+                const title = (finding.body ?? '').trimStart().split('\n', 1)[0];
+                if (important.test(title) || (current && !advisory.test(title))) {
+                  blocking = true;
+                }
+              }
+              cursor = pageInfo.hasNextPage ? pageInfo.endCursor : null;
+            } while (cursor);
+
+            if (!blocking && verdict.has_unresolved_findings && !hasCurrentFinding) {
+              return core.info('Codex findings are not available for the reviewed commit.');
+            }
+            if ((blocking && !approvals.length) || (!blocking && approvals.length)) return;
+
+            const [latestPull, latestSummary] = await Promise.all([
+              getPull(),
+              github.rest.issues.getComment({ ...context.repo, comment_id: summary.id }),
+            ]);
+            if (!isSamePull(latestPull) || latestSummary.data.body !== summary.body) {
+              return core.info('The pull request or Codex verdict changed before submission.');
+            }
+
+            if (blocking) {
+              for (const review of approvals) {
+                await github.rest.pulls.dismissReview({
+                  ...target,
+                  review_id: review.id,
+                  message: 'Codex 리뷰에서 승인 전에 해결할 문제가 확인되었습니다.',
+                });
+              }
+              return;
+            }
+
+            await github.rest.pulls.createReview({
+              ...target,
+              commit_id: pull.head.sha,
+              event: 'APPROVE',
+              body: approvalMarker + '\n\nCodex가 이 커밋의 리뷰를 완료했습니다. 해결이 필요한 [important] 이슈가 없습니다.',
+            });
