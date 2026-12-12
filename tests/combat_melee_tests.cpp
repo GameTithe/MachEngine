@@ -67,9 +67,10 @@ std::unique_ptr<Melee> open(maha::movement::CharacterMotor& motor, const Actors&
     return melee;
 }
 
-AttackRequest press(maha::kernel::Handle actor, const Uuid& id, maha::kernel::OwnerToken owner, std::uint64_t tick)
+AttackRequest press(maha::kernel::Handle actor, const Uuid& id, maha::kernel::OwnerToken owner, std::uint64_t tick,
+    maha::kernel::Vec3 heading = {1, 0, 0})
 {
-    return {actor, {{id, owner, tick}, tick, maha::contracts::AimRay{{}, {1, 0, 0}}, true}};
+    return {actor, {{id, owner, tick}, tick, maha::contracts::AimRay{{}, heading}, true}};
 }
 
 void check_failed_candidates(Melee& melee)
@@ -205,6 +206,90 @@ void ground_aim()
         "Clicking directly underneath the actor produced an invalid melee direction");
 }
 
+void lethal_trades(const std::filesystem::path& scene)
+{
+    const Actors actors;
+    for (const bool swap_ids : {false, true}) {
+        const auto left = swap_ids ? actors.enemy : actors.player;
+        const auto right = swap_ids ? actors.player : actors.enemy;
+        auto document = read(scene);
+        for (auto& entity : document.at("entities")) {
+            for (const auto key : {"id", "parent"}) {
+                auto& value = entity.at(key);
+                if (!value.is_string()) continue;
+                const auto& id = value.get_ref<const std::string&>();
+                if (id == player_id) value = left.str();
+                else if (id == enemy_id) value = right.str();
+            }
+        }
+        maha::movement::CharacterMotor motor;
+        get(motor.open_candidate(get(maha::world::AuthoringWorld::from_json(document))));
+        const auto left_handle = get(motor.world()->resolve(left));
+        const auto right_handle = get(motor.world()->resolve(right));
+        const std::array roster{maha::combat::Participant{right, actors.owner, 10},
+            maha::combat::Participant{left, actors.owner, 10}};
+        auto melee = get(Melee::open(*motor.world(), *motor.queries(), roster, modules));
+        get(melee->replace_rules(maha::combat::default_rules(), 1));
+        const std::array requests{press(right_handle, right, actors.owner, 1, {-1, 0, 0}),
+            press(left_handle, left, actors.owner, 1)};
+        get(motor.step(1, {}));
+        const auto starts = get(melee->step(1, requests));
+        require(starts.size() == 2 && starts[0].kind == EventKind::attack_started && starts[0].source == actors.player
+            && starts[1].kind == EventKind::attack_started && starts[1].source == actors.enemy,
+            "Simultaneous attacks were not ordered by UUID");
+        for (std::uint64_t tick = 2; tick < 7; ++tick) {
+            get(motor.step(tick, {}));
+            require(get(melee->step(tick)).empty(), "Lethal trade triggered before the active window");
+        }
+        get(motor.step(7, {}));
+        const auto result = get(melee->step(7));
+        require(result.size() == 4, "Both lethal strikes and both deaths must be recorded");
+        for (std::size_t index = 0; index < starts.size(); ++index) {
+            const auto target = starts[1 - index].source;
+            const auto& hit = result[index];
+            const auto& death = result[index + 2];
+            require(hit.kind == EventKind::hit && hit.tick == 7 && hit.attack_instance_id == starts[index].attack_instance_id
+                && hit.source == starts[index].source && hit.target == target && hit.damage == 10
+                && death.kind == EventKind::death && death.tick == 7 && death.source == hit.source
+                && death.target == target && death.attack_instance_id == hit.attack_instance_id,
+                "Trade must settle ordered hits before emitting the corresponding deaths");
+        }
+        for (const auto& status : melee->snapshot()) {
+            require(status.health == 0 && !status.attack_instance, "Lethal trade left an active survivor");
+        }
+        get(motor.step(8, {}));
+        require(get(melee->step(8)).empty(), "A dead actor struck again from the same attack");
+    }
+}
+
+void shared_target(const std::filesystem::path& scene)
+{
+    const Actors actors;
+    const auto extra = get(Uuid::parse("60000000-0000-4000-8000-000000000030"));
+    auto document = read(scene);
+    auto third = document.at("entities").at(3);
+    third["id"] = extra.str();
+    third["components"]["transform"]["translation"] = Json::array({-1.15, 0, 0});
+    document["entities"].push_back(third);
+    maha::movement::CharacterMotor motor;
+    get(motor.open_candidate(get(maha::world::AuthoringWorld::from_json(document))));
+    const auto right = get(motor.world()->resolve(actors.enemy));
+    const auto left = get(motor.world()->resolve(extra));
+    const std::array roster{maha::combat::Participant{actors.player, actors.owner, 15},
+        maha::combat::Participant{actors.enemy, actors.owner, 10}, maha::combat::Participant{extra, actors.owner, 10}};
+    auto melee = get(Melee::open(*motor.world(), *motor.queries(), roster, modules, {.windup_ticks = 0, .immunity_ticks = 8}));
+    get(melee->replace_rules(maha::combat::default_rules(), 1));
+    get(motor.step(1, {}));
+    const auto result = get(melee->step(1, std::array{press(left, extra, actors.owner, 1),
+        press(right, actors.enemy, actors.owner, 1, {-1, 0, 0})}));
+    require(result.size() == 5 && result[2].kind == EventKind::hit && result[2].target == actors.player
+        && result[2].source == actors.enemy && result[2].damage == 10 && result[3].kind == EventKind::hit
+        && result[3].target == actors.player && result[3].source == extra && result[3].damage == 5
+        && result[4].kind == EventKind::death && result[4].target == actors.player && result[4].source == extra,
+        "Same-tick immunity or deduplication suppressed a distinct attack, or death preceded a hit");
+    require(melee->snapshot().at(0).health == 0, "Combined damage did not clamp health to zero");
+}
+
 }
 
 int wmain(int argc, wchar_t** argv)
@@ -219,6 +304,8 @@ int wmain(int argc, wchar_t** argv)
             "Unselected combat API was exported");
         stale_world(argv[1]);
         ground_aim();
+        lethal_trades(argv[1]);
+        shared_target(argv[1]);
         const auto at_60 = replay(argv[1], actions, mapping, cooked, 60);
         require(replay(argv[1], actions, mapping, cooked, 30) == at_60, "30 FPS changed fixed-tick replay");
         require(replay(argv[1], actions, mapping, cooked, 144) == at_60, "144 FPS changed fixed-tick replay");
@@ -226,7 +313,8 @@ int wmain(int argc, wchar_t** argv)
             {"public_api_sha256", api.sha256}, {"replay", at_60},
             {"checks", {{"stale_epoch_and_generation", "passed"}, {"wrong_owner", "passed"}, {"candidate_recovery", "passed"},
                 {"damage_once_and_death", "passed"}, {"fixed_tick_transform_and_aim_replay", "passed"},
-                {"top_down_ground_heading", "passed"}}}}.dump() << '\n';
+                {"top_down_ground_heading", "passed"}, {"same_tick_lethal_trades_both_uuid_orders", "passed"},
+                {"same_tick_shared_target_immunity_and_dedup", "passed"}}}}.dump() << '\n';
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
