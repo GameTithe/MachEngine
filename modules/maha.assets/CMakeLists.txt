@@ -1,0 +1,2 @@
+add_library(MahaModule_maha_dassets STATIC src/module.cpp)
+target_link_libraries(MahaModule_maha_dassets PRIVATE maha_module_host)
