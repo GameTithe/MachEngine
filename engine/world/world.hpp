@@ -75,6 +75,8 @@ public:
 
     kernel::Result<kernel::Handle> resolve(const kernel::Uuid& id) const;
     kernel::Result<kernel::Vec3> position(kernel::Handle entity) const;
+    kernel::Result<kernel::Mat4> world_transform(kernel::Handle entity) const;
+    std::uint64_t transform_revision() const;
     kernel::Result<void> destroy(kernel::Handle entity);
     kernel::Result<void> apply(std::span<const Mutation> mutations);
 

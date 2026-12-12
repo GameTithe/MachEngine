@@ -73,6 +73,70 @@ public:
     const std::filesystem::path path;
 };
 
+json test_live_transforms(const world::AuthoringWorld& authored)
+{
+    auto play = authored.create_play_world();
+    const auto bodies = require(authored.collider_bodies());
+    physics::QueryWorld queries(*play);
+    const auto wall_body = require(queries.add(bodies.front()));
+    for (const auto& body : std::span(bodies).subspan(1)) require(queries.add(body));
+    const auto wall = require(play->resolve(uuid("01")));
+    const auto parent = require(play->resolve(uuid("09")));
+    const auto other_owner = require(play->resolve(uuid("10")));
+    const QueryFilter static_layer{layer_bit(Layer::world_static), {}};
+
+    require(play->apply(std::array<world::Mutation, 1>{world::Move{wall, {2, 2, 0}}}));
+    const auto ray = require(queries.raycast({0, 5, 3}, {1, 0, 0}, 10, static_layer));
+    check(ray && ray->entity == wall && near(ray->distance, 5.75), "Raycast must follow a moved live Collider");
+    same(ray->position, {5.75, 5, 3}, "Moving a rotated box must preserve its rotated local offset");
+    check(!require(queries.raycast({0, 3, 3}, {1, 0, 0}, 10, static_layer)), "Raycast hit the old authored position");
+
+    require(play->apply(std::array<world::Mutation, 1>{world::Move{wall, {0, 2, 0}}}));
+    const auto sweep = require(queries.sweep_sphere({0, 7, 3}, 0.5, {10, 0, 0}, static_layer));
+    check(sweep && sweep->entity == wall && near(sweep->distance, 5.25), "Sweep must refresh a changed Collider");
+    check(require(queries.overlap_sphere({6, 5, 3}, 0.1, static_layer, 1)).entities.empty(),
+        "Overlap hit the old live position");
+    check(require(queries.overlap_sphere({6, 7, 3}, 0.1, static_layer, 1)).entities == std::vector{wall},
+        "Overlap missed the moved live position");
+    require(queries.validate(wall_body));
+
+    require(play->apply(std::array<world::Mutation, 1>{world::Move{parent, {3, 1, 0}}}));
+    const auto moved_owner = require(queries.overlap_sphere({3, 11, 0.8}, 0.6, attack, 1));
+    check(moved_owner.entities == std::vector{parent} && !moved_owner.truncated,
+        "Overlap must refresh the Character and its child Hurtboxes and keep one damage owner");
+    check(require(queries.overlap_sphere({0, 10, 0.8}, 0.6, attack, 2)).entities == std::vector{other_owner},
+        "Old parent location retained a ghost Hurtbox");
+    const auto child = require(queries.raycast({1, 11, 0.8}, {1, 0, 0}, 4,
+        {layer_bit(Layer::hurtbox), other_owner}));
+    check(child && child->entity == parent && near(child->distance, 1.55),
+        "Child Hurtbox must follow its live parent without losing owner mapping");
+
+    physics::QueryWorld late_queries(*play);
+    require(late_queries.add(bodies.front()));
+    const auto late = require(late_queries.raycast({0, 7, 3}, {1, 0, 0}, 10, static_layer));
+    check(late && late->entity == wall && near(late->distance, 5.75),
+        "Adding an authored body must use the existing live transform");
+
+    require(play->apply(std::array<world::Mutation, 2>{
+        world::Move{parent, {0, 2, 0}}, world::Move{wall, {1e20, 0, 0}}}));
+    rejected(queries.overlap_sphere({3, 13, 0.8}, 0.6, attack, 1), "E_PHYSICS_TRANSFORM");
+    require(play->apply(std::array<world::Mutation, 1>{world::Move{wall, {-1e20, 0, 0}}}));
+    check(require(queries.overlap_sphere({3, 13, 0.8}, 0.6, attack, 1)).entities == std::vector{parent},
+        "A repaired live transform must allow the next query to finish synchronizing");
+    require(play->apply(std::array<world::Mutation, 1>{world::Move{wall, {6, 0, 0}}}));
+    const auto repaired = require(queries.raycast({0, 7, 3}, {1, 0, 0}, 10, static_layer));
+    check(repaired && repaired->entity == wall && near(repaired->distance, 5.75),
+        "Repaired Collider must retain its original body and owner");
+    require(queries.validate(wall_body));
+
+    require(play->destroy(wall));
+    check(!require(queries.raycast({0, 7, 3}, {1, 0, 0}, 10, static_layer)),
+        "Removed live Collider must no longer register a hit");
+    rejected(queries.remove(wall_body), "E_STALE_HANDLE");
+    return {{"moved_wall_ray_metres", ray->distance}, {"moved_wall_sweep_metres", sweep->distance},
+        {"moved_child_ray_metres", child->distance}, {"moved_child_owner", uuid("09").str()}};
+}
+
 json run(const std::filesystem::path& fixture)
 {
     const auto original = read(fixture);
@@ -181,7 +245,7 @@ json run(const std::filesystem::path& fixture)
     return {{"ray_metres", ray->distance}, {"sweep_metres", sweep->distance},
         {"attack_owner_uuids", {uuid("09").str(), uuid("10").str()}},
         {"attack_limit_one_truncated", truncated.truncated}, {"candidate_kept_active_hit", after->distance},
-        {"fresh_epoch_after_reopen", restarted->entity.epoch}};
+        {"fresh_epoch_after_reopen", restarted->entity.epoch}, {"live_transforms", test_live_transforms(authored)}};
 }
 
 }
