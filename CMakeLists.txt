@@ -56,6 +56,7 @@ target_link_libraries(maha_module_host PUBLIC maha_kernel)
 
 add_subdirectory(modules/maha.assets)
 add_subdirectory(modules/maha.world)
+add_subdirectory(modules/maha.animation)
 if(WIN32 AND NOT MAHA_STATIC_PLAYER_RUNTIME)
     add_subdirectory(tools/assetcook)
 endif()
@@ -223,6 +224,12 @@ if(BUILD_TESTING)
         set_tests_properties(character_player_cli PROPERTIES TIMEOUT 360)
     endif()
     if(TARGET assetcook)
+        add_executable(animation_pose_tests tests/animation_pose_tests.cpp)
+        target_link_libraries(animation_pose_tests PRIVATE MahaModule_maha_danimation MahaModule_maha_dassets maha_module_host)
+        add_test(NAME animation_pose_palette COMMAND "${CMAKE_COMMAND}"
+            "-DASSETCOOK=$<TARGET_FILE:assetcook>" "-DMAHA=$<TARGET_FILE:maha>" "-DPLAYER=$<TARGET_FILE:maha_foundation_player>"
+            "-DPOSE_TEST=$<TARGET_FILE:animation_pose_tests>" "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/animation_pose.cmake")
         add_test(NAME asset_cook COMMAND "${CMAKE_COMMAND}"
             "-DASSETCOOK=$<TARGET_FILE:assetcook>" "-DMAHA=$<TARGET_FILE:maha>"
             "-DPLAYER=$<TARGET_FILE:maha_foundation_player>" "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
