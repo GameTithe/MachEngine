@@ -84,6 +84,16 @@ RenderMaterial load_material(const Json& material, std::size_t texture_count)
     result.metallic_roughness_texture = texture_binding(pbr, "metallic_roughness_texture", texture_count);
     if (result.normal_texture) result.normal_scale = finite_float(textures.at("normal").at("scale"), "normal/scale");
     if (result.occlusion_texture) result.occlusion_strength = finite_float(textures.at("occlusion").at("strength"), "occlusion/strength");
+    const auto found = material.at("variants").find("toon");
+    if (found != material.at("variants").end()) {
+        RenderToonMaterial toon;
+        for (const auto& threshold : array_at(*found, "bands")) {
+            toon.thresholds.push_back(finite_float(threshold, "toon/bands"));
+        }
+        toon.shadow_color_linear = vector_field<3>(found->at("shadow_color"), "toon/shadow_color");
+        toon.outline_width_px = finite_float(found->at("outline_width"), "toon/outline_width");
+        result.toon = std::move(toon);
+    }
     return result;
 }
 

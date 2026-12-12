@@ -170,10 +170,10 @@ void add_variants(Json& materials, const Json& source, std::size_t default_index
             fail("E_ASSET_STYLE", material_path, "Toon override has an unknown or duplicate material index");
         }
         const auto& toon = entry.at("toon");
-        double previous = -1;
+        double previous = 0;
         for (const auto& threshold : toon.at("bands")) {
             const auto value = threshold.get<double>();
-            if (!unit(value) || value <= previous) fail("E_ASSET_STYLE", material_path, "Toon bands must increase within [0, 1]");
+            if (!(value > previous && value < 1)) fail("E_ASSET_STYLE", material_path, "Toon bands must increase within (0, 1)");
             previous = value;
         }
         for (const auto& channel : toon.at("shadow_color")) {

@@ -19,9 +19,11 @@
             "additionalProperties": false,
             "required": ["bands", "shadow_color", "outline_width"],
             "properties": {
-              "bands": {"type": "array", "minItems": 1, "items": {"type": "number", "minimum": 0}},
-              "shadow_color": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number", "minimum": 0}},
-              "outline_width": {"type": "number", "minimum": 0}
+              "bands": {"type": "array", "minItems": 1, "maxItems": 7,
+                "items": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1}},
+              "shadow_color": {"type": "array", "minItems": 3, "maxItems": 3,
+                "items": {"type": "number", "minimum": 0, "maximum": 1}},
+              "outline_width": {"type": "number", "minimum": 0, "maximum": 8}
             }
           }
         }
