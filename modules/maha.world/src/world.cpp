@@ -6,6 +6,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <map>
+#include <numbers>
 #include <set>
 #include <system_error>
 #include <utility>
@@ -19,6 +20,7 @@ using kernel::Mat4;
 using kernel::Result;
 using UuidKey = std::array<std::uint8_t, 16>;
 namespace physics = contracts::physics;
+namespace motor = contracts::movement;
 
 constexpr std::array<std::string_view, 5> layer_names{
     "WorldStatic", "WorldDynamic", "Character", "Hurtbox", "Trigger"};
@@ -204,6 +206,26 @@ Json collider_json(const physics::Collider& collider)
     return result;
 }
 
+motor::MotorSettings parse_motor(const Json& input, const std::string& path)
+{
+    fields(input, path, {"max_slope_radians", "step_height", "ground_snap_distance"});
+    motor::MotorSettings result;
+    if (const auto value = input.find("max_slope_radians"); value != input.end()) {
+        result.max_slope_radians = number(*value, path + "/max_slope_radians");
+    }
+    if (const auto value = input.find("step_height"); value != input.end()) {
+        result.step_height = number(*value, path + "/step_height");
+    }
+    if (const auto value = input.find("ground_snap_distance"); value != input.end()) {
+        result.ground_snap_distance = number(*value, path + "/ground_snap_distance");
+    }
+    if (result.max_slope_radians <= 0 || result.max_slope_radians >= std::numbers::pi / 2
+        || result.step_height < 0 || result.ground_snap_distance < 0) {
+        reject("E_CHARACTER_CONFIG", "Invalid CharacterMotor slope, step or floor snap", path);
+    }
+    return result;
+}
+
 SceneEntity parse_entity(const Json& value, const std::string& path, const AssetResolver& resolve)
 {
     fields(value, path, {"id", "parent", "components"});
@@ -215,7 +237,7 @@ SceneEntity parse_entity(const Json& value, const std::string& path, const Asset
 
     const auto component_path = path + "/components";
     const auto& components = required(value, "components", path);
-    fields(components, component_path, {"transform", "mesh_renderer", "collider"});
+    fields(components, component_path, {"transform", "mesh_renderer", "collider", "character_motor"});
     auto transform = parse_transform(required(components, "transform", component_path), component_path + "/transform");
     std::optional<MeshRenderer> mesh;
     if (const auto entry = components.find("mesh_renderer"); entry != components.end()) {
@@ -225,7 +247,11 @@ SceneEntity parse_entity(const Json& value, const std::string& path, const Asset
     if (const auto entry = components.find("collider"); entry != components.end()) {
         collider = parse_collider(*entry, component_path + "/collider");
     }
-    return {id, parent, transform, std::move(mesh), std::move(collider)};
+    std::optional<motor::MotorSettings> character_motor;
+    if (const auto entry = components.find("character_motor"); entry != components.end()) {
+        character_motor = parse_motor(*entry, component_path + "/character_motor");
+    }
+    return {id, parent, transform, std::move(mesh), std::move(collider), character_motor};
 }
 
 Result<std::vector<Mat4>> matrices(std::span<const SceneEntity> entities)
@@ -269,6 +295,10 @@ Json entity_json(const SceneEntity& entity)
         };
     }
     if (entity.collider) components["collider"] = collider_json(*entity.collider);
+    if (const auto& settings = entity.character_motor) {
+        components["character_motor"] = {{"max_slope_radians", settings->max_slope_radians},
+            {"step_height", settings->step_height}, {"ground_snap_distance", settings->ground_snap_distance}};
+    }
     return Json{
         {"id", entity.id.str()}, {"parent", entity.parent ? Json(entity.parent->str()) : Json(nullptr)},
         {"components", std::move(components)},
@@ -278,6 +308,18 @@ Json entity_json(const SceneEntity& entity)
 std::vector<SceneEntity>::const_iterator by_uuid(const std::vector<SceneEntity>& entities, const kernel::Uuid& id)
 {
     return std::ranges::lower_bound(entities, id.bytes, {}, [](const SceneEntity& entity) { return entity.id.bytes; });
+}
+
+std::set<UuidKey> motor_transforms(const std::vector<SceneEntity>& entities)
+{
+    std::set<UuidKey> result;
+    for (auto entity = entities.cbegin(); entity != entities.cend(); ++entity) {
+        if (!entity->character_motor) continue;
+        for (auto current = entity;; current = by_uuid(entities, *current->parent)) {
+            if (!result.insert(current->id.bytes).second || !current->parent) break;
+        }
+    }
+    return result;
 }
 
 }
@@ -378,6 +420,40 @@ bool AuthoringWorld::has_colliders() const
     return std::ranges::any_of(entities_, [](const auto& entity) { return entity.collider.has_value(); });
 }
 
+bool AuthoringWorld::has_character_motors() const
+{
+    return std::ranges::any_of(entities_, [](const auto& entity) { return entity.character_motor.has_value(); });
+}
+
+Result<std::vector<motor::AuthoredMotor>> AuthoringWorld::character_motors() const
+{
+    const auto transforms = matrices(entities_);
+    if (!transforms) return std::unexpected(transforms.error());
+    std::vector<motor::AuthoredMotor> result;
+    for (std::size_t index = 0; index < entities_.size(); ++index) {
+        const auto& entity = entities_[index];
+        const bool character_layer = entity.collider && entity.collider->layer == physics::Layer::character;
+        if (!entity.character_motor && !character_layer) continue;
+        const auto* capsule = character_layer ? std::get_if<physics::Capsule>(&entity.collider->shape) : nullptr;
+        if (!entity.character_motor || !capsule || entity.collider->is_trigger || capsule->radius <= 0
+            || capsule->total_height < 2 * capsule->radius) {
+            return std::unexpected(Diagnostic{"E_CHARACTER_CONFIG",
+                "A CharacterMotor requires a blocking Character capsule on the same Entity", entity.id.str()});
+        }
+        const auto offset = entity.collider->local_offset;
+        const auto& up = (*transforms)[index].rows[2];
+        constexpr double tolerance = 1e-9;
+        if (std::abs(offset.x) > tolerance || std::abs(offset.y) > tolerance
+            || std::abs(offset.z - capsule->total_height / 2) > tolerance
+            || std::abs(up[0]) > tolerance || std::abs(up[1]) > tolerance || std::abs(up[2] - 1) > tolerance) {
+            return std::unexpected(Diagnostic{"E_CHARACTER_CONFIG",
+                "A Character capsule must stand upright with its center half a height above the foot", entity.id.str()});
+        }
+        result.push_back({entity.id, *entity.character_motor, capsule->radius, capsule->total_height});
+    }
+    return result;
+}
+
 Result<std::vector<physics::AuthoredBody>> AuthoringWorld::collider_bodies() const
 {
     const auto transforms = matrices(entities_);
@@ -417,6 +493,7 @@ struct PlayWorld::State {
     SceneCamera camera;
     std::vector<SceneEntity> entities;
     std::vector<Mat4> world_transforms;
+    std::set<UuidKey> motor_owned_transforms;
     std::uint64_t transform_revision{};
 };
 
@@ -426,6 +503,7 @@ PlayWorld::PlayWorld(const AuthoringWorld& authoring)
     state_->camera = authoring.camera_;
     state_->entities = authoring.entities_;
     state_->world_transforms = matrices(state_->entities).value();
+    state_->motor_owned_transforms = motor_transforms(state_->entities);
     for (const auto& entity : state_->entities) {
         auto handle = state_->handles.create();
         state_->by_id.emplace(entity.id.bytes, handle);
@@ -463,6 +541,9 @@ Result<void> PlayWorld::destroy(kernel::Handle entity)
 {
     if (auto checked = state_->handles.validate(entity); !checked) return checked;
     const auto id = state_->by_index.at(entity.index);
+    if (state_->motor_owned_transforms.contains(id.bytes)) {
+        return std::unexpected(Diagnostic{"E_CHARACTER_OWNER", "Remove the Character through its motor session", id.str()});
+    }
     if (std::ranges::any_of(state_->entities, [&](const SceneEntity& child) { return child.parent == id; })) {
         return std::unexpected(Diagnostic{"E_PARENT", "Evict child entities before deleting their parent", id.str()});
     }
@@ -485,6 +566,9 @@ Result<void> PlayWorld::apply(std::span<const Mutation> mutations)
         if (const auto* move = std::get_if<Move>(&operation)) {
             if (auto valid = state_->handles.validate(move->entity); !valid) return valid;
             const auto& id = state_->by_index.at(move->entity.index);
+            if (state_->motor_owned_transforms.contains(id.bytes)) {
+                return std::unexpected(Diagnostic{"E_CHARACTER_OWNER", "CharacterMotor owns this transform", id.str()});
+            }
             const auto offset = by_uuid(entities, id) - entities.cbegin();
             auto& p = entities[offset].transform.translation;
             p = {p.x + move->delta.x, p.y + move->delta.y, p.z + move->delta.z};
@@ -494,7 +578,7 @@ Result<void> PlayWorld::apply(std::span<const Mutation> mutations)
             if (next != entities.end() && next->id == spawn.id) {
                 return std::unexpected(Diagnostic{"E_SCENE_DUPLICATE", "Spawn UUID is already present", spawn.id.str()});
             }
-            entities.insert(next, SceneEntity{spawn.id, {}, {spawn.position}, {}, {}});
+            entities.insert(next, SceneEntity{spawn.id, {}, {spawn.position}, {}, {}, {}});
             spawned.push_back(spawn.id);
         }
     }
@@ -524,6 +608,80 @@ Result<void> PlayWorld::apply(std::span<const Mutation> mutations)
     }
     state_->entities.swap(entities);
     state_->world_transforms.swap(*transforms);
+    ++state_->transform_revision;
+    return {};
+}
+
+Result<void> PlayWorld::commit_character_feet(std::span<const motor::CharacterState> characters)
+{
+    if (characters.empty()) return {};
+    auto entities = state_->entities;
+    std::map<UuidKey, kernel::Vec3> feet;
+    for (const auto& character : characters) {
+        if (auto valid = state_->handles.validate(character.entity); !valid) return valid;
+        const auto& id = state_->by_index.at(character.entity.index);
+        if (!by_uuid(entities, id)->character_motor || !feet.emplace(id.bytes, character.foot_position).second) {
+            return std::unexpected(Diagnostic{"E_CHARACTER_OWNER", "Invalid or duplicate CharacterMotor write", id.str()});
+        }
+    }
+
+    for (const auto& [id, foot] : feet) {
+        const auto entity = by_uuid(entities, kernel::Uuid{id});
+        auto local = kernel::Vec4{foot.x, foot.y, foot.z, 1};
+        if (entity->parent) {
+            const auto parent = by_uuid(entities, *entity->parent);
+            auto parent_matrix = state_->world_transforms[parent - entities.cbegin()];
+            for (auto current = parent;; current = by_uuid(entities, *current->parent)) {
+                if (const auto moved = feet.find(current->id.bytes); moved != feet.end()) {
+                    const auto& before = state_->world_transforms[current - entities.cbegin()].rows[3];
+                    parent_matrix.rows[3][0] += moved->second.x - before[0];
+                    parent_matrix.rows[3][1] += moved->second.y - before[1];
+                    parent_matrix.rows[3][2] += moved->second.z - before[2];
+                    break;
+                }
+                if (!current->parent) break;
+            }
+            const auto inverse = kernel::inverse(parent_matrix);
+            if (!inverse) return std::unexpected(inverse.error());
+            local = local * *inverse;
+        }
+        entities[entity - entities.cbegin()].transform.translation = {local.x, local.y, local.z};
+    }
+    auto transforms = matrices(entities);
+    if (!transforms) return std::unexpected(transforms.error());
+    state_->entities.swap(entities);
+    state_->world_transforms.swap(*transforms);
+    ++state_->transform_revision;
+    return {};
+}
+
+Result<void> PlayWorld::destroy_character(kernel::Handle entity)
+{
+    if (auto valid = state_->handles.validate(entity); !valid) return valid;
+    const auto id = state_->by_index.at(entity.index);
+    if (!by_uuid(state_->entities, id)->character_motor) {
+        return std::unexpected(Diagnostic{"E_CHARACTER_OWNER", "Entity has no CharacterMotor", id.str()});
+    }
+    std::vector<SceneEntity> survivors;
+    std::vector<kernel::Handle> retired;
+    survivors.reserve(state_->entities.size());
+    for (auto current = state_->entities.cbegin(); current != state_->entities.cend(); ++current) {
+        auto ancestor = current;
+        while (ancestor->id != id && ancestor->parent) ancestor = by_uuid(state_->entities, *ancestor->parent);
+        if (ancestor->id == id) retired.push_back(state_->by_id.at(current->id.bytes));
+        else survivors.push_back(*current);
+    }
+    auto transforms = matrices(survivors);
+    if (!transforms) return std::unexpected(transforms.error());
+    auto protected_transforms = motor_transforms(survivors);
+    for (const auto handle : retired) {
+        if (auto valid = state_->handles.destroy(handle); !valid) return valid;
+        state_->by_id.erase(state_->by_index.at(handle.index).bytes);
+        state_->by_index.erase(handle.index);
+    }
+    state_->entities.swap(survivors);
+    state_->world_transforms.swap(*transforms);
+    state_->motor_owned_transforms.swap(protected_transforms);
     ++state_->transform_revision;
     return {};
 }

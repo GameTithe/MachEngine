@@ -2,6 +2,8 @@
 
 #include "engine/world/world.hpp"
 
+#include <functional>
+
 namespace maha::physics {
 
 class QueryWorld {
@@ -22,6 +24,20 @@ public:
         kernel::Vec3 center, double radius, contracts::physics::QueryFilter filter, std::size_t max_results) const;
 
 private:
+    friend class maha::movement::CharacterMotor;
+
+    struct CharacterDrive {
+        contracts::physics::BodyHandle body;
+        kernel::Vec3 velocity_mps;
+    };
+    using CharacterCommit = std::function<kernel::Result<void>(std::span<const contracts::movement::CharacterState>)>;
+
+    kernel::Result<contracts::physics::BodyHandle> attach_character(
+        kernel::Handle entity, const contracts::movement::AuthoredMotor& setup);
+    kernel::Result<void> drive_characters(std::span<const CharacterDrive> drives, std::uint64_t tick,
+        const CharacterCommit& commit);
+    kernel::Result<void> synchronize();
+
     struct State;
     std::unique_ptr<State> state_;
 };
@@ -37,6 +53,7 @@ public:
     kernel::Result<void> open_candidate(const world::AuthoringWorld& authored);
     world::PlayWorld* world();
     const world::PlayWorld* world() const;
+    QueryWorld* queries();
     const QueryWorld* queries() const;
 
 private:

@@ -1,6 +1,8 @@
 #include <Jolt/Jolt.h>
 #include <Jolt/Core/Factory.h>
+#include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollidePointResult.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
@@ -10,9 +12,11 @@
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/PhysicsSystem.h>
+#include <Jolt/Physics/StateRecorderImpl.h>
 #include <Jolt/RegisterTypes.h>
 
 #include "modules/maha.physics.jolt/adapter.hpp"
+#include "engine/kernel/fixed_clock.hpp"
 #include "engine/modules/module_host.hpp"
 
 #include <algorithm>
@@ -31,6 +35,7 @@ using kernel::Diagnostic;
 using kernel::Mat4;
 using kernel::Result;
 using kernel::Vec3;
+namespace motor = contracts::movement;
 
 constexpr JPH::uint max_bodies = 4096;
 constexpr double unit_tolerance = 1e-6;
@@ -220,9 +225,29 @@ private:
     LayerMask mask_;
 };
 
+motor::GroundState ground_state(JPH::CharacterVirtual::EGroundState ground)
+{
+    using Ground = JPH::CharacterVirtual::EGroundState;
+    switch (ground) {
+    case Ground::OnGround: return motor::GroundState::on_ground;
+    case Ground::OnSteepGround: return motor::GroundState::on_steep_ground;
+    case Ground::NotSupported: return motor::GroundState::not_supported;
+    case Ground::InAir: return motor::GroundState::in_air;
+    }
+    return motor::GroundState::in_air;
+}
+
 }
 
 struct QueryWorld::State {
+    struct VirtualCharacter {
+        JPH::Ref<JPH::CharacterVirtual> character;
+        JPH::CharacterVirtual::ExtendedUpdateSettings update;
+        double center_height;
+        float radius;
+        float step_height;
+    };
+
     struct Body {
         BodyHandle handle;
         JPH::BodyID id;
@@ -232,11 +257,13 @@ struct QueryWorld::State {
         kernel::Handle owner;
         Vec3 local_offset;
         Mat4 world_transform;
+        std::optional<VirtualCharacter> motor;
     };
 
     class Filter final : public JPH::BodyFilter {
     public:
-        Filter(const State& state, std::optional<kernel::Handle> excluded) : state_(state), excluded_(excluded) {}
+        Filter(const State& state, std::optional<kernel::Handle> excluded, bool ignore_sensors = false)
+            : state_(state), excluded_(excluded), ignore_sensors_(ignore_sensors) {}
         bool ShouldCollide(const JPH::BodyID& id) const override
         {
             const auto& body = state_.by_id(id);
@@ -244,9 +271,14 @@ struct QueryWorld::State {
                 && state_.world.resolve(body->entity_id) == body->entity
                 && state_.world.resolve(body->owner_id) == body->owner;
         }
+        bool ShouldCollideLocked(const JPH::Body& body) const override
+        {
+            return !ignore_sensors_ || !body.IsSensor();
+        }
     private:
         const State& state_;
         std::optional<kernel::Handle> excluded_;
+        bool ignore_sensors_;
     };
 
     explicit State(const world::PlayWorld& play) : world(play), synced_revision(play.transform_revision())
@@ -256,8 +288,9 @@ struct QueryWorld::State {
 
     ~State()
     {
-        for (const auto& body : bodies) {
+        for (auto& body : bodies) {
             if (body) {
+                release_character(*body);
                 system.GetBodyInterface().RemoveBody(body->id);
                 system.GetBodyInterface().DestroyBody(body->id);
             }
@@ -266,11 +299,19 @@ struct QueryWorld::State {
 
     const std::optional<Body>& by_id(JPH::BodyID id) const { return bodies[id.GetIndex()]; }
 
+    void release_character(Body& body)
+    {
+        if (!body.motor) return;
+        virtual_collisions.Remove(body.motor->character);
+        body.motor.reset();
+    }
+
     Result<void> remove_body(BodyHandle body)
     {
         if (auto valid = handles.destroy(body.value); !valid) return valid;
         const auto id = handle_ids[body.value.index];
         auto& interface = system.GetBodyInterface();
+        release_character(*bodies[id.GetIndex()]);
         interface.RemoveBody(id);
         interface.DestroyBody(id);
         bodies[id.GetIndex()].reset();
@@ -326,6 +367,33 @@ struct QueryWorld::State {
         return {};
     }
 
+    JPH::Vec3 limit_step(const Body& body, JPH::Vec3Arg desired, float delta) const
+    {
+        const auto speed = desired.Length();
+        if (speed <= 1.0e-6f) return desired;
+        const auto& motor = *body.motor;
+        const auto& character = *motor.character;
+        const auto direction = desired / speed;
+        const auto radius = motor.radius + character.GetCharacterPadding();
+        const auto reach = radius + speed * delta;
+        const auto height = std::max(motor.step_height, 1.0e-4f) - static_cast<float>(motor.center_height);
+        const JPH::RRayCast probe{character.GetPosition() + JPH::Vec3(0, height, 0), direction * reach};
+        JPH::RayCastResult hit;
+        if (!system.GetNarrowPhaseQuery().CastRay(probe, hit, {}, LayerFilter(camera_layers), Filter(*this, body.owner, true))) {
+            return desired;
+        }
+        const JPH::BodyLockRead contact(system.GetBodyLockInterface(), hit.mBodyID);
+        if (!contact.Succeeded()) return desired;
+        const auto normal = contact.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, probe.GetPointOnRay(hit.mFraction));
+        if (!character.IsSlopeTooSteep(normal)) return desired;
+
+        // Keep the capsule bevel from accumulating lift against a riser above the allowed step.
+        const auto wall = JPH::Vec3(normal.GetX(), 0, normal.GetZ()).NormalizedOr(JPH::Vec3::sZero());
+        const auto into_wall = -desired.Dot(wall);
+        const auto clearance = hit.mFraction * reach * -direction.Dot(wall) - radius;
+        return desired + wall * std::max(0.0f, into_wall - std::max(0.0f, clearance) / delta);
+    }
+
     template<class Hits, class Id>
     auto closest(const Hits& hits, Id id) const
     {
@@ -341,6 +409,7 @@ struct QueryWorld::State {
     BroadPairs broad_pairs;
     ObjectPairs object_pairs;
     JPH::PhysicsSystem system;
+    JPH::CharacterVsCharacterCollisionSimple virtual_collisions;
     kernel::HandlePool handles;
     std::array<JPH::BodyID, max_bodies> handle_ids;
     std::array<std::optional<Body>, max_bodies> bodies;
@@ -379,17 +448,19 @@ Result<BodyHandle> QueryWorld::add(const AuthoredBody& descriptor)
     const auto shape = create_shape(collider.shape);
     if (!shape) return fail(shape.error().code, shape.error().message, path);
     auto& interface = state_->system.GetBodyInterface();
-    const auto motion = collider.layer == Layer::world_dynamic ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static;
+    auto motion = JPH::EMotionType::Static;
+    if (collider.layer == Layer::world_dynamic) motion = JPH::EMotionType::Dynamic;
+    if (collider.layer == Layer::character) motion = JPH::EMotionType::Kinematic;
     JPH::BodyCreationSettings settings{*shape, pose->center, pose->rotation, motion,
         static_cast<JPH::ObjectLayer>(collider.layer)};
     settings.mIsSensor = collider.is_trigger || broad_layer(settings.mObjectLayer) == sensor;
-    if (motion == JPH::EMotionType::Dynamic) {
+    if (motion != JPH::EMotionType::Static) {
         const auto mass = settings.GetMassProperties();
         const std::array components{mass.mMass, mass.mInertia(0, 0), mass.mInertia(1, 1), mass.mInertia(2, 2)};
         if (std::ranges::any_of(components, [](float value) {
             return value <= 0 || !std::isfinite(value) || !std::isfinite(1.f / value);
         })) {
-            return fail("E_PHYSICS_SHAPE", "Dynamic collider mass or inertia is outside the supported range", path);
+            return fail("E_PHYSICS_SHAPE", "Moving collider mass or inertia is outside the supported range", path);
         }
     }
     if (auto synced = state_->synchronize(); !synced) return std::unexpected(synced.error());
@@ -406,7 +477,7 @@ Result<BodyHandle> QueryWorld::add(const AuthoredBody& descriptor)
     }
     state_->handle_ids[handle.value.index] = id;
     state_->bodies[id.GetIndex()] = State::Body{
-        handle, id, descriptor.entity, *entity, descriptor.owner, *owner, collider.local_offset, *matrix};
+        handle, id, descriptor.entity, *entity, descriptor.owner, *owner, collider.local_offset, *matrix, {}};
     interface.AddBody(id, JPH::EActivation::DontActivate);
     return handle;
 }
@@ -425,6 +496,105 @@ Result<void> QueryWorld::validate(BodyHandle body) const
     }
     return {};
 }
+
+Result<BodyHandle> QueryWorld::attach_character(kernel::Handle entity, const motor::AuthoredMotor& setup)
+{
+    const auto body = std::ranges::find_if(state_->bodies, [entity](const auto& entry) {
+        return entry && entry->entity == entity;
+    });
+    if (body == state_->bodies.end()) return fail("E_CHARACTER_CONFIG", "Missing Character query proxy", setup.entity.str());
+    auto& registration = **body;
+    auto& interface = state_->system.GetBodyInterface();
+    const auto& configured = setup.settings;
+    if (registration.motor || interface.GetObjectLayer(registration.id) != static_cast<JPH::ObjectLayer>(Layer::character)
+        || !representable(configured.step_height) || !representable(configured.ground_snap_distance)) {
+        return fail("E_CHARACTER_CONFIG", "Invalid CharacterVirtual registration", setup.entity.str());
+    }
+
+    const auto center_height = setup.height_m / 2;
+    JPH::CharacterVirtualSettings settings;
+    settings.mShape = interface.GetShape(registration.id);
+    settings.mSupportingVolume = JPH::Plane(JPH::Vec3::sAxisY(), static_cast<float>(center_height - setup.radius_m));
+    settings.mMaxSlopeAngle = static_cast<float>(configured.max_slope_radians);
+    JPH::Ref<JPH::CharacterVirtual> character = new JPH::CharacterVirtual(&settings, interface.GetPosition(registration.id),
+        JPH::Quat::sIdentity(), &state_->system);
+    character->SetCharacterVsCharacterCollision(&state_->virtual_collisions);
+    state_->virtual_collisions.Add(character);
+
+    JPH::CharacterVirtual::ExtendedUpdateSettings update;
+    // The stair's horizontal sweep already lifts the probe shape by the character padding.
+    const auto step_up = std::max(0.0f, static_cast<float>(configured.step_height) - character->GetCharacterPadding());
+    update.mWalkStairsStepUp = JPH::Vec3(0, step_up, 0);
+    update.mStickToFloorStepDown = JPH::Vec3(0, -static_cast<float>(configured.ground_snap_distance), 0);
+    registration.motor = State::VirtualCharacter{std::move(character), update, center_height,
+        static_cast<float>(setup.radius_m), static_cast<float>(configured.step_height)};
+    return registration.handle;
+}
+
+Result<void> QueryWorld::drive_characters(std::span<const CharacterDrive> drives, std::uint64_t tick,
+    const CharacterCommit& commit)
+{
+    if (auto synced = synchronize(); !synced) return synced;
+    for (const auto& drive : drives) {
+        if (auto valid = validate(drive.body); !valid) return valid;
+        const auto& body = *state_->by_id(state_->handle_ids[drive.body.value.index]);
+        if (!body.motor || !representable(drive.velocity_mps) || drive.velocity_mps.z != 0) {
+            return fail("E_CHARACTER_INTENT", "Character movement requires a finite horizontal velocity",
+                body.entity_id.str());
+        }
+    }
+
+    JPH::StateRecorderImpl saved;
+    for (const auto& drive : drives) {
+        state_->by_id(state_->handle_ids[drive.body.value.index])->motor->character->SaveState(saved);
+    }
+    const auto restore = [&] {
+        saved.Rewind();
+        for (const auto& drive : drives) {
+            state_->by_id(state_->handle_ids[drive.body.value.index])->motor->character->RestoreState(saved);
+        }
+    };
+
+    constexpr auto rate = static_cast<float>(kernel::FixedClock::ticks_per_second);
+    constexpr auto delta = 1.0f / rate;
+    const auto gravity = state_->system.GetGravity();
+    JPH::TempAllocatorMalloc allocator;
+    std::vector<motor::CharacterState> completed;
+    completed.reserve(drives.size());
+    for (const auto& drive : drives) {
+        const auto& body = *state_->by_id(state_->handle_ids[drive.body.value.index]);
+        auto& character = *body.motor->character;
+        const auto start = character.GetPosition();
+        character.UpdateGroundVelocity();
+        const auto vertical = character.GetLinearVelocity().GetY();
+        const auto ground_velocity = character.GetGroundVelocity();
+        const bool resting = character.GetGroundState() == JPH::CharacterVirtual::EGroundState::OnGround
+            && vertical - ground_velocity.GetY() < 0.1f;
+        auto velocity = resting ? ground_velocity : JPH::Vec3(0, vertical, 0);
+        const auto desired = character.CancelVelocityTowardsSteepSlopes(jolt_vector(drive.velocity_mps));
+        velocity += (resting ? state_->limit_step(body, desired, delta) : desired) + gravity * delta;
+        character.SetLinearVelocity(velocity);
+        character.ExtendedUpdate(delta, gravity, body.motor->update, {}, LayerFilter(camera_layers),
+            State::Filter(*state_, body.owner), {}, allocator);
+
+        auto foot = world_vector(character.GetPosition());
+        foot.z -= body.motor->center_height;
+        const auto actual = world_vector((character.GetPosition() - start) * rate);
+        if (!representable(foot) || !representable(actual) || character.GetMaxHitsExceeded()) {
+            restore();
+            return fail("E_CHARACTER_PHYSICS", "Character movement exceeded the supported pose or contact range",
+                body.entity_id.str());
+        }
+        completed.push_back({body.entity, foot, actual, ground_state(character.GetGroundState()), tick});
+    }
+    if (auto published = commit(completed); !published) {
+        restore();
+        return published;
+    }
+    return {};
+}
+
+Result<void> QueryWorld::synchronize() { return state_->synchronize(); }
 
 Result<std::optional<QueryHit>> QueryWorld::raycast(Vec3 origin, Vec3 direction, double distance, QueryFilter filter) const
 {
@@ -550,6 +720,7 @@ Result<void> Scene::open_candidate(const world::AuthoringWorld& authored)
 
 world::PlayWorld* Scene::world() { return active_ ? active_->world.get() : nullptr; }
 const world::PlayWorld* Scene::world() const { return active_ ? active_->world.get() : nullptr; }
+QueryWorld* Scene::queries() { return active_ ? &active_->queries : nullptr; }
 const QueryWorld* Scene::queries() const { return active_ ? &active_->queries : nullptr; }
 
 }

@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "id": "foundation.primitive",
+  "version": "0.1.0",
+  "target": "windows-x64",
+  "modules": [
+    { "id": "maha.script.luau", "version": "0.1.0" },
+    { "id": "maha.render.dx12", "version": "0.1.0" },
+    { "id": "maha.render.core", "version": "0.1.0" },
+    { "id": "maha.control.top_down", "version": "0.1.0" },
+    { "id": "maha.move.character", "version": "0.1.0" }
+  ],
+  "bindings": {
+    "control.player": "maha.control.top_down",
+    "movement.player": "maha.move.character"
+  },
+  "settings": {
+    "simulation_hz": 60,
+    "movement_speed": 5,
+    "character_replay": [
+      { "tick": 1, "key": "W", "down": true },
+      { "tick": 55, "key": "SPACE", "down": true },
+      { "tick": 56, "key": "SPACE", "down": false },
+      { "tick": 67, "key": "W", "down": false }
+    ]
+  },
+  "acceptance_suite": ["T-M2-02"],
+  "verification": {
+    "status": "unverified",
+    "engine_build_id": null,
+    "graph_sha256": null,
+    "evidence": []
+  }
+}
