@@ -14,7 +14,7 @@ struct ArenaSettings {
     double detection_m{8};
     double chase_speed_mps{3};
     modules::Json replays;
-    static ArenaSettings read(const modules::Json& request);
+    static ArenaSettings read(const modules::Json& request, bool use_replay = true);
 };
 
 struct RetiredArena {
@@ -38,6 +38,9 @@ public:
     RetiredArena retire();
     modules::Json baseline() const;
     modules::Json evidence() const;
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+    contracts::RenderDebugOverlay debug_overlay() const;
+#endif
     arena::RoundState state() const { return state_; }
     std::uint64_t tick() const { return script_->tick(); }
     const CombatSession& combat() const { return combat_; }
