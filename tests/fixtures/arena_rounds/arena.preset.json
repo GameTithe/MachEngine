@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "id": "foundation.primitive",
+  "version": "0.1.0",
+  "target": "windows-x64",
+  "modules": [
+    {
+      "id": "maha.script.luau",
+      "version": "0.1.0"
+    },
+    {
+      "id": "maha.render.dx12",
+      "version": "0.1.0"
+    },
+    {
+      "id": "maha.render.core",
+      "version": "0.1.0"
+    },
+    {
+      "id": "maha.control.orbit",
+      "version": "0.1.0"
+    },
+    {
+      "id": "maha.camera.third_person",
+      "version": "0.1.0"
+    },
+    {
+      "id": "maha.aim.camera_ray",
+      "version": "0.1.0"
+    },
+    {
+      "id": "game.rules.arena",
+      "version": "0.1.0"
+    }
+  ],
+  "bindings": {
+    "control.player": "maha.control.orbit",
+    "camera.primary": "maha.camera.third_person",
+    "aim.player": "maha.aim.camera_ray",
+    "movement.player": "maha.move.character",
+    "rules.main": "game.rules.arena"
+  },
+  "settings": {
+    "simulation_hz": 60,
+    "movement_speed": 5,
+    "arena": {
+      "enemy": "73000000-0000-4000-8000-000000000010"
+    },
+    "combat": {
+      "actors": [
+        {
+          "id": "73000000-0000-4000-8000-000000000001",
+          "health": 100
+        },
+        {
+          "id": "73000000-0000-4000-8000-000000000010",
+          "health": 30
+        }
+      ]
+    }
+  },
+  "acceptance_suite": [
+    "T-M2-09"
+  ],
+  "verification": {
+    "status": "unverified",
+    "engine_build_id": null,
+    "graph_sha256": null,
+    "evidence": []
+  }
+}

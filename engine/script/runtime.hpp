@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/contracts/arena_rules.hpp"
 #include "engine/contracts/game_intent.hpp"
 #include "engine/contracts/melee_combat.hpp"
 #include "engine/contracts/navigation.hpp"
@@ -69,6 +70,9 @@ public:
     [[nodiscard]] std::uint64_t tick() const;
     [[nodiscard]] std::size_t pending_timers() const;
     kernel::Result<combat::CombatDecision> combat_update(std::string_view module, const combat::CombatFrame& frame);
+    kernel::Result<arena::EnemyDecision> enemy_update(const arena::Frame& frame);
+    kernel::Result<arena::Subscription> round_subscription() const;
+    kernel::Result<arena::RoundState> round_update(arena::Subscription subscription, const arena::Frame& frame);
 
 private:
     struct Impl;

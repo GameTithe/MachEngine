@@ -1,0 +1,3 @@
+#pragma once
+
+inline constexpr char round_source[] = R"MAHA(@round_source@)MAHA";

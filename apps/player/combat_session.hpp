@@ -11,15 +11,24 @@ namespace maha::runtime {
 
 class CombatSession {
 public:
+    struct Opponent {
+        kernel::Uuid entity;
+        kernel::OwnerToken controller;
+    };
+
     CombatSession(world::PlayWorld& world, const physics::QueryWorld& queries, const kernel::Uuid& player,
         kernel::OwnerToken controller, std::span<const std::string> modules, const modules::Json& config,
-        const std::filesystem::path& project);
+        const std::filesystem::path& project, std::optional<Opponent> opponent = {});
 
-    void step(std::uint64_t tick, kernel::Handle actor, const std::optional<contracts::AimIntent>& aim);
-    std::optional<contracts::ActorRenderPose> render_pose() const;
+    void step(std::uint64_t tick, kernel::Handle actor, const std::optional<contracts::AimIntent>& aim,
+        std::optional<combat::TargetAttack> targeted = {});
+    std::optional<contracts::ActorRenderPose> render_pose(std::uint64_t render_tick) const;
+    std::vector<combat::Status> fighters() const;
+    const combat::Rules& rules() const { return rules_; }
     modules::Json snapshot() const;
 
 private:
+    combat::Rules rules_;
     std::unique_ptr<combat::Melee> melee_;
     kernel::Uuid player_;
     std::optional<animation::Animator> visual_;

@@ -57,7 +57,8 @@ combat::Rules rules_from(const Json& object)
     return rules;
 }
 
-std::vector<combat::Participant> participants(const Json& data, const kernel::Uuid& player, kernel::OwnerToken owner)
+std::vector<combat::Participant> participants(const Json& data, const kernel::Uuid& player, kernel::OwnerToken owner,
+    std::optional<CombatSession::Opponent> opponent)
 {
     if (!data.is_array() || data.empty() || data.size() > 256) invalid("Expected a bounded actor list");
     std::vector<combat::Participant> result;
@@ -67,10 +68,15 @@ std::vector<combat::Participant> participants(const Json& data, const kernel::Uu
             invalid("Melee actors require a UUID and health");
         }
         const auto id = require(kernel::Uuid::parse(entry.at("id").get<std::string>()));
-        result.push_back({id, id == player ? owner : kernel::OwnerToken{}, count(entry.at("health"))});
+        const auto controller = id == player ? owner
+            : opponent && id == opponent->entity ? opponent->controller : kernel::OwnerToken{};
+        result.push_back({id, controller, count(entry.at("health"))});
     }
     if (std::ranges::find(result, player, &combat::Participant::entity) == result.end()) {
         invalid("The controlled character must be listed as a melee actor");
+    }
+    if (opponent && std::ranges::find(result, opponent->entity, &combat::Participant::entity) == result.end()) {
+        invalid("The controlled opponent must be listed as a melee actor");
     }
     return result;
 }
@@ -79,13 +85,13 @@ std::vector<combat::Participant> participants(const Json& data, const kernel::Uu
 
 CombatSession::CombatSession(world::PlayWorld& world, const physics::QueryWorld& queries, const kernel::Uuid& player,
     kernel::OwnerToken controller, std::span<const std::string> modules, const modules::Json& config,
-    const std::filesystem::path& project)
+    const std::filesystem::path& project, std::optional<Opponent> opponent)
     : player_(player)
 {
     fields(config, {"actors", "rules", "script", "animation"});
     if (!config.contains("actors")) invalid("Melee settings require actors");
-    const auto roster = participants(config.at("actors"), player, controller);
-    const auto settings = config.contains("rules") ? rules_from(config.at("rules")) : combat::Rules{};
+    const auto roster = participants(config.at("actors"), player, controller, opponent);
+    rules_ = config.contains("rules") ? rules_from(config.at("rules")) : combat::Rules{};
     auto script = combat::default_rules();
     if (config.contains("script")) {
         if (!config.at("script").is_string()) invalid("Expected Luau source as a string");
@@ -108,16 +114,18 @@ CombatSession::CombatSession(world::PlayWorld& world, const physics::QueryWorld&
         require(probe.on_event(0, attack_clip_, animation::Playback::once));
         require(probe.sample(0));
     }
-    melee_ = require(combat::Melee::open(world, queries, roster, modules, settings));
+    melee_ = require(combat::Melee::open(world, queries, roster, modules, rules_));
     require(melee_->replace_rules(script, 1));
 }
 
-void CombatSession::step(std::uint64_t tick, kernel::Handle actor, const std::optional<contracts::AimIntent>& aim)
+void CombatSession::step(std::uint64_t tick, kernel::Handle actor, const std::optional<contracts::AimIntent>& aim,
+    std::optional<combat::TargetAttack> targeted)
 {
     std::optional<combat::AttackRequest> request;
     if (aim && aim->attack_requested) request.emplace(combat::AttackRequest{actor, *aim});
-    auto events = require(melee_->step(tick, request ? std::span<const combat::AttackRequest>(&*request, 1)
-                                                   : std::span<const combat::AttackRequest>()));
+    const auto attacks = request ? std::span(&*request, 1) : std::span<combat::AttackRequest>{};
+    const auto targets = targeted ? std::span(&*targeted, 1) : std::span<combat::TargetAttack>{};
+    auto events = require(melee_->step(tick, attacks, targets));
     if (visual_) require(combat::animate({player_, *visual_, attack_clip_, {}, {}}, events));
     constexpr auto history_limit = 4096;
     for (auto& event : events) {
@@ -130,13 +138,15 @@ void CombatSession::step(std::uint64_t tick, kernel::Handle actor, const std::op
     }
 }
 
-std::optional<contracts::ActorRenderPose> CombatSession::render_pose() const
+std::optional<contracts::ActorRenderPose> CombatSession::render_pose(std::uint64_t render_tick) const
 {
     if (!visual_ || !attack_playing_) return std::nullopt;
     auto pose = require(visual_->sample(melee_->tick()));
     return contracts::ActorRenderPose{player_, skin_, skeleton_sha256_, std::make_shared<const contracts::RenderPose>(
-        contracts::RenderPose{pose.fixed_tick, std::move(pose.joint_palette)})};
+        contracts::RenderPose{render_tick, std::move(pose.joint_palette)})};
 }
+
+std::vector<combat::Status> CombatSession::fighters() const { return melee_->snapshot(); }
 
 Json CombatSession::snapshot() const
 {

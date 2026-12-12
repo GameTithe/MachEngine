@@ -1,5 +1,8 @@
 #include "apps/player/primitive_session.hpp"
 #include "apps/player/asset_render_session.hpp"
+#ifdef MAHA_PLAYER_HAS_ARENA
+#include "apps/player/arena_round.hpp"
+#endif
 
 #include "engine/kernel/fixed_clock.hpp"
 #include "engine/platform/win32/window.hpp"
@@ -159,7 +162,7 @@ struct ReplayKey {
     std::optional<contracts::AxisPair> cursor_uv;
 };
 
-std::vector<ReplayKey> read_character_replay(const Json& replay)
+std::vector<ReplayKey> read_character_replay(const Json& replay, bool arena)
 {
     constexpr auto setting = "/settings/character_replay";
     if (!replay.is_array() || replay.size() > 36000) {
@@ -190,6 +193,8 @@ std::vector<ReplayKey> read_character_replay(const Json& replay)
                 throw ValidationError("E_INPUT_REPLAY", setting, "Mouse click fractions must be within [0, 1)");
             }
             events.push_back({tick, "LEFT", down, point});
+        } else if (arena && control == "R" && event.size() == 3) {
+            events.push_back({tick, "R", down, {}});
         } else {
             const auto key = std::ranges::find(character_keys, control, &CharacterKey::name);
             if (event.size() != 3 || key == character_keys.end()) {
@@ -221,7 +226,8 @@ Json vector_json(kernel::Vec3 value)
 
 struct CharacterSession {
     CharacterSession(const world::AuthoringWorld& authored, const modules::ModuleHost& host,
-                     const Json& bindings, const Json& request, double speed)
+                     const Json& bindings, const Json& request, double speed, std::optional<kernel::Uuid> opponent = {})
+        : arena(opponent.has_value())
     {
         const auto actors = require(authored.character_motors());
         const auto binding = bindings.find("control.player");
@@ -235,7 +241,17 @@ struct CharacterSession {
         if (const auto selected = bindings.find("aim.player"); selected != bindings.end()) {
             aim_provider = selected->at("provider").get<std::string>();
         }
-        player = actors.front().entity;
+#ifdef MAHA_PLAYER_HAS_THIRD_PERSON
+        if (arena && camera_provider == "maha.camera.third_person") {
+            orbit = camera::ThirdPersonCamera({.pivot_offset_m = {0, 0.75, 1.4}});
+            orientation.pitch_rad = 0.22;
+        }
+#endif
+        const auto playable = std::ranges::find_if(actors, [&](const auto& entry) { return entry.entity != opponent; });
+        if (playable == actors.end()) {
+            throw ValidationError("E_ARENA_CONFIG", "/settings/arena", "A player character is required");
+        }
+        player = playable->entity;
         const std::array scopes{input::ControlScope{player, provider, speed, true}};
         require(controls.replace(host, scopes));
         auto bindings_json = Json::array();
@@ -252,7 +268,7 @@ struct CharacterSession {
             if (!request.value("headless", false)) {
                 throw ValidationError("E_INPUT_REPLAY", "/settings/character_replay", "Character replay requires a headless session");
             }
-            replay = read_character_replay(request.at("character_replay"));
+            replay = read_character_replay(request.at("character_replay"), arena);
         }
         require(motor.open_candidate(authored));
         actor = require(motor.world()->resolve(player));
@@ -366,8 +382,14 @@ struct CharacterSession {
     }
 
     void step(const modules::ModuleHost& host, std::uint64_t tick, platform::Window* display_window,
-              std::uint32_t width, std::uint32_t height, std::span<const contracts::MoveIntent> scripted)
+              std::uint32_t width, std::uint32_t height, std::span<const contracts::MoveIntent> scripted,
+              bool movement_enabled = true)
     {
+        restart_pressed = false;
+        const auto restart_key = [&](bool down) {
+            if (down && !restart_held) restart_pressed = true;
+            restart_held = down;
+        };
         bool cursor_in_view = false;
         if (replay) {
             while (next_event < replay->size() && (*replay)[next_event].tick == tick) {
@@ -375,6 +397,8 @@ struct CharacterSession {
                 if (event.cursor_uv) {
                     require(actions.push(input::Device::mouse, event.key, event.down ? 1.0 : 0.0));
                     cursor_in_view = record_pointer({event.cursor_uv->x * width, event.cursor_uv->y * height}, width, height);
+                } else if (event.key == "R") {
+                    restart_key(event.down);
                 } else {
                     require(actions.push(input::Device::keyboard, event.key, event.down ? 1.0 : 0.0));
                 }
@@ -383,6 +407,7 @@ struct CharacterSession {
             const auto window = display_window ? static_cast<HWND>(display_window->native_handle()) : nullptr;
             const bool focused = window && GetForegroundWindow() == window;
             actions.set_context(focused, false);
+            if (arena) restart_key(focused && (GetAsyncKeyState('R') & 0x8000) != 0);
             if (focused) {
                 for (const auto& key : character_keys) {
                     const bool down = (GetAsyncKeyState(key.virtual_key) & 0x8000) != 0;
@@ -402,7 +427,7 @@ struct CharacterSession {
         const auto intents = require(controls.evaluate(host, player, frame, orientation));
         orientation = {intents.look.yaw_rad, intents.look.pitch_rad};
         auto intent = intents.move;
-        if (frame.dodge.pressed && dash_remaining == 0) {
+        if (movement_enabled && frame.dodge.pressed && dash_remaining == 0) {
             constexpr double dash_speed = 20.0;
             const auto& current = intent.velocity_mps;
             const auto length = std::hypot(current.x, current.y);
@@ -415,7 +440,9 @@ struct CharacterSession {
             --dash_remaining;
             ++dash_ticks;
         }
-        if (scripted.empty()) {
+        if (!movement_enabled) {
+            require(motor.step(tick, {}));
+        } else if (scripted.empty()) {
             require(motor.step(tick, std::array{intent}));
         } else {
             std::vector<contracts::MoveIntent> requests(scripted.begin(), scripted.end());
@@ -467,6 +494,9 @@ struct CharacterSession {
     kernel::Vec3 dash_velocity;
     unsigned dash_remaining{};
     std::uint64_t dash_ticks{};
+    bool arena{};
+    bool restart_held{};
+    bool restart_pressed{};
 };
 
 #endif
@@ -557,13 +587,40 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     std::unique_ptr<world::PlayWorld> render_world;
     world::PlayWorld* play = nullptr;
     const bool has_character = authoring.has_character_motors();
+    const bool arena_requested = request.contains("arena");
     if (request.contains("character_replay") && !has_character) {
         throw ValidationError("E_INPUT_REPLAY", string_path(scene), "Character replay requires a scene with a character motor");
     }
+#ifdef MAHA_PLAYER_HAS_ARENA
+    std::optional<ArenaSettings> arena_settings;
+    if (arena_requested) {
+        if (!request.contains("combat") || request.contains("navigation_goal") || !has_character
+            || !bindings.contains("rules.main")
+            || bindings.at("rules.main").at("provider").get_ref<const std::string&>() != arena::rules_module) {
+            throw ValidationError("E_ARENA_CONFIG", "/settings/arena", "Arena requires its rules binding, character scene and combat roster");
+        }
+        arena_settings = ArenaSettings::read(request);
+    }
+#else
+    if (arena_requested) throw ValidationError("E_ARENA_PROVIDER", "/settings/arena", "Arena rules must be selected");
+#endif
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
-    std::optional<CharacterSession> character;
+    const auto new_character = [&](std::size_t round) {
+#ifdef MAHA_PLAYER_HAS_ARENA
+        if (arena_settings) {
+            auto round_request = request;
+            if (arena_settings->replays.is_array()) {
+                round_request["character_replay"] = round < arena_settings->replays.size()
+                    ? arena_settings->replays.at(round) : Json::array();
+            }
+            return std::make_unique<CharacterSession>(authoring, host, bindings, round_request, speed, arena_settings->enemy);
+        }
+#endif
+        return std::make_unique<CharacterSession>(authoring, host, bindings, request, speed);
+    };
+    std::unique_ptr<CharacterSession> character;
     if (has_character && std::ranges::find(activated, "maha.move.character") != activated.end()) {
-        character.emplace(authoring, host, bindings, request, speed);
+        character = new_character(0);
         play = character->motor.world();
     }
 #endif
@@ -594,7 +651,7 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #ifdef MAHA_PLAYER_HAS_NAVIGATION
     std::unique_ptr<navigation::Grid> navigation;
     std::vector<script::MotorGrant> navigation_grants;
-    if (nav_selected) {
+    if (nav_selected && !arena_requested) {
         const auto provider = host.owner_of("maha.navigation.grid");
         if (!host.invoke(provider, "navigation.path")) {
             throw ValidationError("E_NAVIGATION_PROVIDER", "", "Navigation service is inactive");
@@ -636,12 +693,15 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
         navigation_context.provider = navigation.get();
     }
 #endif
-    auto script = require(script::Runtime::create(*play, sources, activated, {}, navigation_context));
-    require(script->start());
+    std::unique_ptr<script::Runtime> script;
+    if (!arena_requested) {
+        script = require(script::Runtime::create(*play, sources, activated, {}, navigation_context));
+        require(script->start());
+    }
 
 #ifdef MAHA_PLAYER_HAS_MELEE
     std::optional<CombatSession> melee_session;
-    if (request.contains("combat")) {
+    if (request.contains("combat") && !arena_requested) {
         if (!character || character->camera_provider.empty() || character->aim_provider.empty()
             || !host.invoke(host.owner_of(combat::module_id), "combat.melee")) {
             throw ValidationError("E_COMBAT_MODULE", "/settings/combat", "Melee requires an active provider, character, camera and aim");
@@ -652,6 +712,24 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #else
     if (request.contains("combat")) {
         throw ValidationError("E_COMBAT_MODULE", "/settings/combat", "Melee requires the selected combat module");
+    }
+#endif
+
+#ifdef MAHA_PLAYER_HAS_ARENA
+    const auto new_arena = [&](CharacterSession& owner) {
+        if (owner.camera_provider.empty() || owner.aim_provider.empty()) {
+            throw ValidationError("E_ARENA_CONFIG", "/settings/arena", "Arena requires an active camera and aim provider");
+        }
+        return std::make_unique<ArenaRound>(*arena_settings, authoring, owner.motor, owner.player,
+            host.owner_of(owner.provider), host, activated, request.at("combat"), project_root);
+    };
+    std::unique_ptr<ArenaRound> arena_round;
+    auto arena_starts = Json::array();
+    auto arena_history = Json::array();
+    auto arena_restarts = Json::array();
+    if (arena_settings) {
+        arena_round = new_arena(*character);
+        arena_starts.push_back(arena_round->baseline());
     }
 #endif
 
@@ -690,6 +768,28 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
         }
 
         for (std::uint64_t index = 0; index < steps; ++index) {
+#ifdef MAHA_PLAYER_HAS_ARENA
+            if (arena_round) {
+                std::optional<RetiredArena> retired;
+                if (arena_round->state() == arena::RoundState::restarting) {
+                    auto next_character = new_character(arena_starts.size());
+                    auto next_round = new_arena(*next_character);
+                    arena_history.push_back(arena_round->evidence());
+                    arena_starts.push_back(next_round->baseline());
+                    retired = arena_round->retire();
+                    arena_round = std::move(next_round);
+                    character = std::move(next_character);
+                    play = character->motor.world();
+                }
+                const auto intents = arena_round->before_motor();
+                auto* window = !headless && display ? &display->window : nullptr;
+                character->step(host, arena_round->tick(), window, display && display->width ? display->width : 960,
+                    display && display->height ? display->height : 640, intents, arena_round->state() == arena::RoundState::playing);
+                arena_round->after_motor(character->combat_aim, character->restart_pressed);
+                if (retired) arena_restarts.push_back(arena_round->reject_retired(*retired));
+                continue;
+            }
+#endif
             require(script->fixed_update());
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
             if (character) {
@@ -717,7 +817,10 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                 static_cast<double>(display->width) / display->height));
             std::optional<contracts::ActorRenderPose> active_pose;
 #ifdef MAHA_PLAYER_HAS_MELEE
-            if (melee_session) active_pose = melee_session->render_pose();
+            if (melee_session) active_pose = melee_session->render_pose(snapshot.tick);
+#endif
+#ifdef MAHA_PLAYER_HAS_ARENA
+            if (arena_round) active_pose = arena_round->combat().render_pose(snapshot.tick);
 #endif
             assets.append_mesh_draws(snapshot, active_pose ? &*active_pose : nullptr);
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
@@ -755,11 +858,18 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 
     if (capture && captured_snapshot.is_null()) throw ValidationError("E_CAPTURE", "", "No matching frame could be captured");
     const auto state = play->state(clock.ticks(), revision);
-    require(script->stop());
+    if (script) require(script->stop());
     Json result = {{"ticks", clock.ticks()}, {"movement_speed", speed}, {"state", state},
                    {"scene", string_path(scene)}};
 #ifdef MAHA_PLAYER_HAS_NAVIGATION
-    if (nav_selected) result["navigation_trace"] = navigation_trace(*script);
+    if (nav_selected && script) result["navigation_trace"] = navigation_trace(*script);
+#endif
+#ifdef MAHA_PLAYER_HAS_ARENA
+    if (arena_round) {
+        result["arena"] = {{"process_id", GetCurrentProcessId()}, {"current", arena_round->evidence()},
+            {"starts", std::move(arena_starts)}, {"completed", std::move(arena_history)}, {"restarts", std::move(arena_restarts)}};
+        arena_round->retire();
+    }
 #endif
 #ifdef MAHA_PLAYER_HAS_MELEE
     if (melee_session) result["combat"] = melee_session->snapshot();

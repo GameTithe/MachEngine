@@ -1,6 +1,7 @@
 
 #include "engine/script/runtime.hpp"
 #include "engine/script/detail/analysis.hpp"
+#include "engine/script/detail/arena_luau.hpp"
 #include "engine/script/detail/bindings.hpp"
 #include "engine/script/detail/combat_luau.hpp"
 #include "engine/world/world.hpp"
@@ -82,6 +83,8 @@ struct VmState {
     bool stopped{};
     bool stopping{};
     bool combat_enabled{};
+    bool enemy_enabled{};
+    bool arena_enabled{};
 };
 
 VmState& state(lua_State* vm)
@@ -436,6 +439,26 @@ int invoke_combat(lua_State* vm)
     return 0;
 }
 
+struct ArenaCall {
+    const LoadedModule& module;
+    const arena::Frame& frame;
+    arena::EnemyDecision enemy;
+    arena::RoundState round;
+    bool pre_physics;
+};
+
+int invoke_arena(lua_State* vm)
+{
+    auto& call = *static_cast<ArenaCall*>(lua_touserdata(vm, 1));
+    push_export_field(vm, call.module, call.pre_physics ? "enemy_update" : "round_update");
+    if (!lua_isfunction(vm, -1)) luaL_error(vm, "Missing selected arena callback");
+    detail::push_arena_frame(vm, call.frame);
+    lua_call(vm, 1, 1);
+    if (call.pre_physics) call.enemy = detail::read_enemy_decision(vm);
+    else call.round = detail::read_round_state(vm);
+    return 0;
+}
+
 kernel::Result<void> protected_call(VmState& session, lua_State* vm, lua_CFunction function,
     void* payload, const std::string& file, std::string_view default_code)
 {
@@ -463,16 +486,11 @@ kernel::Result<void> protected_call(VmState& session, lua_State* vm, lua_CFuncti
     return {};
 }
 
-kernel::Result<void> run_callback(VmState& session, LoadedModule& module, const char* name, Phase phase = Phase::other)
+kernel::Result<void> commit_callback(VmState& session, kernel::Result<void> result)
 {
-    session.in_callback = true;
-    session.phase = phase;
-    CallbackCall call{module, name, phase != Phase::other};
-    const auto ran = protected_call(session, module.thread, invoke_callback, &call, module.file(), "E_SCRIPT_RUNTIME");
     session.in_callback = false;
     session.phase = Phase::other;
-    kernel::Result<void> result = ran;
-    if (ran && !session.staged_mutations.empty()) {
+    if (result && !session.staged_mutations.empty()) {
         result = session.world.apply(session.staged_mutations);
     }
     if (result) {
@@ -485,6 +503,14 @@ kernel::Result<void> run_callback(VmState& session, LoadedModule& module, const 
     session.staged_timers.clear();
     session.staged_movement.clear();
     return result;
+}
+
+kernel::Result<void> run_callback(VmState& session, LoadedModule& module, const char* name, Phase phase = Phase::other)
+{
+    session.in_callback = true;
+    session.phase = phase;
+    CallbackCall call{module, name, phase != Phase::other};
+    return commit_callback(session, protected_call(session, module.thread, invoke_callback, &call, module.file(), "E_SCRIPT_RUNTIME"));
 }
 
 void keep_first(std::optional<kernel::Diagnostic>& error, kernel::Result<void> result)
@@ -663,6 +689,8 @@ kernel::Result<std::unique_ptr<Runtime>> Runtime::create(
 
     auto session = std::make_unique<Impl>(world, limits, navigation);
     session->combat_enabled = std::ranges::find(selected_modules, combat::module_id) != selected_modules.end();
+    session->enemy_enabled = selected(arena::enemy_module);
+    session->arena_enabled = selected(arena::rules_module);
     session->staged_mutations.reserve(limits.commands_per_call);
     session->staged_timers.reserve(limits.commands_per_call);
     session->timers.reserve(limits.timers);
@@ -808,6 +836,52 @@ kernel::Result<combat::CombatDecision> Runtime::combat_update(std::string_view m
         return std::unexpected(std::move(result.error()));
     }
     return call.decision;
+}
+
+kernel::Result<arena::EnemyDecision> Runtime::enemy_update(const arena::Frame& frame)
+{
+    const auto found = impl_->modules.find(arena::enemy_script);
+    if (!impl_->enemy_enabled || !impl_->started || impl_->stopped || found == impl_->modules.end()
+        || frame.tick == 0 || frame.tick != impl_->tick || impl_->last_post_tick == impl_->tick) {
+        return std::unexpected(kernel::Diagnostic{"E_ARENA_CALLBACK", "Enemy update requires an active pre-physics arena tick", ""});
+    }
+    const auto& module = *found->second;
+    ArenaCall call{module, frame, {}, {}, true};
+    impl_->in_callback = true;
+    impl_->phase = Phase::pre_physics;
+    const auto result = commit_callback(*impl_, protected_call(*impl_, module.thread, invoke_arena, &call,
+        module.file(), "E_ARENA_SCRIPT"));
+    if (!result) return std::unexpected(result.error());
+    return call.enemy;
+}
+
+kernel::Result<arena::Subscription> Runtime::round_subscription() const
+{
+    const auto found = impl_->modules.find(arena::rules_script);
+    if (!impl_->arena_enabled || !impl_->started || impl_->stopped || found == impl_->modules.end()) {
+        return std::unexpected(kernel::Diagnostic{"E_ARENA_CALLBACK", "No round rules subscription is active", ""});
+    }
+    const auto& module = *found->second;
+    push_export_field(module.thread, module, "round_update");
+    const bool callback = lua_isfunction(module.thread, -1);
+    lua_pop(module.thread, 1);
+    if (!module.active || !callback) {
+        return std::unexpected(kernel::Diagnostic{"E_ARENA_CALLBACK", "No round update callback is registered", module.file()});
+    }
+    return arena::Subscription{impl_->world.epoch()};
+}
+
+kernel::Result<arena::RoundState> Runtime::round_update(arena::Subscription subscription, const arena::Frame& frame)
+{
+    const auto active = round_subscription();
+    if (!active || subscription.world_epoch != active->world_epoch || frame.tick != impl_->last_post_tick || frame.tick == 0) {
+        return std::unexpected(kernel::Diagnostic{"E_ARENA_CALLBACK", "Round callback does not belong to the current world and completed tick", ""});
+    }
+    const auto& module = *impl_->modules.at(std::string(arena::rules_script));
+    ArenaCall call{module, frame, {}, {}, false};
+    const auto result = protected_call(*impl_, module.thread, invoke_arena, &call, module.file(), "E_ARENA_SCRIPT");
+    if (!result) return std::unexpected(result.error());
+    return call.round;
 }
 
 }

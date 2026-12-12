@@ -107,3 +107,7 @@ $assetcook = 'out/build/windows-build-test/tools/assetcook/Debug/assetcook.exe'
 `settings.combat.animation`에 준비된 `asset_id`, `skin`, `attack_clip`을 지정하면 공격이 승인된 틱에 해당 캐릭터의 애니메이션을 시작합니다. 그리기 단계는 같은 스켈레톤과 스킨을 쓰는 해당 캐릭터의 메시를 이 자세로 그립니다.
 
 `luau_melee_combat` CTest는 같은 입력을 30·60·144 FPS의 샘플 순서로 재생합니다. 실제 Player에서 잘못된 스크립트 후보를 거부하고 기존 리비전을 다시 실행한 결과는 빌드 폴더의 `combat-evidence/<실행 ID>/reports/melee_combat.json`에 저장합니다.
+
+아레나는 `tests/fixtures/arena_rounds/arena.preset.json`으로 프로젝트를 만들고 같은 폴더의 `arena.scene.json`을 프로젝트의 `primitive.scene.json`에 복사해 실행합니다. `maha build --project <프로젝트>` 후 `maha run --project <프로젝트> --json`으로 열 수 있습니다. WASD와 마우스로 이동·조준하고 왼쪽 클릭으로 공격합니다. 승패가 결정되면 R로 같은 창에서 다시 시작합니다. `settings.arena.enemy`에는 `settings.combat.actors` 중 적 캐릭터의 UUID를 지정합니다.
+
+`luau_arena_rounds` CTest는 한 Player에서 머무르거나 공격하는 두 입력 테이프를 재생해 각각 패배·승리 10회와 재시작 20회를 확인합니다. 초기 체력·위치·타이머·구독 수, 이전 월드의 핸들과 콜백 거부, 실제 3인칭 DX12 캡처는 `arena-evidence/<실행 ID>/reports/arena_rounds.json`에서 확인할 수 있습니다.

@@ -1,0 +1,3 @@
+#pragma once
+
+inline constexpr char enemy_source[] = R"MAHA(@enemy_source@)MAHA";

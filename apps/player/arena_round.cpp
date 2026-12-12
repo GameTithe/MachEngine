@@ -1,0 +1,187 @@
+#include "apps/player/arena_round.hpp"
+
+#include "engine/modules/module_host.hpp"
+#include "modules/game.rules.arena/program.hpp"
+#include "modules/maha.ai.basic/program.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <locale>
+#include <sstream>
+
+namespace maha::runtime {
+namespace {
+
+using modules::Json;
+using modules::ValidationError;
+constexpr auto setting = "/settings/arena";
+
+template<class Value>
+Value require(kernel::Result<Value> result)
+{
+    if (!result) throw ValidationError(result.error().code, result.error().path, result.error().message);
+    if constexpr (!std::is_void_v<Value>) return std::move(*result);
+}
+
+double configured_number(const Json& config, const char* key, double fallback, double maximum)
+{
+    if (!config.contains(key)) return fallback;
+    const auto& value = config.at(key);
+    if (!value.is_number() || !std::isfinite(value.get<double>()) || value.get<double>() <= 0 || value.get<double>() > maximum) {
+        throw ValidationError("E_ARENA_CONFIG", std::string(setting) + '/' + key, "Arena value must be finite and within range");
+    }
+    return value.get<double>();
+}
+
+script::ModuleSource actor_source(const ArenaSettings& settings, const combat::Rules& rules)
+{
+    std::ostringstream code;
+    code.imbue(std::locale::classic());
+    code.precision(17);
+    code << "--!strict\nreturn { enemy = \"" << settings.enemy.str() << "\", detection = " << settings.detection_m
+         << ", speed = " << settings.chase_speed_mps << ", reach = " << rules.reach_m
+         << ", windup = " << rules.windup_ticks << ", active = " << rules.active_ticks << " }\n";
+    return {"arena_actor", code.str(), "arena_actor.luau", {}};
+}
+
+Json vector(kernel::Vec3 value) { return {value.x, value.y, value.z}; }
+
+}
+
+ArenaSettings ArenaSettings::read(const Json& request)
+{
+    const auto& config = request.at("arena");
+    if (!config.is_object() || !config.contains("enemy") || !config.at("enemy").is_string()) {
+        throw ValidationError("E_ARENA_CONFIG", setting, "Arena requires the enemy Character UUID");
+    }
+    for (const auto& [key, value] : config.items()) {
+        if (key != "enemy" && key != "detection_m" && key != "chase_speed_mps" && key != "replays") {
+            throw ValidationError("E_ARENA_CONFIG", setting, "Unknown arena field: " + key);
+        }
+    }
+    auto result = ArenaSettings{require(kernel::Uuid::parse(config.at("enemy").get_ref<const std::string&>())),
+        configured_number(config, "detection_m", 8, 30), configured_number(config, "chase_speed_mps", 3, 32), {}};
+    if (config.contains("replays")) {
+        const auto& value = config.at("replays");
+        if (!request.value("headless", false) || !value.is_array() || value.empty() || value.size() > 64
+            || request.contains("character_replay")) {
+            throw ValidationError("E_ARENA_CONFIG", setting, "Arena replay requires one to 64 headless round input tapes");
+        }
+        result.replays = value;
+    }
+    return result;
+}
+
+ArenaRound::ArenaRound(const ArenaSettings& settings, const world::AuthoringWorld& authoring,
+    movement::CharacterMotor& motor, const kernel::Uuid& player, kernel::OwnerToken controller,
+    const modules::ModuleHost& host, std::span<const std::string> modules, const Json& combat_config,
+    const std::filesystem::path& project)
+    : motor_(motor), player_(player), enemy_(settings.enemy), player_handle_(require(motor.world()->resolve(player))),
+      enemy_handle_(require(motor.world()->resolve(enemy_))), enemy_owner_(host.owner_of(arena::enemy_module)),
+      combat_(*motor.world(), *motor.queries(), player_, controller, modules, combat_config, project,
+        CombatSession::Opponent{enemy_, enemy_owner_})
+{
+    if (enemy_ == player_ || !host.invoke(enemy_owner_, "ai.behavior")
+        || !host.invoke(host.owner_of(arena::rules_module), "rules.main")
+        || !host.invoke(host.owner_of("maha.navigation.grid"), "navigation.path")
+        || !host.invoke(host.owner_of(combat::module_id), "combat.melee")) {
+        throw ValidationError("E_ARENA_PROVIDER", setting, "Arena requires a distinct enemy and active rules, AI, navigation and combat");
+    }
+    const auto motors = require(authoring.character_motors());
+    const auto authored_enemy = std::ranges::find(motors, enemy_, &contracts::movement::AuthoredMotor::entity);
+    if (authored_enemy == motors.end() || motors.size() != 2 || combat_.fighters().size() != 2) {
+        throw ValidationError("E_ARENA_CONFIG", setting, "Arena requires one player and one enemy with motor and combat components");
+    }
+    require(motor_.set_control_owner(enemy_handle_, enemy_owner_));
+    navigation_ = require(navigation::Grid::create(*motor_.queries(),
+        {.capsule_radius_m = authored_enemy->radius_m, .capsule_height_m = authored_enemy->height_m}));
+    const std::array scripts{actor_source(settings, combat_.rules()),
+        script::ModuleSource{std::string(arena::enemy_script), std::string(arena::enemy_program()), "enemy.luau", {"arena_actor"}},
+        script::ModuleSource{std::string(arena::rules_script), std::string(arena::round_program()), "round.luau", {}}};
+    const std::array grants{script::MotorGrant{std::string(arena::enemy_script), enemy_, enemy_owner_}};
+    script_ = require(script::Runtime::create(*motor_.world(), scripts, modules, {}, {navigation_.get(), grants}));
+    require(script_->start());
+    subscription_ = require(script_->round_subscription());
+    transitions_.push_back({{"tick", 0}, {"round", arena::name(state_)}, {"enemy", arena::name(enemy_state_)}});
+}
+
+arena::Frame ArenaRound::frame(bool restart) const
+{
+    const auto fighters = combat_.fighters();
+    const auto player = std::ranges::find(fighters, player_, &combat::Status::entity);
+    const auto enemy = std::ranges::find(fighters, enemy_, &combat::Status::entity);
+    return {tick(), player->health, enemy->health, enemy->cooldown_until, restart,
+        require(motor_.state(player_handle_)).foot_position, require(motor_.state(enemy_handle_)).foot_position};
+}
+
+std::vector<contracts::MoveIntent> ArenaRound::before_motor()
+{
+    require(script_->fixed_update());
+    const auto decision = require(script_->enemy_update(frame(false)));
+    if (enemy_state_ != decision.state && transitions_.size() < 1024) {
+        transitions_.push_back({{"tick", tick()}, {"enemy", arena::name(decision.state)}});
+    }
+    enemy_state_ = decision.state;
+    attacking_ = decision.attack && state_ == arena::RoundState::playing;
+    return script_->movement_intents();
+}
+
+void ArenaRound::after_motor(const std::optional<contracts::AimIntent>& aim, bool restart)
+{
+    if (state_ == arena::RoundState::playing) {
+        std::optional<combat::TargetAttack> intent;
+        if (attacking_) intent = combat::TargetAttack{enemy_handle_, player_handle_, {enemy_, enemy_owner_, tick()}};
+        combat_.step(tick(), player_handle_, aim, intent);
+    }
+    require(script_->post_physics());
+    const auto next = require(script_->round_update(subscription_, frame(restart)));
+    if (next != state_) transitions_.push_back({{"tick", tick()}, {"round", arena::name(next)}});
+    state_ = next;
+}
+
+RetiredArena ArenaRound::retire()
+{
+    const auto pending = script_->pending_timers();
+    require(script_->stop());
+    return {player_handle_, subscription_, pending, script_->pending_timers(), !script_->round_subscription()};
+}
+
+Json ArenaRound::reject_retired(const RetiredArena& previous)
+{
+    const auto stale_handle = motor_.world()->world_transform(previous.actor);
+    const auto stale_callback = script_->round_update(previous.subscription, frame(false));
+    if (stale_handle || stale_callback || !previous.callback_unsubscribed || previous.timers_after_stop != 0
+        || stale_callback.error().code != "E_ARENA_CALLBACK" || previous.subscription.world_epoch == subscription_.world_epoch) {
+        throw ValidationError("E_ARENA_RESTART", setting, "A retired world resource survived the restart");
+    }
+    return {{"previous_epoch", previous.subscription.world_epoch}, {"new_epoch", subscription_.world_epoch},
+        {"old_handle", stale_handle.error().code}, {"old_callback", stale_callback.error().code},
+        {"removed_timers", previous.timers_before_stop}, {"old_timers_remaining", previous.timers_after_stop},
+        {"old_subscription_removed", previous.callback_unsubscribed}};
+}
+
+Json ArenaRound::baseline() const
+{
+    const auto snapshot = frame(false);
+    return {{"world_epoch", subscription_.world_epoch}, {"round", arena::name(state_)}, {"tick", tick()},
+        {"player_health", snapshot.player_health}, {"enemy_health", snapshot.enemy_health},
+        {"player_position", vector(snapshot.player_position)}, {"enemy_position", vector(snapshot.enemy_position)},
+        {"timers", script_->pending_timers()}, {"subscriptions", script_->round_subscription() ? 1 : 0}};
+}
+
+Json ArenaRound::evidence() const
+{
+    auto record = baseline();
+    record["transitions"] = transitions_;
+    record["combat"] = combat_.snapshot();
+    auto paths = Json::array();
+    for (const auto& path : script_->navigation_trace()) {
+        paths.push_back({{"tick", path.tick}, {"status", contracts::navigation::name(path.status)},
+            {"start", vector(path.start)}, {"goal", vector(path.goal)}, {"grid_revision", path.grid_revision}});
+    }
+    record["navigation"] = std::move(paths);
+    return record;
+}
+
+}

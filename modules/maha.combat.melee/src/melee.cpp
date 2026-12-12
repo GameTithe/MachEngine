@@ -166,7 +166,8 @@ Result<void> Melee::replace_rules(std::string_view source, std::uint64_t revisio
     return {};
 }
 
-Result<std::vector<Event>> Melee::step(std::uint64_t fixed_tick, std::span<const AttackRequest> requests)
+Result<std::vector<Event>> Melee::step(std::uint64_t fixed_tick, std::span<const AttackRequest> requests,
+    std::span<const TargetAttack> targeted)
 {
     auto& session = *session_;
     const auto& rules = session.rules;
@@ -178,22 +179,44 @@ Result<std::vector<Event>> Melee::step(std::uint64_t fixed_tick, std::span<const
     auto staged = session.fighters;
     std::vector<std::optional<Vec3>> presses(staged.size());
     std::vector<bool> received(staged.size());
-    for (const auto& request : requests) {
-        const auto found = std::ranges::find(staged, request.attacker, &Fighter::handle);
-        if (found == staged.end() || !session.world.world_transform(request.attacker)) {
+    const auto accept = [&](Handle attacker, const contracts::IntentOwner& owner) -> Result<std::size_t> {
+        const auto found = std::ranges::find(staged, attacker, &Fighter::handle);
+        if (found == staged.end() || !session.world.world_transform(attacker)) {
             return std::unexpected(fail("E_COMBAT_STALE", "Attack refers to a stale or unknown world handle"));
         }
         const auto index = static_cast<std::size_t>(found - staged.begin());
-        const auto& owner = request.aim.owner;
         if (received[index] || owner.tick != fixed_tick || owner.player != found->authored.entity
             || !found->authored.controller || owner.provider != found->authored.controller) {
             return std::unexpected(fail("E_COMBAT_AUTHORITY", "Attack aim does not belong to the controlled actor and current tick"));
         }
         received[index] = true;
+        return index;
+    };
+    for (const auto& request : requests) {
+        const auto index = accept(request.attacker, request.aim.owner);
+        if (!index) return std::unexpected(index.error());
         if (request.aim.attack_requested) {
             auto heading = direction(request.aim);
             if (!heading) return std::unexpected(std::move(heading.error()));
-            presses[index] = *heading;
+            presses[*index] = *heading;
+        }
+    }
+    for (const auto& request : targeted) {
+        const auto index = accept(request.attacker, request.owner);
+        if (!index) return std::unexpected(index.error());
+        const auto target = std::ranges::find(staged, request.target, &Fighter::handle);
+        const auto target_transform = session.world.world_transform(request.target);
+        if (target == staged.end() || !target_transform) {
+            return std::unexpected(fail("E_COMBAT_STALE", "Targeted attack refers to a stale or unknown target"));
+        }
+        const auto source_transform = session.world.world_transform(request.attacker);
+        if (!source_transform) return std::unexpected(source_transform.error());
+        const auto delta_x = target_transform->rows[3][0] - source_transform->rows[3][0];
+        const auto delta_y = target_transform->rows[3][1] - source_transform->rows[3][1];
+        const auto distance = std::hypot(delta_x, delta_y);
+        if (!std::isfinite(distance)) return std::unexpected(fail("E_COMBAT_AIM", "Targeted attack requires a finite heading"));
+        if (distance >= 1e-6 && target->health) {
+            presses[*index] = Vec3{delta_x / distance, delta_y / distance, 0};
         }
     }
 
