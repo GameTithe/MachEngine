@@ -390,6 +390,11 @@ if(BUILD_TESTING)
                 "-DMAHA_CLI=$<TARGET_FILE:maha>" "-DASSETCOOK=$<TARGET_FILE:assetcook>"
                 "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/arena_rounds.cmake")
             set_tests_properties(luau_arena_rounds PROPERTIES TIMEOUT 540)
+            add_test(NAME profile_transitions COMMAND "${CMAKE_COMMAND}"
+                "-DMAHA_CLI=$<TARGET_FILE:maha>" "-DASSETCOOK=$<TARGET_FILE:assetcook>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/profile_transitions.cmake")
+            set_tests_properties(profile_transitions PROPERTIES TIMEOUT 1740 RUN_SERIAL TRUE
+                ENVIRONMENT "CMAKE_BUILD_PARALLEL_LEVEL=3")
         endif()
         add_executable(luau_tests tests/luau_tests.cpp)
         target_link_libraries(luau_tests PRIVATE maha_script)
