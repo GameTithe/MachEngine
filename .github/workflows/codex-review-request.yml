@@ -1,0 +1,76 @@
+name: Request Codex reviews
+
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review, synchronize]
+  issue_comment:
+    types: [created, edited]
+  pull_request_review_comment:
+    types: [created, edited]
+
+permissions: {}
+
+jobs:
+  request-review:
+    if: >-
+      (github.event_name == 'pull_request_target' && !github.event.pull_request.draft) ||
+      (github.event.comment.user.type == 'User' &&
+       github.event.sender.id == github.event.comment.user.id &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+       (github.event.issue.pull_request ||
+        github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      pull-requests: write
+    concurrency:
+      group: codex-request-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event.comment.id || github.event.pull_request.head.sha }}
+    steps:
+      - name: Request review through the installed Codex app
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { comment, changes, issue, pull_request: eventPull } = context.payload;
+            const directRequest = /^\s*@codex\s+review\b/im;
+            const reviewTag = /^\s*(?:(?:\*\*|[-*]\s+)?\[(?:important|recommand)\]|@codex\s*$)/im;
+            if (comment && (directRequest.test(comment.body) || !reviewTag.test(comment.body) ||
+                reviewTag.test(changes?.body?.from ?? ''))) return;
+
+            const number = eventPull?.number ?? issue.number;
+            const target = { ...context.repo, pull_number: number };
+            const issueTarget = { ...context.repo, issue_number: number };
+            const getPull = async () => (await github.rest.pulls.get(target)).data;
+
+            // Give the connector's automatic review a chance to start.
+            if (!comment) await new Promise(resolve => setTimeout(resolve, 15_000));
+            const pull = await getPull();
+            if (pull.state !== 'open' || pull.draft ||
+                (!comment && pull.head.sha !== eventPull.head.sha)) return;
+
+            const comments = await github.paginate(github.rest.issues.listComments, { ...issueTarget, per_page: 100 });
+            const marker = '<!-- machengine-codex-review-request:' + pull.head.sha + ':' +
+              (comment?.id ?? 'automatic') + ' -->';
+            const alreadyRequested = comments.some(entry => entry.user?.login === 'github-actions[bot]' &&
+              entry.body?.includes(marker));
+            if (alreadyRequested) return;
+
+            if (!comment) {
+              const summary = comments.findLast(entry => entry.user?.id === 199175422 &&
+                entry.body?.startsWith('<!-- codex-pull-request-review-summary -->'));
+              const state = summary?.body.match(/^<!-- codex-review-state:v1 (\{[^\r\n]+\}) -->\r?$/m);
+              const review = state ? JSON.parse(state[1])?.code_review : null;
+              if (review?.commit_sha === pull.head.sha &&
+                  ['queued', 'pending', 'running', 'completed'].includes(review.status)) return;
+            }
+
+            const latest = await getPull();
+            if (latest.state !== 'open' || latest.draft || latest.head.sha !== pull.head.sha ||
+                latest.base.ref !== pull.base.ref) return;
+
+            const request = comment ?
+              '@codex review the current changes and check the concern raised in ' + comment.html_url :
+              '@codex review';
+            await github.rest.issues.createComment({
+              ...issueTarget,
+              body: request + '\n\n' + marker,
+            });
