@@ -1,0 +1,311 @@
+{
+  "schema_version": 1,
+  "camera": {
+    "eye": [
+      -5,
+      0,
+      3
+    ],
+    "direction": [
+      1,
+      0,
+      -0.2
+    ],
+    "up": [
+      0,
+      0,
+      1
+    ],
+    "fov_degrees": 60,
+    "near": 0.1,
+    "far": 200
+  },
+  "entities": [
+    {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "parent": null,
+      "components": {
+        "transform": {
+          "translation": [
+            4,
+            2,
+            3
+          ],
+          "rotation": [
+            0,
+            0,
+            0.7071067811865476,
+            0.7071067811865476
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "collider": {
+          "layer": "WorldStatic",
+          "local_offset": [
+            1,
+            0,
+            0
+          ],
+          "is_trigger": false,
+          "shape": "box",
+          "half_extents": [
+            1,
+            0.25,
+            0.5
+          ]
+        }
+      }
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000002",
+      "parent": null,
+      "components": {
+        "transform": {
+          "translation": [
+            2,
+            3,
+            3
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "collider": {
+          "layer": "Trigger",
+          "local_offset": [
+            0,
+            0,
+            0
+          ],
+          "is_trigger": true,
+          "shape": "sphere",
+          "radius": 0.25
+        }
+      }
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000003",
+      "parent": null,
+      "components": {
+        "transform": {
+          "translation": [
+            6,
+            3,
+            3
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "collider": {
+          "layer": "WorldDynamic",
+          "local_offset": [
+            0,
+            0,
+            0
+          ],
+          "is_trigger": false,
+          "shape": "sphere",
+          "radius": 0.5
+        }
+      }
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000010",
+      "parent": null,
+      "components": {
+        "transform": {
+          "translation": [
+            0,
+            10,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "collider": {
+          "layer": "Character",
+          "local_offset": [
+            0,
+            0,
+            0.8
+          ],
+          "is_trigger": false,
+          "shape": "capsule",
+          "radius": 0.3,
+          "total_height": 1.6
+        }
+      }
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000009",
+      "parent": null,
+      "components": {
+        "transform": {
+          "translation": [
+            0,
+            10,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "collider": {
+          "layer": "Character",
+          "local_offset": [
+            0,
+            0,
+            0.8
+          ],
+          "is_trigger": false,
+          "shape": "capsule",
+          "radius": 0.3,
+          "total_height": 1.6
+        }
+      }
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000011",
+      "parent": "10000000-0000-4000-8000-000000000010",
+      "components": {
+        "transform": {
+          "translation": [
+            0.2,
+            0,
+            0.8
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "collider": {
+          "layer": "Hurtbox",
+          "local_offset": [
+            0,
+            0,
+            0
+          ],
+          "is_trigger": true,
+          "shape": "sphere",
+          "radius": 0.25
+        }
+      }
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000012",
+      "parent": "10000000-0000-4000-8000-000000000009",
+      "components": {
+        "transform": {
+          "translation": [
+            -0.2,
+            0,
+            0.8
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "collider": {
+          "layer": "Hurtbox",
+          "local_offset": [
+            0,
+            0,
+            0
+          ],
+          "is_trigger": true,
+          "shape": "sphere",
+          "radius": 0.25
+        }
+      }
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000013",
+      "parent": "10000000-0000-4000-8000-000000000009",
+      "components": {
+        "transform": {
+          "translation": [
+            0,
+            0.2,
+            0.8
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "collider": {
+          "layer": "Hurtbox",
+          "local_offset": [
+            0,
+            0,
+            0
+          ],
+          "is_trigger": true,
+          "shape": "sphere",
+          "radius": 0.25
+        }
+      }
+    }
+  ]
+}
