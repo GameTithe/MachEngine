@@ -1,0 +1,86 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "windows-x64",
+      "hidden": true,
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/out/build/${presetName}"
+    },
+    {
+      "name": "windows-development",
+      "inherits": "windows-x64",
+      "cacheVariables": {
+        "BUILD_TESTING": "OFF"
+      }
+    },
+    {
+      "name": "windows-build-test",
+      "inherits": "windows-x64",
+      "cacheVariables": {
+        "BUILD_TESTING": "ON"
+      }
+    },
+    {
+      "name": "windows-shipping",
+      "inherits": "windows-x64",
+      "cacheVariables": {
+        "BUILD_TESTING": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "windows-development",
+      "configurePreset": "windows-development",
+      "configuration": "Debug"
+    },
+    {
+      "name": "windows-build-test",
+      "configurePreset": "windows-build-test",
+      "configuration": "Debug"
+    },
+    {
+      "name": "windows-shipping",
+      "configurePreset": "windows-shipping",
+      "configuration": "Release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "windows-build-test",
+      "configurePreset": "windows-build-test",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    }
+  ],
+  "workflowPresets": [
+    {
+      "name": "windows-build-test",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "windows-build-test"
+        },
+        {
+          "type": "build",
+          "name": "windows-build-test"
+        },
+        {
+          "type": "test",
+          "name": "windows-build-test"
+        }
+      ]
+    }
+  ]
+}

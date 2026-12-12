@@ -1,0 +1,457 @@
+#include "engine/commands/journal.hpp"
+
+#include <algorithm>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <map>
+#include <optional>
+#include <set>
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <Windows.h>
+
+#include "engine/modules/resolver.hpp"
+
+namespace maha::commands {
+namespace {
+
+namespace fs = std::filesystem;
+using modules::DocumentKind;
+using modules::ValidationError;
+using modules::sha256;
+
+std::string path_text(const fs::path& path)
+{
+    const auto bytes = path.generic_u8string();
+    return {bytes.begin(), bytes.end()};
+}
+
+struct Workspace {
+    fs::path project;
+    fs::path lock;
+    fs::path state;
+    fs::path pending;
+    fs::path metadata;
+
+    explicit Workspace(const fs::path& root)
+        : project(root / "project.maha.json"), lock(root / "modules.lock.json"),
+          state(root / ".maha" / "revision.json"), pending(root / ".maha" / "pending.json"), metadata(root / ".maha") {}
+};
+
+class ProjectLease {
+public:
+    explicit ProjectLease(const Workspace& workspace)
+    {
+        if (!fs::is_directory(workspace.project.parent_path())) {
+            throw ValidationError("E_PROJECT", path_text(workspace.project), "Project directory does not exist");
+        }
+        fs::create_directory(workspace.metadata);
+        const DWORD attributes = GetFileAttributesW(workspace.metadata.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+            (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            throw ValidationError("E_JOURNAL", path_text(workspace.metadata), "Transaction metadata is not a local directory");
+        }
+        const auto path = workspace.metadata / "lease";
+        handle_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (handle_ == INVALID_HANDLE_VALUE) {
+            const DWORD error = GetLastError();
+            throw ValidationError(error == ERROR_SHARING_VIOLATION ? "E_BUSY" : "E_JOURNAL", path_text(path),
+                "Cannot acquire the project transaction lease, Windows error " + std::to_string(error));
+        }
+    }
+
+    ~ProjectLease() { CloseHandle(handle_); }
+    ProjectLease(const ProjectLease&) = delete;
+    ProjectLease& operator=(const ProjectLease&) = delete;
+
+private:
+    HANDLE handle_;
+};
+
+std::string serialized(const Json& value)
+{
+    return value.dump(2) + '\n';
+}
+
+std::string read_bytes(const fs::path& path)
+{
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        throw ValidationError("E_FILE_READ", path_text(path), "Cannot open file");
+    }
+    std::string contents{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+    if (stream.bad()) {
+        throw ValidationError("E_FILE_READ", path_text(path), "Cannot read file");
+    }
+    return contents;
+}
+
+Json parse_metadata(std::string_view contents, const fs::path& path)
+{
+    Json value = Json::parse(contents, nullptr, false);
+    if (!value.is_object()) {
+        throw ValidationError("E_JOURNAL", path_text(path), "Invalid transaction metadata");
+    }
+    return value;
+}
+
+std::uint64_t revision_of(const Json& state)
+{
+    return state.at("revision").get<std::uint64_t>();
+}
+
+Json read_state(const Workspace& workspace)
+{
+    if (!fs::exists(workspace.state)) {
+        return {{"schema_version", 1}, {"revision", std::uint64_t{0}}, {"requests", Json::object()}};
+    }
+    const auto state = parse_metadata(read_bytes(workspace.state), workspace.state);
+    if (state.value("schema_version", 0) != 1 || !state.contains("requests") || !state["requests"].is_object() ||
+        !state.contains("revision") || !state["revision"].is_number_unsigned()) {
+        throw ValidationError("E_JOURNAL", path_text(workspace.state), "Invalid revision state");
+    }
+    return state;
+}
+
+void restore(const fs::path& path, const Json& image)
+{
+    if (image.is_null()) {
+        if (!DeleteFileW(path.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) {
+            throw ValidationError("E_JOURNAL", path_text(path), "Cannot remove file left by interrupted transaction");
+        }
+        return;
+    }
+    const auto& expected = image.get_ref<const std::string&>();
+    if (!fs::exists(path) || read_bytes(path) != expected) {
+        modules::replace_file_atomically(path, expected);
+    }
+}
+
+void remove_pending(const Workspace& workspace)
+{
+    if (!DeleteFileW(workspace.pending.c_str())) {
+        throw ValidationError("E_JOURNAL", path_text(workspace.pending), "Cannot remove recovered transaction marker");
+    }
+}
+
+Json recover(const Workspace& workspace)
+{
+    const auto state = read_state(workspace);
+    if (!fs::exists(workspace.pending)) {
+        return state;
+    }
+
+    try {
+        const auto pending = parse_metadata(read_bytes(workspace.pending), workspace.pending);
+        const auto request_id = pending.at("request_id").get<std::string>();
+        const auto& requests = state.at("requests");
+        const auto& receipt = pending.at("receipt");
+        const auto base = pending.at("base_revision").get<std::uint64_t>();
+        const auto revision = revision_of(state);
+        // The atomic revision write decides which image to restore after a crash.
+        const bool committed = revision == base + 1 && requests.contains(request_id) && requests.at(request_id) == receipt;
+        const bool incomplete = revision == base && !requests.contains(request_id);
+        if (pending.value("schema_version", 0) != 1 || base == std::numeric_limits<std::uint64_t>::max() || (!committed && !incomplete)) {
+            throw ValidationError("E_JOURNAL", path_text(workspace.pending), "Pending transaction disagrees with the recorded revision");
+        }
+
+        const auto& image = pending.at(committed ? "after" : "before");
+        const auto& project_image = image.at("project");
+        const auto& lock_image = image.at("lock");
+        modules::parse_document(project_image.get_ref<const std::string&>(), DocumentKind::project, path_text(workspace.pending));
+        if (!lock_image.is_null()) {
+            modules::parse_document(lock_image.get_ref<const std::string&>(), DocumentKind::lock, path_text(workspace.pending));
+        }
+        restore(workspace.project, project_image);
+        restore(workspace.lock, lock_image);
+        remove_pending(workspace);
+    } catch (const Json::exception& error) {
+        throw ValidationError("E_JOURNAL", path_text(workspace.pending), error.what());
+    }
+    return state;
+}
+
+struct ActiveProject {
+    Json value;
+    std::string bytes;
+};
+
+ActiveProject read_project(const Workspace& workspace)
+{
+    auto bytes = read_bytes(workspace.project);
+    auto value = modules::parse_document(bytes, DocumentKind::project, path_text(workspace.project));
+    return {std::move(value), std::move(bytes)};
+}
+
+std::optional<std::string> read_existing_lock(const Workspace& workspace)
+{
+    if (!fs::exists(workspace.lock)) {
+        return std::nullopt;
+    }
+    auto bytes = read_bytes(workspace.lock);
+    modules::parse_document(bytes, DocumentKind::lock, path_text(workspace.lock));
+    return bytes;
+}
+
+Json binding_changes(const Json& before, const Json& after)
+{
+    std::set<std::string> slots;
+    for (const auto& [slot, provider] : before.items()) {
+        slots.insert(slot);
+    }
+    for (const auto& [slot, provider] : after.items()) {
+        slots.insert(slot);
+    }
+    Json changes = Json::array();
+    for (const auto& slot : slots) {
+        const auto from = before.contains(slot) ? before.at(slot) : Json(nullptr);
+        const auto to = after.contains(slot) ? after.at(slot) : Json(nullptr);
+        if (from != to) {
+            changes.push_back({{"slot", slot}, {"from", from}, {"to", to}});
+        }
+    }
+    return changes;
+}
+
+std::set<std::string> module_ids(const Json& lock)
+{
+    return lock.at("activation_order").get<std::set<std::string>>();
+}
+
+std::map<std::string, std::pair<std::string, std::string>> native_packages(const Json& lock)
+{
+    std::map<std::string, std::pair<std::string, std::string>> packages;
+    for (const auto& module : lock.at("modules")) {
+        if (module.at("kind") == "native") {
+            packages.emplace(module.at("id").get<std::string>(),
+                std::pair{module.at("version").get<std::string>(), module.at("content_sha256").get<std::string>()});
+        }
+    }
+    return packages;
+}
+
+std::set<std::string> difference(const std::set<std::string>& lhs, const std::set<std::string>& rhs)
+{
+    std::set<std::string> values;
+    std::ranges::set_difference(lhs, rhs, std::inserter(values, values.end()));
+    return values;
+}
+
+void check_authored_settings(const Json& value, const std::set<std::string>& removed, const std::string& location)
+{
+    if (value.is_string() && removed.contains(value.get_ref<const std::string&>())) {
+        throw ValidationError("E_MODULE_REFERENCED", location, "Project settings still reference a removed module");
+    }
+    if (value.is_structured()) {
+        for (const auto& [key, child] : value.items()) {
+            const auto child_location = location + '/' + key;
+            if (value.is_object() && removed.contains(key)) {
+                throw ValidationError("E_MODULE_REFERENCED", child_location, "Project settings still reference a removed module");
+            }
+            check_authored_settings(child, removed, child_location);
+        }
+    }
+}
+
+std::string plan_hash(Json plan)
+{
+    plan.erase("plan_sha256");
+    return sha256(plan.dump());
+}
+
+Json make_plan(const ActiveProject& active, const Json& candidate, std::uint64_t revision,
+    const Json& old_lock, const Json& new_lock)
+{
+    const auto& current = active.value;
+    if (current.at("project_id") != candidate.at("project_id")) {
+        throw ValidationError("E_PLAN_PROJECT", "/project_id", "Change cannot alter the project identity");
+    }
+    const auto old_ids = module_ids(old_lock);
+    const auto new_ids = module_ids(new_lock);
+    const auto added = difference(new_ids, old_ids);
+    const auto removed = difference(old_ids, new_ids);
+    if (!removed.empty()) {
+        check_authored_settings(current.at("settings"), removed, "/settings");
+        check_authored_settings(candidate.at("settings"), removed, "/candidate/settings");
+    }
+
+    const auto old_project = sha256(active.bytes);
+    const auto new_project = sha256(serialized(candidate));
+    const auto candidate_lock = sha256(serialized(new_lock));
+    const auto identity = sha256(std::to_string(revision) + ':' + old_project + ':' + new_project + ':' + candidate_lock);
+    const bool rebuild = native_packages(old_lock) != native_packages(new_lock);
+    Json required_actions = {"resolve exact module graph", "validate project references"};
+    if (rebuild) {
+        required_actions.push_back("build the selected native closure");
+    }
+    required_actions.push_back("apply and restart session");
+    Json plan{{"schema_version", 1}, {"status", "ready"}, {"plan_id", identity}, {"base_revision", revision},
+        {"base_profile", current.at("preset").at("id")}, {"target_profile", candidate.at("preset").at("id")},
+        {"base_profile_sha256", old_project}, {"candidate_profile_sha256", new_project}, {"candidate_lock_sha256", candidate_lock},
+        {"candidate", candidate}, {"binding_changes", binding_changes(current.at("bindings"), candidate.at("bindings"))},
+        {"added_modules", added}, {"removed_modules", removed}, {"minimum_reload_class_at_phase2", rebuild ? "rebuild" : "session"},
+        {"required_actions", required_actions}};
+    plan["plan_sha256"] = plan_hash(plan);
+    return plan;
+}
+
+Json base_lock(const std::optional<std::string>& old_lock, const ActiveProject& active,
+    const modules::Catalog& catalog, const Workspace& workspace)
+{
+    return old_lock ? parse_metadata(*old_lock, workspace.lock) : modules::resolve(catalog, active.value);
+}
+
+} // namespace
+
+ProjectSnapshot snapshot_project(const fs::path& project_dir)
+{
+    const Workspace workspace(project_dir);
+    const ProjectLease lease(workspace);
+    const auto revision = revision_of(recover(workspace));
+    return {modules::read_document(workspace.project, DocumentKind::project), revision};
+}
+
+Json read_active_project(const fs::path& project_dir)
+{
+    return snapshot_project(project_dir).document;
+}
+
+std::uint64_t project_revision(const fs::path& project_dir)
+{
+    const Workspace workspace(project_dir);
+    const ProjectLease lease(workspace);
+    return revision_of(recover(workspace));
+}
+
+Json resolve_active_project(const fs::path& project_dir, const modules::Catalog& catalog, bool publish_lock,
+    std::uint64_t* revision)
+{
+    const Workspace workspace(project_dir);
+    const ProjectLease lease(workspace);
+    const auto active_revision = revision_of(recover(workspace));
+    const auto active = modules::read_document(workspace.project, DocumentKind::project);
+    const auto lock = modules::resolve(catalog, active);
+    if (publish_lock) {
+        modules::write_lock(workspace.lock, lock);
+    }
+    if (revision) {
+        *revision = active_revision;
+    }
+    return lock;
+}
+
+void publish_build_receipt(const fs::path& project_dir, const modules::Catalog& catalog,
+    std::string_view expected_lock_sha256, const Json& receipt)
+{
+    const Workspace workspace(project_dir);
+    const ProjectLease lease(workspace);
+    const auto active_revision = revision_of(recover(workspace));
+    const auto path = workspace.metadata / "build.json";
+    const auto receipt_revision = receipt.find("revision");
+    const auto receipt_digest = receipt.find("lock_sha256");
+    const bool revision_matches = receipt_revision != receipt.end() && receipt_revision->is_number_integer() &&
+        (receipt_revision->is_number_unsigned() || receipt_revision->get<std::int64_t>() >= 0) &&
+        receipt_revision->get<std::uint64_t>() == active_revision;
+    if (!revision_matches || receipt_digest == receipt.end() || !receipt_digest->is_string() ||
+        receipt_digest->get_ref<const std::string&>() != expected_lock_sha256) {
+        throw ValidationError("E_BUILD_STALE", path_text(path), "Build receipt does not match the current project revision and build input");
+    }
+
+    Json current_lock;
+    try {
+        const auto active = modules::read_document(workspace.project, DocumentKind::project);
+        current_lock = modules::resolve(catalog, active);
+    } catch (const ValidationError& error) {
+        throw ValidationError("E_BUILD_STALE", path_text(path), "Current project no longer resolves: " + std::string(error.what()));
+    }
+    if (sha256(current_lock.dump()) != expected_lock_sha256) {
+        throw ValidationError("E_BUILD_STALE", path_text(path), "Project or selected package content changed while building");
+    }
+    modules::replace_file_atomically(path, serialized(receipt));
+}
+
+Json plan_change(const fs::path& project_dir, const Json& candidate, const modules::Catalog& catalog)
+{
+    const Workspace workspace(project_dir);
+    const ProjectLease lease(workspace);
+    const auto revision = revision_of(recover(workspace));
+    const auto active = read_project(workspace);
+    const auto lock = base_lock(read_existing_lock(workspace), active, catalog, workspace);
+    return make_plan(active, candidate, revision, lock, modules::resolve(catalog, candidate));
+}
+
+Json apply_change(const fs::path& project_dir, const Json& plan, std::string_view request_id,
+    const modules::Catalog& catalog, CheckpointHook checkpoint)
+{
+    if (request_id.empty()) {
+        throw ValidationError("E_REQUEST_ID", "/request_id", "Request ID is required");
+    }
+    modules::validate_document(plan, DocumentKind::plan, "change.plan.json");
+    const auto payload_hash = plan_hash(plan);
+    if (plan.at("plan_sha256") != payload_hash) {
+        throw ValidationError("E_PLAN_HASH", "/plan_sha256", "Plan hash does not match its payload");
+    }
+
+    const Workspace workspace(project_dir);
+    const ProjectLease lease(workspace);
+    auto state = recover(workspace);
+    auto& requests = state.at("requests");
+    const std::string id(request_id);
+    if (const auto previous = requests.find(id); previous != requests.end()) {
+        if (previous->value("payload_sha256", "") != payload_hash) {
+            throw ValidationError("E_REQUEST_REUSED", "/request_id", "Request ID already recorded for a different plan");
+        }
+        return previous->at("reply");
+    }
+
+    const auto base_revision = revision_of(state);
+    const auto active = read_project(workspace);
+    if (plan.at("base_revision") != base_revision || plan.at("base_profile_sha256") != sha256(active.bytes)) {
+        throw ValidationError("E_STALE_REVISION", "/base_revision", "Project revision or original content changed after planning");
+    }
+    if (base_revision == std::numeric_limits<std::uint64_t>::max()) {
+        throw ValidationError("E_JOURNAL", path_text(workspace.state), "Project revision limit reached");
+    }
+    const auto& candidate = plan.at("candidate");
+    const auto new_lock = modules::resolve(catalog, candidate);
+    modules::validate_document(new_lock, DocumentKind::lock);
+    const auto old_lock = read_existing_lock(workspace);
+    if (plan != make_plan(active, candidate, base_revision, base_lock(old_lock, active, catalog, workspace), new_lock)) {
+        throw ValidationError("E_PLAN_CHANGED", "/plan_sha256", "Candidate validation or the selected package graph changed");
+    }
+
+    const auto project_bytes = serialized(candidate);
+    const auto lock_bytes = serialized(new_lock);
+    const auto committed_revision = base_revision + 1;
+    const Json reply{{"request_id", id}, {"status", "committed"}, {"revision", committed_revision}, {"plan_sha256", payload_hash},
+        {"project_sha256", sha256(project_bytes)}, {"lock_sha256", sha256(lock_bytes)}};
+    const Json receipt{{"payload_sha256", payload_hash}, {"reply", reply}};
+    const Json pending{{"schema_version", 1}, {"request_id", id}, {"base_revision", base_revision}, {"receipt", receipt},
+        {"before", {{"project", active.bytes}, {"lock", old_lock ? Json(*old_lock) : Json(nullptr)}}},
+        {"after", {{"project", project_bytes}, {"lock", lock_bytes}}}};
+
+    modules::replace_file_atomically(workspace.pending, serialized(pending));
+    try {
+        modules::replace_file_atomically(workspace.project, project_bytes);
+        if (checkpoint) {
+            checkpoint(ApplyCheckpoint::project_replaced);
+        }
+        modules::replace_file_atomically(workspace.lock, lock_bytes);
+        state["revision"] = committed_revision;
+        requests[id] = receipt;
+        modules::replace_file_atomically(workspace.state, serialized(state));
+        if (checkpoint) {
+            checkpoint(ApplyCheckpoint::revision_committed);
+        }
+        remove_pending(workspace);
+    } catch (...) {
+        recover(workspace);
+        throw;
+    }
+    return reply;
+}
+
+} // namespace maha::commands
