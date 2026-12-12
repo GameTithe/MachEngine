@@ -100,6 +100,39 @@ test("records usage for an unsupported or refused request", async () => {
     }
 });
 
+test("keeps available response evidence when output is incomplete", async () => {
+    await assert.rejects(proposeChange(request(), async () => Response.json({
+        status: "incomplete", id: "incomplete-response", model: "resolved-model",
+        incomplete_details: { reason: "provider-private-reason" },
+        usage: { input_tokens: 10, output_tokens: -1, other: "provider-private-usage" },
+    }, { headers: { "x-request-id": "incomplete-request" } })), (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.code, "E_PROTOCOL");
+        assert.equal(error.attempt?.response_id, "incomplete-response");
+        assert.equal(error.attempt.request_id, "incomplete-request");
+        assert.equal(error.attempt.model, "resolved-model");
+        assert.deepEqual(error.attempt.usage, { input_tokens: 10 });
+        assert.doesNotMatch(error.message + JSON.stringify(error.attempt), /provider-private-|test-token/);
+        return true;
+    });
+});
+
+test("keeps response evidence when a completed proposal fails validation", async () => {
+    await assert.rejects(proposeChange(request(), async () => complete([{
+        type: "output_text",
+        text: '{"operation":"multiply_movement_speed","multiplier":99,"path":"provider-private-proposal"}',
+    }])), (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.code, "E_PROTOCOL");
+        assert.equal(error.attempt?.response_id, "response-123");
+        assert.equal(error.attempt.request_id, "request-123");
+        assert.equal(error.attempt.model, "test-model-1");
+        assert.deepEqual(error.attempt.usage, { input_tokens: 10, output_tokens: 7 });
+        assert.doesNotMatch(error.message + JSON.stringify(error.attempt), /provider-private-|test-token/);
+        return true;
+    });
+});
+
 test("does not retry auth errors or exhausted quota", async () => {
     for (const [status, expected, detail] of [
         [401, "E_AUTH", {}], [403, "E_AUTH", {}],
@@ -116,6 +149,27 @@ test("does not retry auth errors or exhausted quota", async () => {
             assert.match(error.attempt?.client_request_id ?? "", /^test-1-/);
             assert.equal(error.attempt?.attempts, 1);
             assert.doesNotMatch(error.message + JSON.stringify(error.attempt), /provider-private-error|test-token/);
+            return true;
+        });
+        assert.equal(calls, 1);
+    }
+});
+
+test("distinguishes permanent request errors from network failures without retrying", async () => {
+    for (const [status, code] of [[400, "E_PROTOCOL"], [404, "E_UNSUPPORTED"], [422, "E_PROTOCOL"]] as const) {
+        let calls = 0;
+        await assert.rejects(proposeChange(request(), async () => {
+            ++calls;
+            return Response.json({ error: { message: "provider-private-request" } }, {
+                status, headers: { "x-request-id": "rejected-request", "Retry-After": "0" },
+            });
+        }), (error: unknown) => {
+            assert.ok(error instanceof ProviderError);
+            assert.equal(error.code, code);
+            assert.equal(error.attempt?.attempts, 1);
+            assert.equal(error.attempt.request_id, "rejected-request");
+            assert.equal(error.attempt.request_attempts?.[0].http_status, status);
+            assert.doesNotMatch(error.message + JSON.stringify(error.attempt), /provider-private-|test-token/);
             return true;
         });
         assert.equal(calls, 1);

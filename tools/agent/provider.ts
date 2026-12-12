@@ -22,19 +22,27 @@ type ProviderRequestEvidence = {
     request_id: string | null;
     http_status: number | null;
 };
+type TokenUsage = { input_tokens: number; output_tokens: number };
+type ResponseEvidence = {
+    response_id?: string;
+    model?: string;
+    usage?: Partial<TokenUsage>;
+};
 type ProviderAttempt = {
     provider: "openai";
     task_id?: string;
     request_attempts?: ProviderRequestEvidence[];
     client_request_id: string;
     request_id: string | null;
+    response_id?: string;
     model: string;
+    usage?: Partial<TokenUsage>;
     attempts: number;
     elapsed_ms: number;
 };
 export type ProviderEvidence = ProviderAttempt & {
     response_id: string;
-    usage: { input_tokens: number; output_tokens: number };
+    usage: TokenUsage;
 };
 
 type Request = {
@@ -64,13 +72,28 @@ export function parseChange(value: unknown): ProviderChoice {
     return { operation: value.operation, multiplier: value.multiplier };
 }
 
-function parseResponse(value: unknown) {
-    if (!object(value) || value.status !== "completed" || typeof value.id !== "string"
-        || value.id.length === 0 || typeof value.model !== "string" || value.model.length === 0
-        || !Array.isArray(value.output) || !object(value.usage)
-        || typeof value.usage.input_tokens !== "number" || !Number.isSafeInteger(value.usage.input_tokens)
-        || typeof value.usage.output_tokens !== "number" || !Number.isSafeInteger(value.usage.output_tokens)
-        || value.usage.input_tokens < 0 || value.usage.output_tokens < 0) {
+function tokenCount(value: unknown): value is number {
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function extractResponseEvidence(value: unknown): ResponseEvidence {
+    if (!object(value)) return {};
+    const evidence: ResponseEvidence = {};
+    if (typeof value.id === "string" && value.id) evidence.response_id = value.id;
+    if (typeof value.model === "string" && value.model) evidence.model = value.model;
+    if (object(value.usage)) {
+        const usage: Partial<TokenUsage> = {};
+        if (tokenCount(value.usage.input_tokens)) usage.input_tokens = value.usage.input_tokens;
+        if (tokenCount(value.usage.output_tokens)) usage.output_tokens = value.usage.output_tokens;
+        if (Object.keys(usage).length) evidence.usage = usage;
+    }
+    return evidence;
+}
+
+function parseResponse(value: unknown, evidence: ResponseEvidence) {
+    const { response_id, model, usage } = evidence;
+    if (!object(value) || value.status !== "completed" || !response_id || !model || !Array.isArray(value.output)
+        || usage?.input_tokens === undefined || usage.output_tokens === undefined) {
         throw new ProviderError("E_PROTOCOL", "Provider response is incomplete");
     }
     let text: string | undefined;
@@ -98,8 +121,8 @@ function parseResponse(value: unknown) {
         }
     }
     return {
-        choice: parseChange(change), id: value.id, model: value.model,
-        usage: { input_tokens: value.usage.input_tokens, output_tokens: value.usage.output_tokens },
+        choice: parseChange(change), response_id, model,
+        usage: { input_tokens: usage.input_tokens, output_tokens: usage.output_tokens },
     };
 }
 
@@ -119,6 +142,12 @@ async function responseError(response: Response) {
     }
     if (response.status === 408) {
         return new ProviderError("E_TIMEOUT", "Provider reported a request timeout");
+    }
+    if (response.status === 404) {
+        return new ProviderError("E_UNSUPPORTED", "Provider did not find the requested model or resource");
+    }
+    if (response.status === 400 || response.status === 422) {
+        return new ProviderError("E_PROTOCOL", "Provider rejected the request with HTTP " + response.status);
     }
     return new ProviderError("E_NETWORK", "Provider returned HTTP " + response.status);
 }
@@ -149,11 +178,14 @@ export async function proposeChange(request: Request, fetchImpl: typeof fetch = 
     for (let attempt = 1; attempt <= 2; ++attempt) {
         const clientId = prefix + attempt + "-" + randomUUID();
         const current: ProviderRequestEvidence = { client_request_id: clientId, request_id: null, http_status: null };
+        let responseEvidence: ResponseEvidence = {};
         requestAttempts.push(current);
         const trace = (): ProviderAttempt => ({
             provider: "openai", task_id: request.taskId, request_attempts: requestAttempts,
             client_request_id: clientId, request_id: current.request_id,
-            model: request.model, attempts: attempt, elapsed_ms: Math.round(performance.now() - started),
+            ...responseEvidence,
+            model: responseEvidence.model ?? request.model,
+            attempts: attempt, elapsed_ms: Math.round(performance.now() - started),
         });
         try {
             signal.throwIfAborted();
@@ -201,10 +233,11 @@ export async function proposeChange(request: Request, fetchImpl: typeof fetch = 
                 throw error;
             }
             const payload: unknown = await response.json();
+            responseEvidence = extractResponseEvidence(payload);
             signal.throwIfAborted();
-            const result = parseResponse(payload);
+            const result = parseResponse(payload, responseEvidence);
             const evidence: ProviderEvidence = {
-                ...trace(), response_id: result.id, model: result.model, usage: result.usage,
+                ...trace(), response_id: result.response_id, model: result.model, usage: result.usage,
             };
             return { change: result.choice, evidence };
         } catch (error) {
