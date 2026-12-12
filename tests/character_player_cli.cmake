@@ -45,7 +45,7 @@ if(MAHA_TEST_CAMERA)
         message(FATAL_ERROR "Incompatible aim provider was not diagnosed during resolution.\n${rejected}")
     endif()
     string(JSON camera_preset SET "${camera_preset}" settings character_replay 1
-        "{\"tick\":6,\"key\":\"LEFT\",\"down\":true,\"pixel\":[480,320]}")
+        "{\"tick\":6,\"key\":\"LEFT\",\"down\":true,\"viewport_uv\":[0.5,0.5]}")
     set(preset "${scratch}/camera.preset.json")
     file(WRITE "${preset}" "${camera_preset}\n")
 endif()
@@ -64,6 +64,7 @@ if(MAHA_TEST_CAMERA)
     string(JSON radius GET "${run}" result camera zoom_distance_m)
     string(JSON aim_view_id GET "${run}" result camera aim_view_id)
     string(JSON aim_x GET "${run}" result camera aim_point_m 0)
+    string(JSON aim_y GET "${run}" result camera aim_point_m 1)
     string(JSON aim_z GET "${run}" result camera aim_point_m 2)
     string(JSON attack GET "${run}" result camera attack_requested)
     string(JSON captured GET "${run}" result capture_tick)
@@ -71,7 +72,8 @@ if(MAHA_TEST_CAMERA)
     if(NOT provider STREQUAL "maha.camera.top_down" OR NOT aim_provider STREQUAL "maha.aim.cursor_ground"
        OR NOT view_id EQUAL 6 OR NOT radius EQUAL 12
        OR camera_x LESS -5.51 OR camera_x GREATER -5.49 OR camera_z LESS 11.38 OR camera_z GREATER 11.41
-       OR NOT attack OR NOT aim_view_id EQUAL 5 OR aim_x LESS 0.98 OR aim_x GREATER 1.01 OR aim_z LESS -0.001 OR aim_z GREATER 0.001
+       OR NOT attack OR NOT aim_view_id EQUAL 5 OR aim_x LESS 0.98 OR aim_x GREATER 1.01
+       OR aim_y LESS -0.001 OR aim_y GREATER 0.001 OR aim_z LESS -0.001 OR aim_z GREATER 0.001
        OR NOT captured EQUAL view_id OR NOT snapshot_tick EQUAL view_id OR NOT EXISTS "${frame}")
         message(FATAL_ERROR "The selected camera did not drive the GPU snapshot and recorded ground aim.\n${run}")
     endif()

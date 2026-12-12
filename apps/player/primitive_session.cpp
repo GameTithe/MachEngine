@@ -145,7 +145,7 @@ struct ReplayKey {
     std::uint64_t tick;
     std::string_view key;
     bool down;
-    std::optional<contracts::AxisPair> cursor;
+    std::optional<contracts::AxisPair> cursor_uv;
 };
 
 std::vector<ReplayKey> read_character_replay(const Json& replay)
@@ -169,12 +169,16 @@ std::vector<ReplayKey> read_character_replay(const Json& replay)
         const auto& control = event["key"].get_ref<const std::string&>();
         const bool down = event["down"].get<bool>();
         if (control == "LEFT") {
-            const auto pixel = event.find("pixel");
-            if (event.size() != 4 || pixel == event.end() || !pixel->is_array() || pixel->size() != 2 ||
-                !(*pixel)[0].is_number() || !(*pixel)[1].is_number()) {
-                throw ValidationError("E_INPUT_REPLAY", setting, "Mouse clicks require a two-number pixel coordinate");
+            const auto uv = event.find("viewport_uv");
+            if (event.size() != 4 || uv == event.end() || !uv->is_array() || uv->size() != 2 ||
+                !(*uv)[0].is_number() || !(*uv)[1].is_number()) {
+                throw ValidationError("E_INPUT_REPLAY", setting, "Mouse clicks require two viewport fractions");
             }
-            events.push_back({tick, "LEFT", down, contracts::AxisPair{(*pixel)[0].get<double>(), (*pixel)[1].get<double>()}});
+            const contracts::AxisPair point{(*uv)[0].get<double>(), (*uv)[1].get<double>()};
+            if (!(point.x >= 0 && point.x < 1 && point.y >= 0 && point.y < 1)) {
+                throw ValidationError("E_INPUT_REPLAY", setting, "Mouse click fractions must be within [0, 1)");
+            }
+            events.push_back({tick, "LEFT", down, point});
         } else {
             const auto key = std::ranges::find(character_keys, control, &CharacterKey::name);
             if (event.size() != 3 || key == character_keys.end()) {
@@ -314,6 +318,9 @@ struct CharacterSession {
             details["aim_view_id"] = aim.intent.view_sample_id;
             details["aim_point_m"] = aim.point_m ? vector_json(*aim.point_m) : Json(nullptr);
             details["attack_requested"] = aim.intent.attack_requested;
+            if (frame.cursor) {
+                details["cursor_px"] = Json::array({frame.cursor->pixel.x, frame.cursor->pixel.y});
+            }
         }
 #endif
 #ifdef MAHA_PLAYER_HAS_CAMERA_RAY
@@ -340,8 +347,12 @@ struct CharacterSession {
         if (replay) {
             while (next_event < replay->size() && (*replay)[next_event].tick == tick) {
                 const auto& event = (*replay)[next_event++];
-                require(actions.push(event.cursor ? input::Device::mouse : input::Device::keyboard, event.key, event.down ? 1.0 : 0.0));
-                if (event.cursor) cursor_in_view = record_pointer(*event.cursor, width, height);
+                if (event.cursor_uv) {
+                    require(actions.push(input::Device::mouse, event.key, event.down ? 1.0 : 0.0));
+                    cursor_in_view = record_pointer({event.cursor_uv->x * width, event.cursor_uv->y * height}, width, height);
+                } else {
+                    require(actions.push(input::Device::keyboard, event.key, event.down ? 1.0 : 0.0));
+                }
             }
         } else {
             const bool focused = window && GetForegroundWindow() == window;
