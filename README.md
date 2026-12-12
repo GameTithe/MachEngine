@@ -104,4 +104,6 @@ $assetcook = 'out/build/windows-build-test/tools/assetcook/Debug/assetcook.exe'
 
 `maha.combat.melee`를 선택한 캐릭터 프로젝트는 `settings.combat.actors`에 장면 엔티티 UUID와 체력을 지정합니다. 기본 규칙은 피해 10, 준비 6틱, 공격 판정 4틱, 회복 12틱입니다. `settings.combat.rules`에서 이 값과 공격 거리, 피격 후 무적 틱을 설정합니다. 커스텀 `settings.combat.script`는 공개 Luau 콜백 `combat_update(frame: CombatFrame): CombatDecision`을 내보냅니다. 조준과 Jolt 판정을 거쳐 적용된 공격·피격·사망은 `maha run --json`의 `combat.events`에서 확인할 수 있습니다.
 
+`settings.combat.animation`에 준비된 `asset_id`, `skin`, `attack_clip`을 지정하면 공격이 승인된 틱에 해당 캐릭터의 애니메이션을 시작합니다. 그리기 단계는 같은 스켈레톤과 스킨을 쓰는 해당 캐릭터의 메시를 이 자세로 그립니다.
+
 `luau_melee_combat` CTest는 같은 입력을 30·60·144 FPS의 샘플 순서로 재생합니다. 실제 Player에서 잘못된 스크립트 후보를 거부하고 기존 리비전을 다시 실행한 결과는 빌드 폴더의 `combat-evidence/<실행 ID>/reports/melee_combat.json`에 저장합니다.

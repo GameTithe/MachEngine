@@ -1,18 +1,22 @@
 #pragma once
 
+#include "engine/contracts/render_snapshot.hpp"
 #include "engine/modules/catalog.hpp"
 #include "modules/maha.combat.melee/melee.hpp"
 
 #include <deque>
+#include <filesystem>
 
 namespace maha::runtime {
 
 class CombatSession {
 public:
     CombatSession(world::PlayWorld& world, const physics::QueryWorld& queries, const kernel::Uuid& player,
-        kernel::OwnerToken controller, std::span<const std::string> modules, const modules::Json& config);
+        kernel::OwnerToken controller, std::span<const std::string> modules, const modules::Json& config,
+        const std::filesystem::path& project);
 
     void step(std::uint64_t tick, kernel::Handle actor, const std::optional<contracts::AimIntent>& aim);
+    std::optional<contracts::ActorRenderPose> render_pose() const;
     modules::Json snapshot() const;
 
 private:
@@ -20,6 +24,9 @@ private:
     kernel::Uuid player_;
     std::optional<animation::Animator> visual_;
     std::shared_ptr<const animation::Clip> attack_clip_;
+    std::string skeleton_sha256_;
+    std::size_t skin_{};
+    bool attack_playing_{};
     std::deque<combat::Event> history_;
     std::uint64_t dropped_events_{};
 };

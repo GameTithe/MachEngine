@@ -3,6 +3,7 @@
 #include "engine/kernel/kernel.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -19,6 +20,7 @@ struct DrawInstance {
     std::string mesh;
     kernel::Mat4 world = kernel::Mat4::identity();
     std::array<float, 4> color{1, 1, 1, 1};
+    std::optional<kernel::Uuid> entity;
 };
 
 struct RenderVertex {
@@ -90,12 +92,20 @@ struct RenderPose {
     std::vector<kernel::Mat4> joint_palette;
 };
 
+struct ActorRenderPose {
+    kernel::Uuid entity;
+    std::size_t skin{};
+    std::string skeleton_sha256;
+    std::shared_ptr<const RenderPose> pose;
+};
+
 struct RenderMeshDraw {
     std::shared_ptr<const RenderAsset> asset;
     std::uint32_t primitive{};
     kernel::Mat4 world = kernel::Mat4::identity();
     std::shared_ptr<const RenderPose> pose;
     std::array<float, 4> tint{1, 1, 1, 1};
+    std::optional<kernel::Uuid> entity;
 };
 
 struct RenderSnapshot {

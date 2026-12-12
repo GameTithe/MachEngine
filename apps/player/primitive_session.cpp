@@ -647,7 +647,7 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
             throw ValidationError("E_COMBAT_MODULE", "/settings/combat", "Melee requires an active provider, character, camera and aim");
         }
         melee_session.emplace(*play, *character->motor.queries(), character->player,
-            host.owner_of(character->provider), activated, request.at("combat"));
+            host.owner_of(character->provider), activated, request.at("combat"), project_root);
     }
 #else
     if (request.contains("combat")) {
@@ -715,7 +715,11 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #endif
             auto snapshot = require(play->capture(clock.ticks(), revision,
                 static_cast<double>(display->width) / display->height));
-            assets.append_mesh_draws(snapshot);
+            std::optional<contracts::ActorRenderPose> active_pose;
+#ifdef MAHA_PLAYER_HAS_MELEE
+            if (melee_session) active_pose = melee_session->render_pose();
+#endif
+            assets.append_mesh_draws(snapshot, active_pose ? &*active_pose : nullptr);
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
             if (character && character->camera_view) {
                 snapshot.view_projection = character->camera_view->sample.unjittered_view_projection;
@@ -733,8 +737,11 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                 }
                 auto imported = Json::array();
                 for (const auto& draw : snapshot.mesh_draws) {
-                    imported.push_back({{"content_id", draw.asset->content_id}, {"primitive", draw.primitive},
-                        {"world", draw.world.rows}, {"palette_joints", draw.pose ? draw.pose->joint_palette.size() : 0}});
+                    Json item{{"content_id", draw.asset->content_id}, {"primitive", draw.primitive},
+                        {"world", draw.world.rows}, {"palette_joints", draw.pose ? draw.pose->joint_palette.size() : 0}};
+                    if (draw.entity) item["entity"] = draw.entity->str();
+                    if (draw.pose) item["pose_source"] = active_pose && active_pose->pose == draw.pose ? "animation" : "bind";
+                    imported.push_back(std::move(item));
                 }
                 captured_snapshot = {{"tick", snapshot.tick}, {"world_epoch", snapshot.world_epoch},
                     {"project_revision", snapshot.project_revision}, {"view_projection", snapshot.view_projection.rows},

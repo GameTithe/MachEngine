@@ -1,5 +1,7 @@
 #include "apps/player/combat_session.hpp"
 
+#include "engine/assets/ready.hpp"
+
 #include <algorithm>
 #include <limits>
 #include <utility>
@@ -76,7 +78,8 @@ std::vector<combat::Participant> participants(const Json& data, const kernel::Uu
 }
 
 CombatSession::CombatSession(world::PlayWorld& world, const physics::QueryWorld& queries, const kernel::Uuid& player,
-    kernel::OwnerToken controller, std::span<const std::string> modules, const modules::Json& config)
+    kernel::OwnerToken controller, std::span<const std::string> modules, const modules::Json& config,
+    const std::filesystem::path& project)
     : player_(player)
 {
     fields(config, {"actors", "rules", "script", "animation"});
@@ -89,9 +92,18 @@ CombatSession::CombatSession(world::PlayWorld& world, const physics::QueryWorld&
         script = config.at("script").get_ref<const std::string&>();
     }
     if (config.contains("animation")) {
-        const auto& cooked = config.at("animation");
-        visual_.emplace(require(animation::Rig::from_cooked(cooked)));
-        attack_clip_ = std::make_shared<animation::Clip>(require(animation::Clip::from_cooked(cooked, 0)));
+        const auto& settings = config.at("animation");
+        fields(settings, {"asset_id", "skin", "attack_clip"});
+        if (!settings.contains("asset_id") || !settings.at("asset_id").is_string()) invalid("Melee animation requires a cooked asset ID");
+        const auto id = require(kernel::Uuid::parse(settings.at("asset_id").get<std::string>()));
+        const auto ready = assets::read_ready_asset(project, id);
+        if (!ready) invalid("Melee animation asset is not ready");
+        if (settings.contains("skin")) skin_ = count(settings.at("skin"));
+        const auto attack = settings.contains("attack_clip") ? count(settings.at("attack_clip")) : 0;
+        auto rig = require(animation::Rig::from_cooked(ready->metadata, skin_));
+        skeleton_sha256_ = rig.skeleton_sha256();
+        visual_.emplace(std::move(rig));
+        attack_clip_ = std::make_shared<animation::Clip>(require(animation::Clip::from_cooked(ready->metadata, attack)));
         auto probe = *visual_;
         require(probe.on_event(0, attack_clip_, animation::Playback::once));
         require(probe.sample(0));
@@ -109,12 +121,21 @@ void CombatSession::step(std::uint64_t tick, kernel::Handle actor, const std::op
     if (visual_) require(combat::animate({player_, *visual_, attack_clip_, {}, {}}, events));
     constexpr auto history_limit = 4096;
     for (auto& event : events) {
+        if (event.kind == combat::EventKind::attack_started && event.source == player_) attack_playing_ = true;
         if (history_.size() == history_limit) {
             history_.pop_front();
             ++dropped_events_;
         }
         history_.push_back(std::move(event));
     }
+}
+
+std::optional<contracts::ActorRenderPose> CombatSession::render_pose() const
+{
+    if (!visual_ || !attack_playing_) return std::nullopt;
+    auto pose = require(visual_->sample(melee_->tick()));
+    return contracts::ActorRenderPose{player_, skin_, skeleton_sha256_, std::make_shared<const contracts::RenderPose>(
+        contracts::RenderPose{pose.fixed_tick, std::move(pose.joint_palette)})};
 }
 
 Json CombatSession::snapshot() const
