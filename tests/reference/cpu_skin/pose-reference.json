@@ -1,0 +1,18 @@
+{
+  "bind_position": [0.0, -2.0, 0.0],
+  "tick_30_position": [-0.3535533905932738, -1.8535533905932737, 0.0],
+  "tick_60_position": [-0.5, -1.5, 0.0],
+  "tick_60_socket": [-1.0, -1.0, 0.0],
+  "mesh_node_world": [9.0, -7.0, 8.0],
+  "matrix_only_world": [0.0, 0.0, 3.0],
+  "step_before": 0.0,
+  "step_at_key": 2.0,
+  "step_at_end": 3.0,
+  "rotated_signed_scale_x_to_z": 1.0,
+  "gameplay_events": [
+    {"kind": "attack_started", "tick": 7, "select": true},
+    {"kind": "invulnerability_ended", "tick": 13, "select": false},
+    {"kind": "cooldown_ready", "tick": 41, "select": false},
+    {"kind": "attack_started", "tick": 79, "select": true}
+  ]
+}

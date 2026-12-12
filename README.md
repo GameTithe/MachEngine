@@ -85,7 +85,7 @@ pwsh -File tools/verify-mg1.ps1 -MahaCli $maha -LiveCodex
 
 ## glTF 에셋 가져오기
 
-Windows 개발 빌드에서 `assetcook.exe}`로 프로젝트의 glTF/GLB를 cook합니다. 설정은 기본 PBR이며, 툰을 선택할 때는 [재질 variant 스키마](schemas/material/variants.schema.json)에 맞춘 파일을 지정합니다.
+Windows 개발 빌드에서 `assetcook.exe`로 프로젝트의 glTF/GLB를 cook합니다. 설정은 기본 PBR이며, 툰을 선택할 때는 [재질 variant 스키마](schemas/material/variants.schema.json)에 맞춘 파일을 지정합니다.
 
 ```powershell
 $assetcook = 'out/build/windows-build-test/tools/assetcook/Debug/assetcook.exe'
@@ -94,6 +94,8 @@ $assetcook = 'out/build/windows-build-test/tools/assetcook/Debug/assetcook.exe'
 & $assetcook roundtrip --project 'out/my-project' --scene 'scenes/start.scene.json'
 ```
 
-`--source}`, `--variants}`와 `--scene}` 경로는 프로젝트 루트를 기준으로 합니다. 같은 파일을 다시 cook하거나 파일을 옮긴 뒤 기존 `asset_id}`를 지정하면 프로젝트에 저장된 ID가 유지됩니다. 성공한 cook은 `.maha/assets}`에 에셋 설명, RGBA8 텍스처 mip 및 준비 상태를 저장합니다. 장면의 `mesh_renderer.asset_id}`에는 이 ID를 쓸 수 있으며, `roundtrip}`은 원본을 유지하고 로드·저장·재로드 결과를 새 파일로 기록합니다.
+`--source`, `--variants`와 `--scene` 경로는 프로젝트 루트를 기준으로 합니다. 같은 파일을 다시 cook하거나 파일을 옮긴 뒤 기존 `asset_id`를 지정하면 프로젝트에 저장된 ID가 유지됩니다. 성공한 cook은 `.maha/assets`에 에셋 설명, RGBA8 텍스처 mip 및 준비 상태를 저장합니다. 장면의 `mesh_renderer.asset_id`에는 이 ID를 쓸 수 있으며, `roundtrip`은 원본을 유지하고 로드·저장·재로드 결과를 새 파일로 기록합니다.
 
-`asset_cook}` CTest는 glTF/GLB, 재질과 skin, 실패 시 이전 cook 결과 보존을 검사합니다. 테스트 결과는 해당 빌드 폴더의 `asset-cook-evidence/<실행 ID>/reports/asset_support.json}`에 남습니다.
+`asset_cook` CTest는 glTF/GLB, 재질과 skin, 실패 시 이전 cook 결과 보존을 검사합니다. 테스트 결과는 해당 빌드 폴더의 `asset-cook-evidence/<실행 ID>/reports/asset_support.json`에 남습니다.
+
+`animation_pose_palette` CTest는 cook 결과에서 LINEAR·STEP 클립을 읽어 60 Hz 틱의 관절 팔레트, 스키닝 좌표와 소켓을 검사합니다. [CPU 기준 수치](tests/reference/cpu_skin/pose-reference.json)와 실제 측정값은 해당 빌드 폴더의 `animation-evidence/<실행 ID>/reports/pose_palette.json`에 함께 기록됩니다. `maha.animation`의 `animation.pose` 계약은 고정 틱 게임플레이 이벤트로 클립을 선택하며, 캐릭터의 월드 Transform은 이동 모터가 소유합니다.
