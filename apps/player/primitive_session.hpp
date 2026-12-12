@@ -1,0 +1,12 @@
+#pragma once
+
+#include "engine/modules/catalog.hpp"
+
+#include <span>
+
+namespace maha::runtime {
+
+modules::Json run_primitive(const modules::Json& request, const std::filesystem::path& request_directory,
+                            std::span<const std::string> activated);
+
+}

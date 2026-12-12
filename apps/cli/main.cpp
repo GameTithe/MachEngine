@@ -4,6 +4,7 @@
 #include "engine/kernel/kernel.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <iostream>
 #include <map>
 #include <vector>
@@ -34,6 +35,12 @@ struct Arguments {
                 continue;
             }
             if (value == L"--json") continue;
+            if (value == L"--headless" || value == L"--gpu-debug") {
+                if (!options.emplace(value, L"true").second) {
+                    throw ValidationError("E_ARGUMENT", utf8(value), "Option is repeated");
+                }
+                continue;
+            }
             if (i + 1 == argc || std::wstring_view(argv[i + 1]).starts_with(L"--")) {
                 throw ValidationError("E_ARGUMENT", utf8(value), "Option requires a value");
             }
@@ -138,8 +145,17 @@ Json dispatch(const Arguments& args, Json& revision)
         return result;
     }
     if (command == L"run") {
-        args.check(1, {L"--project"});
-        auto result = run_player(args.required_path(L"--project"), catalog);
+        args.check(1, {L"--project", L"--headless", L"--gpu-debug", L"--ticks", L"--capture"});
+        RunOptions options;
+        options.headless = args.options.contains(L"--headless");
+        options.gpu_debug = args.options.contains(L"--gpu-debug");
+        if (args.options.contains(L"--capture")) options.capture = args.required_path(L"--capture");
+        const auto tick_text = utf8(args.get(L"--ticks", L"0"));
+        const auto parsed = std::from_chars(tick_text.data(), tick_text.data() + tick_text.size(), options.ticks);
+        if (parsed.ec != std::errc{} || parsed.ptr != tick_text.data() + tick_text.size() || options.ticks > 36000) {
+            throw ValidationError("E_ARGUMENT", "--ticks", "Expected an integer from 0 to 36000");
+        }
+        auto result = run_player(args.required_path(L"--project"), catalog, options);
         revision = result.at("revision");
         return result;
     }

@@ -120,6 +120,13 @@ if(WIN32)
         target_compile_definitions(maha_foundation_player PRIVATE MAHA_PLAYER_HAS_LUAU)
         target_link_libraries(maha_foundation_player PRIVATE maha_script)
     endif()
+    if(MahaModule_maha_dscript_dluau IN_LIST maha_selected_native_targets AND
+       MahaModule_maha_drender_dcore IN_LIST maha_selected_native_targets AND
+       MahaModule_maha_drender_ddx12 IN_LIST maha_selected_native_targets)
+        target_sources(maha_foundation_player PRIVATE apps/player/primitive_session.cpp)
+        target_compile_definitions(maha_foundation_player PRIVATE MAHA_PRIMITIVE_PLAYER)
+        target_link_libraries(maha_foundation_player PRIVATE maha_platform_win32 MahaModule_maha_drender_ddx12)
+    endif()
     set_target_properties(maha_foundation_player PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/artifacts/$<CONFIG>"
     )
