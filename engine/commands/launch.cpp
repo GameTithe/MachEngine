@@ -9,11 +9,13 @@
 #include <windows.h>
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <system_error>
 #include <vector>
 
 namespace maha::commands {
@@ -146,6 +148,26 @@ fs::path artifact_path(const fs::path& build_dir, std::string_view configuration
     return build_dir / "artifacts" / build_configuration(configuration) / "maha_foundation_player.exe";
 }
 
+Json primitive_request(const fs::path& root, const ProjectSnapshot& project, const RunOptions& options)
+{
+    const auto local_scene = root / "primitive.scene.json";
+    const auto scene = fs::exists(local_scene) ? local_scene :
+        source_root / "tests" / "fixtures" / "foundation" / "primitive.scene.json";
+    const auto& settings = project.document.at("settings");
+    const auto configured_speed = settings.value("movement_speed", Json(1.0));
+    if (!configured_speed.is_number()) {
+        throw ValidationError("E_SETTINGS", "/settings/movement_speed", "Expected a number");
+    }
+    const auto speed = configured_speed.get<double>();
+    if (!std::isfinite(speed) || speed < 0.01 || speed > 32.0) {
+        throw ValidationError("E_SETTINGS", "/settings/movement_speed", "Expected a number from 0.01 to 32");
+    }
+    Json request{{"scene", path_text(scene)}, {"revision", project.revision}, {"movement_speed", speed},
+                 {"ticks", options.ticks}, {"headless", options.headless}, {"gpu_debug", options.gpu_debug}};
+    if (!options.capture.empty()) request["capture"] = path_text(fs::absolute(options.capture));
+    return request;
+}
+
 }
 
 Json build_player(const fs::path& project, const modules::Catalog& catalog, std::string_view configuration)
@@ -200,14 +222,16 @@ Json build_player(const fs::path& project, const modules::Catalog& catalog, std:
     return receipt;
 }
 
-Json run_player(const fs::path& project, const modules::Catalog& catalog)
+Json run_player(const fs::path& project, const modules::Catalog& catalog, const RunOptions& options)
 {
-    std::uint64_t revision{};
-    const auto lock = resolve_active_project(project, catalog, false, &revision);
+    const auto active = snapshot_project(project);
+    const auto revision = active.revision;
+    const auto lock = modules::resolve(catalog, active.document);
+    const auto lock_sha256 = modules::sha256(lock.dump());
     const auto root = fs::absolute(project);
     const auto receipt_path = root / ".maha" / "build.json";
     const auto receipt = Json::parse(read_all(receipt_path));
-    if (receipt.at("lock_sha256").get<std::string>() != modules::sha256(lock.dump())
+    if (receipt.at("lock_sha256").get<std::string>() != lock_sha256
         || receipt.at("revision").get<std::uint64_t>() != revision) {
         throw ValidationError("E_BUILD_STALE", path_text(receipt_path), "Project or selected package content changed");
     }
@@ -224,14 +248,42 @@ Json run_player(const fs::path& project, const modules::Catalog& catalog)
         throw ValidationError("E_BUILD_STALE", path_text(build_dir), "Build artifact or selected lock changed");
     }
     const auto run_id = kernel::Uuid::generate().str();
+    std::vector<std::wstring> arguments{selected_lock.native()};
+    if (lock.at("project_profile") == "foundation.primitive") {
+        const auto request = primitive_request(root, active, options);
+        const auto request_path = build_dir / ("session-" + run_id + ".json");
+        modules::replace_file_atomically(request_path, request.dump() + '\n');
+        arguments.push_back(request_path.native());
+    } else if (options.ticks || options.gpu_debug || !options.capture.empty()) {
+        throw ValidationError("E_ARGUMENT", "", "Ticks, capture, and GPU debugging require foundation.primitive");
+    }
     const auto log = build_dir / ("run-" + run_id + ".json");
     const auto error_log = build_dir / ("run-" + run_id + ".log");
     std::cerr << "Running the selected Win32 Player\n";
-    require_success(artifact, {selected_lock.native()}, root, log, error_log);
+    require_success(artifact, arguments, root, log, error_log);
     auto result = Json::parse(read_all(log));
+    if (result.contains("api_declarations")) {
+        const auto declarations = build_dir / ("api-" + run_id + ".d.luau");
+        const auto metadata = build_dir / ("api-" + run_id + ".json");
+        const auto& declaration_bytes = result.at("api_declarations").get_ref<const std::string&>();
+        const auto metadata_bytes = result.at("api").dump(2) + '\n';
+        modules::replace_file_atomically(metadata, metadata_bytes);
+        try {
+            modules::replace_file_atomically(declarations, declaration_bytes);
+        } catch (...) {
+            std::error_code ignored;
+            fs::remove(metadata, ignored);
+            throw;
+        }
+        result.erase("api_declarations");
+        result["api_files"] = {{"metadata", path_text(metadata)}, {"types", path_text(declarations)}};
+    }
     result["run_log"] = path_text(log);
     result["run_diagnostics"] = path_text(error_log);
     result["revision"] = revision;
+    result["build_id"] = id;
+    result["engine_build_id"] = receipt.at("engine_build_id");
+    result["lock_sha256"] = lock_sha256;
     return result;
 }
 

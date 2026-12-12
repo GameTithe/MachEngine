@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "maha.script.luau",
+  "version": "0.1.0",
+  "kind": "native",
+  "scope": "runtime",
+  "engine_api": 1,
+  "platforms": [
+    "windows-x64"
+  ],
+  "provides": [
+    {
+      "contract": "script.runtime",
+      "version": 1
+    }
+  ],
+  "requires": [
+    {"contract": "world.read", "version": 1},
+    {"contract": "world.commands", "version": 1}
+  ],
+  "dependencies": [
+    {
+      "id": "maha.world",
+      "version": "0.1.0"
+    }
+  ],
+  "conflicts": [],
+  "schemas": {},
+  "reload": {
+    "configuration": "session",
+    "implementation": "rebuild",
+    "state": "session"
+  },
+  "tests": [
+    "T-M1-09",
+    "T-M1-10"
+  ],
+  "implementation_status": "implemented"
+}

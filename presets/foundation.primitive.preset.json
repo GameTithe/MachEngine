@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "id": "foundation.primitive",
+  "version": "0.1.0",
+  "target": "windows-x64",
+  "modules": [
+    {
+      "id": "maha.world",
+      "version": "0.1.0"
+    },
+    {
+      "id": "maha.assets",
+      "version": "0.1.0"
+    },
+    {
+      "id": "maha.script.luau",
+      "version": "0.1.0"
+    },
+    {
+      "id": "maha.render.dx12",
+      "version": "0.1.0"
+    },
+    {
+      "id": "maha.render.core",
+      "version": "0.1.0"
+    }
+  ],
+  "bindings": {},
+  "settings": {
+    "simulation_hz": 60,
+    "movement_speed": 1,
+    "startup_scene": "fixture.primitive",
+    "view_source": "fixed_fixture_view"
+  },
+  "acceptance_suite": [
+    "T-M1-12"
+  ],
+  "verification": {
+    "status": "unverified",
+    "engine_build_id": null,
+    "graph_sha256": null,
+    "evidence": []
+  }
+}

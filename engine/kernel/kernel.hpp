@@ -44,6 +44,7 @@ public:
     Result<void> validate(Handle handle) const;
     Result<void> destroy(Handle handle);
     void reset();
+    std::uint64_t epoch() const noexcept { return epoch_; }
 private:
     struct Slot {
         std::uint32_t generation{1};
