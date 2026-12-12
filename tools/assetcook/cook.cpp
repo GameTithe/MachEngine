@@ -138,14 +138,18 @@ Json read_record(const AssetCache& cache, std::string_view asset_id)
     return record;
 }
 
-std::string choose_id(const AssetCache& cache, const fs::path& source, const std::optional<std::string>& supplied)
+std::string choose_id(const AssetCache& cache, const fs::path& source, const CookRequest& request)
 {
+    if (request.asset_id && request.initial_asset_id) fail("E_ASSET_ID", source, "Cannot reuse and register an asset UUID together");
+    const auto& supplied = request.asset_id ? request.asset_id : request.initial_asset_id;
     std::optional<std::string> selected;
     if (supplied) {
         const auto parsed = kernel::Uuid::parse(*supplied);
-        if (!parsed) fail("E_ASSET_ID", cache.records, "Expected a valid registered asset UUID");
+        if (!parsed) fail("E_ASSET_ID", cache.records, "Expected a valid asset UUID");
         selected = parsed->str();
-        if (!fs::exists(cache.record(*selected))) fail("E_ASSET_ID", cache.records, "Asset UUID is not registered in this project");
+        const bool registered = fs::exists(cache.record(*selected));
+        if (request.asset_id && !registered) fail("E_ASSET_ID", cache.records, "Asset UUID is not registered in this project");
+        if (request.initial_asset_id && registered) fail("E_ASSET_ID", cache.records, "Initial asset UUID is already registered");
     }
     std::optional<std::string> owner;
     for (const auto& entry : fs::directory_iterator(cache.records)) {
@@ -214,7 +218,7 @@ Json cook(const CookRequest& request)
     const CacheLease lease(cache.directory / "cook.lock");
     const auto source = source_path(cache, request.source);
     const auto relative_source = source.lexically_relative(cache.root);
-    const auto asset_id = choose_id(cache, relative_source, request.asset_id);
+    const auto asset_id = choose_id(cache, relative_source, request);
     const auto source_data = read_file(source, max_source_bytes);
     Json variants{{"schema_version", 1}, {"materials", Json::array()}};
     Json variants_input = nullptr;

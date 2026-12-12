@@ -1,8 +1,14 @@
 #include "engine/commands/project.hpp"
 
 #include "engine/commands/journal.hpp"
+#include "engine/commands/launch.hpp"
 #include "engine/kernel/kernel.hpp"
+#include "engine/modules/player_profile.hpp"
 #include "engine/modules/resolver.hpp"
+
+#ifdef MAHA_PROJECT_SEED_COOKER
+#include "tools/assetcook/cook.hpp"
+#endif
 
 #include <fstream>
 #include <string>
@@ -48,9 +54,9 @@ public:
 
     ~StagedProject()
     {
+        if (path_.empty()) return;
         std::error_code ignored;
-        fs::remove(path_ / project_file, ignored);
-        fs::remove(path_, ignored);
+        fs::remove_all(path_, ignored);
     }
 
     StagedProject(const StagedProject&) = delete;
@@ -64,21 +70,66 @@ public:
         stream.close();
     }
 
-    void publish(const fs::path& directory, bool existing_empty) const
+    const fs::path& path() const { return path_; }
+
+    void publish(const fs::path& directory, bool existing_empty, bool seeded)
     {
-        if (existing_empty) {
-            if (!empty_or_missing(directory)) {
-                throw ValidationError("E_PROJECT_CREATE", utf8_path(directory), "Project directory disappeared");
-            }
-            modules::publish_path_no_replace(path_ / project_file, directory / project_file);
-        } else {
+        if (!existing_empty) {
             modules::publish_path_no_replace(path_, directory);
+            path_.clear();
+            return;
         }
+        if (!empty_or_missing(directory)) {
+            throw ValidationError("E_PROJECT_CREATE", utf8_path(directory), "Project directory disappeared");
+        }
+        if (!seeded) {
+            modules::publish_path_no_replace(path_ / project_file, directory / project_file);
+            return;
+        }
+
+        auto original = path_;
+        original += ".empty";
+        modules::publish_path_no_replace(directory, original);
+        try {
+            if (!empty_or_missing(original)) {
+                throw ValidationError("E_PROJECT_CREATE", utf8_path(original), "Original empty directory disappeared");
+            }
+            modules::publish_path_no_replace(path_, directory);
+            path_.clear();
+        } catch (...) {
+            if (!fs::exists(fs::symlink_status(directory))) {
+                modules::publish_path_no_replace(original, directory);
+            } else {
+                std::error_code ignored;
+                fs::remove(original, ignored);
+            }
+            throw;
+        }
+        std::error_code ignored;
+        fs::remove(original, ignored);
     }
 
 private:
     fs::path path_;
 };
+
+void seed_action_project(const fs::path& project, const Json& manifest)
+{
+#ifdef MAHA_PROJECT_SEED_COOKER
+    const auto seed = fs::u8path(MAHA_SOURCE_ROOT) / "presets" / "arena";
+    const fs::path source = "assets/arena/combatant.gltf";
+    const fs::path variants = "assets/arena/combatant.variants.json";
+    fs::create_directories(project / source.parent_path());
+    fs::copy_file(seed / "arena.scene.json", project / "primitive.scene.json");
+    fs::copy_file(seed / source.filename(), project / source);
+    fs::copy_file(seed / variants.filename(), project / variants);
+    static_cast<void>(assets::cook({.project = project, .source = source, .variants = variants,
+        .initial_asset_id = "74000000-0000-4000-8000-000000000001", .style = "toon"}));
+    validate_action_candidate(project, manifest);
+#else
+    throw ValidationError("E_PROJECT_CREATE", utf8_path(project), "Action starter assets require the development cooker");
+#endif
+}
 
 Json package_summary(const modules::Package& package)
 {
@@ -127,9 +178,11 @@ Json create_project(const fs::path& project_directory, const fs::path& preset_fi
     static_cast<void>(modules::resolve(catalog, manifest));
 
     fs::create_directories(destination.parent_path());
-    const StagedProject staging{destination.parent_path()};
+    StagedProject staging{destination.parent_path()};
     staging.write(manifest);
-    staging.publish(destination, existing_empty);
+    const auto seeded = modules::is_action_profile(preset.at("id").get_ref<const std::string&>());
+    if (seeded) seed_action_project(staging.path(), manifest);
+    staging.publish(destination, existing_empty, seeded);
     return manifest;
 }
 
@@ -159,7 +212,13 @@ Json inspect_module(const modules::Catalog& catalog, std::string_view id)
 
 Json validate_project(const fs::path& project_directory, const modules::Catalog& catalog, std::uint64_t* revision)
 {
-    return resolve_active_project(project_directory, catalog, false, revision);
+    const auto active = snapshot_project(project_directory);
+    auto lock = modules::resolve(catalog, active.document);
+    if (modules::is_action_profile(active.document.at("preset").at("id").get_ref<const std::string&>())) {
+        validate_action_candidate(project_directory, active.document);
+    }
+    if (revision) *revision = active.revision;
+    return lock;
 }
 
 Json resolve_project(const fs::path& project_directory, const modules::Catalog& catalog, std::uint64_t* revision)
