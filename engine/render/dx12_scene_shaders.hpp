@@ -155,22 +155,47 @@ StructuredBuffer<Joint> palette : register(t1);
 RWStructuredBuffer<Vertex> destination : register(u0);
 cbuffer SkinParameters : register(b0) { uint vertex_count; };
 
+float3 unit_or(float3 value, float3 fallback) {
+    float squared_length = dot(value, value);
+    return squared_length > 1e-12 && isfinite(squared_length) ? value * rsqrt(squared_length) : fallback;
+}
+
+float3 tangent_in_plane(float3 value, float3 normal, float3 fallback) {
+    return unit_or(value - normal * dot(value, normal), fallback);
+}
+
+void deform_frame(inout Vertex vertex, row_major float3x3 linear_transform) {
+    float3 column_extent = max(max(abs(linear_transform[0]), abs(linear_transform[1])), abs(linear_transform[2]));
+    float extent = max(max(column_extent.x, column_extent.y), column_extent.z);
+    if (isfinite(extent) && extent > 0) linear_transform /= extent;
+    else linear_transform = 0;
+
+    row_major float3x3 cofactors = float3x3(cross(linear_transform[1], linear_transform[2]),
+        cross(linear_transform[2], linear_transform[0]), cross(linear_transform[0], linear_transform[1]));
+    float det = dot(linear_transform[0], cofactors[0]);
+    float handedness = det < 0 ? -1.0 : 1.0;
+    // Cofactors preserve the area normal even when a singular transform has no inverse.
+    float3 fallback_normal = unit_or(vertex.normal, float3(0, 0, 1));
+    vertex.normal = unit_or(mul(vertex.normal, cofactors) * handedness, fallback_normal);
+    float3 axis = abs(vertex.normal.z) < 0.9 ? float3(0, 0, 1) : float3(0, 1, 0);
+    float3 fallback_tangent = tangent_in_plane(vertex.tangent.xyz, vertex.normal, normalize(cross(axis, vertex.normal)));
+    vertex.tangent.xyz = tangent_in_plane(mul(vertex.tangent.xyz, linear_transform), vertex.normal, fallback_tangent);
+    vertex.tangent.w *= handedness;
+}
+
 [numthreads(64, 1, 1)]
 void skin(uint3 thread_id : SV_DispatchThreadID) {
     if (thread_id.x >= vertex_count) return;
     Vertex vertex = source[thread_id.x];
     float3 position = 0;
-    float3 normal = 0;
-    float3 tangent = 0;
+    row_major float3x3 linear_transform = 0;
     [unroll] for (uint index = 0; index < 4; ++index) {
         row_major float4x4 joint = palette[vertex.joints[index]].transform;
         position += vertex.weights[index] * mul(float4(vertex.position, 1), joint).xyz;
-        normal += vertex.weights[index] * mul(float4(vertex.normal, 0), joint).xyz;
-        tangent += vertex.weights[index] * mul(float4(vertex.tangent.xyz, 0), joint).xyz;
+        linear_transform += vertex.weights[index] * (float3x3)joint;
     }
     vertex.position = position;
-    vertex.normal = normal;
-    vertex.tangent.xyz = tangent;
+    deform_frame(vertex, linear_transform);
     destination[thread_id.x] = vertex;
 }
 )hlsl";
