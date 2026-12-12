@@ -8,13 +8,16 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <system_error>
 #include <vector>
 
@@ -32,6 +35,59 @@ struct CloseHandleDeleter {
     void operator()(void* value) const { if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value); }
 };
 using NativeHandle = std::unique_ptr<void, CloseHandleDeleter>;
+
+std::atomic_bool agent_cancel_requested{};
+
+BOOL WINAPI on_agent_console_control(DWORD control)
+{
+    if (control != CTRL_C_EVENT && control != CTRL_BREAK_EVENT) return FALSE;
+    agent_cancel_requested.store(true, std::memory_order_relaxed);
+    return TRUE;
+}
+
+class AgentConsoleCancellation {
+public:
+    explicit AgentConsoleCancellation(bool enabled)
+    {
+        if (enabled) {
+            agent_cancel_requested.store(false, std::memory_order_relaxed);
+            registered_ = SetConsoleCtrlHandler(on_agent_console_control, TRUE) != FALSE;
+        }
+    }
+
+    ~AgentConsoleCancellation()
+    {
+        if (registered_) SetConsoleCtrlHandler(on_agent_console_control, FALSE);
+    }
+
+    AgentConsoleCancellation(const AgentConsoleCancellation&) = delete;
+    AgentConsoleCancellation& operator=(const AgentConsoleCancellation&) = delete;
+
+private:
+    bool registered_{};
+};
+
+DWORD wait_for_agent(HANDLE process, const fs::path& cancel_file)
+{
+    auto deadline = GetTickCount64() + 180'000;
+    bool cancelling = false;
+    for (;;) {
+        const DWORD result = WaitForSingleObject(process, 100);
+        if (result != WAIT_TIMEOUT) return result;
+        const auto now = GetTickCount64();
+        if (!cancelling && agent_cancel_requested.load(std::memory_order_relaxed)) {
+            NativeHandle request(CreateFileW(cancel_file.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                             CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr));
+            if (request.get() == INVALID_HANDLE_VALUE) {
+                throw ValidationError("E_CANCELLED", "", "Cannot forward the cancellation request to AgentHost");
+            }
+            cancelling = true;
+            deadline = now + 35'000;
+        } else if (now >= deadline) {
+            return result;
+        }
+    }
+}
 
 std::string path_text(const fs::path& path)
 {
@@ -65,21 +121,40 @@ std::wstring quote_argument(std::wstring_view argument)
 }
 
 DWORD run_process(const fs::path& executable, const std::vector<std::wstring>& arguments,
-                  const fs::path& working, const fs::path& log, const fs::path& error_log)
+                  const fs::path& working, const fs::path& log, const fs::path& error_log,
+                  std::optional<std::string_view> agent_input = std::nullopt)
 {
     SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
-    NativeHandle output(CreateFileW(log.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &security, CREATE_NEW,
+    const DWORD output_sharing = FILE_SHARE_READ | (agent_input ? FILE_SHARE_DELETE : 0);
+    NativeHandle output(CreateFileW(log.c_str(), GENERIC_WRITE, output_sharing, &security, CREATE_NEW,
                                    FILE_ATTRIBUTE_NORMAL, nullptr));
-    NativeHandle input(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &security,
-                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    NativeHandle input;
     NativeHandle error_output;
-    if (!error_log.empty()) {
+    if (agent_input) {
+        // File-backed stdin avoids blocking on a child that exits before reading its prompt.
+        const auto prompt = log.parent_path() / "stdin";
+        input.reset(CreateFileW(prompt.c_str(), GENERIC_READ | GENERIC_WRITE, 0, &security, CREATE_NEW,
+                                FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr));
+        error_output.reset(CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &security,
+                                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    } else {
+        input.reset(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &security,
+                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    }
+    if (!agent_input && !error_log.empty()) {
         error_output.reset(CreateFileW(error_log.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &security,
                                        CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
     }
     if (output.get() == INVALID_HANDLE_VALUE || input.get() == INVALID_HANDLE_VALUE
         || error_output.get() == INVALID_HANDLE_VALUE) {
         throw ValidationError("E_IO", path_text(log), "Cannot open process redirection");
+    }
+    if (agent_input) {
+        DWORD written{};
+        if (!WriteFile(input.get(), agent_input->data(), static_cast<DWORD>(agent_input->size()), &written, nullptr)
+            || written != agent_input->size() || !SetFilePointerEx(input.get(), LARGE_INTEGER{}, nullptr, FILE_BEGIN)) {
+            throw ValidationError("E_IO", "", "Cannot prepare AgentHost input");
+        }
     }
     std::wstring line = quote_argument(executable.native());
     for (const auto& argument : arguments) {
@@ -110,17 +185,40 @@ DWORD run_process(const fs::path& executable, const std::vector<std::wstring>& a
     startup.StartupInfo.hStdError = error_output ? error_output.get() : output.get();
     startup.lpAttributeList = attributes;
     PROCESS_INFORMATION process{};
+    const AgentConsoleCancellation console_control(agent_input.has_value());
+    DWORD creation = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
+    NativeHandle job;
+    if (agent_input) {
+        job.reset(CreateJobObjectW(nullptr, nullptr));
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!job || !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+            throw ValidationError("E_PROCESS", "", "Cannot bind AgentHost lifetime to the CLI");
+        }
+        creation |= CREATE_SUSPENDED;
+    }
     if (!CreateProcessW(executable.c_str(), line.data(), nullptr, nullptr, TRUE,
-                        CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+                        creation,
                         nullptr, working.c_str(), &startup.StartupInfo, &process)) {
         throw ValidationError("E_PROCESS", path_text(executable),
                               "Cannot start process, Win32 error " + std::to_string(GetLastError()));
     }
     NativeHandle handle(process.hProcess);
     NativeHandle thread(process.hThread);
+    if (job && (!AssignProcessToJobObject(job.get(), handle.get()) || ResumeThread(thread.get()) == DWORD(-1))) {
+        TerminateProcess(handle.get(), 1);
+        throw ValidationError("E_PROCESS", "", "Cannot start isolated AgentHost process");
+    }
+    const auto wait = agent_input ? wait_for_agent(handle.get(), log.parent_path() / "cancel")
+                                  : WaitForSingleObject(handle.get(), INFINITE);
+    if (wait == WAIT_TIMEOUT) {
+        if (agent_cancel_requested.load(std::memory_order_relaxed)) {
+            throw ValidationError("E_CANCELLED", "", "AgentHost did not finish cancelling within the grace period");
+        }
+        throw ValidationError("E_TIMEOUT", path_text(log), "AgentHost process timed out");
+    }
     DWORD exit_code{};
-    if (WaitForSingleObject(handle.get(), INFINITE) != WAIT_OBJECT_0
-        || !GetExitCodeProcess(handle.get(), &exit_code)) {
+    if (wait != WAIT_OBJECT_0 || !GetExitCodeProcess(handle.get(), &exit_code)) {
         throw ValidationError("E_PROCESS", path_text(executable), "Cannot wait for child exit");
     }
     return exit_code;
@@ -148,6 +246,95 @@ fs::path artifact_path(const fs::path& build_dir, std::string_view configuration
     return build_dir / "artifacts" / build_configuration(configuration) / "maha_foundation_player.exe";
 }
 
+std::string movement_base_sha256(Json project)
+{
+    project.at("settings").erase("movement_speed");
+    return modules::sha256(project.dump());
+}
+
+bool same_native_selection(Json built, Json requested)
+{
+    built.erase("input_sha256");
+    requested.erase("input_sha256");
+    return built == requested;
+}
+
+struct AgentFiles {
+    fs::path directory = fs::temp_directory_path() / ("maha-ask-" + kernel::Uuid::generate().str());
+
+    AgentFiles()
+    {
+        if (!fs::create_directory(directory)) {
+            throw ValidationError("E_IO", "", "Cannot create private AgentHost workspace");
+        }
+    }
+
+    ~AgentFiles()
+    {
+        std::error_code ignored;
+        fs::remove(directory / "stdin", ignored);
+        fs::remove(directory / "reply.json", ignored);
+        fs::remove(directory / "cancel", ignored);
+        fs::remove(directory, ignored);
+    }
+};
+
+[[noreturn]] void reject_agent(const Json& reply, const fs::path& journal)
+{
+    const auto code = reply.find("code");
+    const auto value = code != reply.end() && code->is_string() ? code->get<std::string>() : "";
+    constexpr std::pair<std::string_view, std::string_view> diagnostics[]{
+        {"E_AUTH", "Sign in to Codex with ChatGPT using codex login"},
+        {"E_QUOTA", "Codex ChatGPT usage quota is exhausted"},
+        {"E_RATE", "Codex reported a temporary request limit"},
+        {"E_NETWORK", "Codex did not complete the request"},
+        {"E_PROTOCOL", "Codex did not return a valid proposal"},
+        {"E_CANCELLED", "AgentHost request was cancelled"},
+        {"E_TIMEOUT", "AgentHost request timed out"},
+        {"E_UNSUPPORTED", "AgentHost only supports primitive movement speed changes"},
+        {"E_ARGUMENT", "Expected a request ID and a short movement request"},
+        {"E_PERMISSION", "The selected Player did not authorize this movement change"},
+        {"E_SETTINGS", "The proposed movement value is outside the valid range"},
+        {"E_CANDIDATE", "The Player rejected the proposed movement change"},
+        {"E_REQUEST_REUSED", "This request ID is already in use"},
+        {"E_REQUEST_ID", "Invalid AgentHost request ID"},
+        {"E_STALE_REVISION", "The project changed during the AgentHost request"},
+        {"E_BUSY", "The project is busy with another transaction"},
+        {"E_BUILD_STALE", "Build the current primitive project before using AgentHost"},
+    };
+    for (const auto& [known, message] : diagnostics) {
+        if (known == value) throw ValidationError(std::string(known), path_text(journal), std::string(message));
+    }
+    throw ValidationError("E_AGENT", path_text(journal), "AgentHost could not apply the request");
+}
+
+struct VerifiedPlayer {
+    Json receipt;
+    Json lock;
+    fs::path directory;
+    fs::path executable;
+};
+
+VerifiedPlayer cached_player(const fs::path& root)
+{
+    const auto receipt_path = root / ".maha" / "build.json";
+    auto receipt = Json::parse(read_all(receipt_path));
+    const auto id = receipt.at("build_id").get<std::string>();
+    const auto parsed_id = kernel::Uuid::parse(id);
+    if (!parsed_id || parsed_id->str() != id) {
+        throw ValidationError("E_BUILD_STALE", path_text(receipt_path), "Invalid build ID");
+    }
+    const auto build_dir = source_root / "out" / "player-build" / id;
+    const auto asset = artifact_path(build_dir, receipt.at("configuration").get<std::string>());
+    auto lock = modules::read_document(build_dir / "selected.lock.json", modules::DocumentKind::lock);
+    if (!receipt.at("revision").is_number_unsigned() || receipt.at("engine_build_id") != receipt.at("artifact_sha256")
+        || modules::sha256(read_all(asset)) != receipt.at("artifact_sha256").get<std::string>()
+        || modules::sha256(lock.dump()) != receipt.at("lock_sha256").get<std::string>()) {
+        throw ValidationError("E_BUILD_STALE", path_text(build_dir), "Build artifact or selected lock changed");
+    }
+    return {std::move(receipt), std::move(lock), build_dir, asset};
+}
+
 Json primitive_request(const fs::path& root, const ProjectSnapshot& project, const RunOptions& options)
 {
     const auto local_scene = root / "primitive.scene.json";
@@ -173,8 +360,9 @@ Json primitive_request(const fs::path& root, const ProjectSnapshot& project, con
 Json build_player(const fs::path& project, const modules::Catalog& catalog, std::string_view configuration)
 {
     const auto mode = build_configuration(configuration);
-    std::uint64_t revision{};
-    const auto lock = resolve_active_project(project, catalog, false, &revision);
+    const auto active = snapshot_project(project);
+    const auto revision = active.revision;
+    const auto lock = modules::resolve(catalog, active.document);
     for (const auto& module : lock.at("modules")) {
         const auto id = module.at("id").get<std::string>();
         if (module.at("kind") != "native") {
@@ -218,49 +406,62 @@ Json build_player(const fs::path& project, const modules::Catalog& catalog, std:
         {"configure_log", path_text(build_dir / "configure.log")}, {"build_log", path_text(build_dir / "build.log")},
         {"build_lock", path_text(build_dir / "built.lock.json")}
     };
+    if (lock.at("project_profile") == "foundation.primitive") {
+        receipt["movement_base_sha256"] = movement_base_sha256(active.document);
+    }
     publish_build_receipt(root, catalog, selection_hash, receipt);
     return receipt;
 }
 
 Json run_player(const fs::path& project, const modules::Catalog& catalog, const RunOptions& options)
 {
-    const auto active = snapshot_project(project);
+    auto active = snapshot_project(project);
     const auto revision = active.revision;
     const auto lock = modules::resolve(catalog, active.document);
     const auto lock_sha256 = modules::sha256(lock.dump());
     const auto root = fs::absolute(project);
-    const auto receipt_path = root / ".maha" / "build.json";
-    const auto receipt = Json::parse(read_all(receipt_path));
-    if (receipt.at("lock_sha256").get<std::string>() != lock_sha256
-        || receipt.at("revision").get<std::uint64_t>() != revision) {
-        throw ValidationError("E_BUILD_STALE", path_text(receipt_path), "Project or selected package content changed");
+    const auto player = cached_player(root);
+    const auto& receipt = player.receipt;
+    const auto& build_dir = player.directory;
+    const auto primitive = lock.at("project_profile") == "foundation.primitive";
+    const auto exact = receipt.at("revision").get<std::uint64_t>() == revision && player.lock == lock;
+    const auto built_base = receipt.find("movement_base_sha256");
+    const auto reusable = primitive && built_base != receipt.end() && built_base->is_string()
+        && *built_base == movement_base_sha256(active.document) && same_native_selection(player.lock, lock);
+    if (!exact && !reusable) {
+        throw ValidationError("E_BUILD_STALE", path_text(root / ".maha" / "build.json"),
+                              "Project or selected package content changed");
     }
-    const auto id = receipt.at("build_id").get<std::string>();
-    const auto parsed_id = kernel::Uuid::parse(id);
-    if (!parsed_id || parsed_id->str() != id) {
-        throw ValidationError("E_BUILD_STALE", path_text(receipt_path), "Invalid build ID");
+    if (primitive && (options.reuse_native || !options.candidate.empty()) && !reusable) {
+        throw ValidationError("E_BUILD_STALE", path_text(root / ".maha" / "build.json"),
+                              "Build this project before previewing movement changes");
     }
-    const auto build_dir = source_root / "out" / "player-build" / id;
-    const auto artifact = artifact_path(build_dir, receipt.at("configuration").get<std::string>());
-    const auto selected_lock = build_dir / "selected.lock.json";
-    if (modules::sha256(read_all(artifact)) != receipt.at("artifact_sha256").get<std::string>()
-        || modules::read_document(selected_lock, modules::DocumentKind::lock) != lock) {
-        throw ValidationError("E_BUILD_STALE", path_text(build_dir), "Build artifact or selected lock changed");
+    if (!options.candidate.empty()) {
+        if (!primitive) {
+            throw ValidationError("E_CANDIDATE", path_text(options.candidate), "Candidates require foundation.primitive");
+        }
+        auto candidate = modules::read_document(options.candidate, modules::DocumentKind::project);
+        if (*built_base != movement_base_sha256(candidate)
+            || !same_native_selection(lock, modules::resolve(catalog, candidate))) {
+            throw ValidationError("E_CANDIDATE", path_text(options.candidate),
+                                  "A candidate may change only the primitive movement speed");
+        }
+        active.document = std::move(candidate);
     }
     const auto run_id = kernel::Uuid::generate().str();
-    std::vector<std::wstring> arguments{selected_lock.native()};
-    if (lock.at("project_profile") == "foundation.primitive") {
+    std::vector<std::wstring> arguments{(build_dir / "selected.lock.json").native()};
+    if (primitive) {
         const auto request = primitive_request(root, active, options);
         const auto request_path = build_dir / ("session-" + run_id + ".json");
         modules::replace_file_atomically(request_path, request.dump() + '\n');
         arguments.push_back(request_path.native());
-    } else if (options.ticks || options.gpu_debug || !options.capture.empty()) {
-        throw ValidationError("E_ARGUMENT", "", "Ticks, capture, and GPU debugging require foundation.primitive");
+    } else if (options.ticks || options.gpu_debug || options.reuse_native || !options.capture.empty()) {
+        throw ValidationError("E_ARGUMENT", "", "Ticks, capture, GPU debugging, and native reuse require foundation.primitive");
     }
     const auto log = build_dir / ("run-" + run_id + ".json");
     const auto error_log = build_dir / ("run-" + run_id + ".log");
     std::cerr << "Running the selected Win32 Player\n";
-    require_success(artifact, arguments, root, log, error_log);
+    require_success(player.executable, arguments, root, log, error_log);
     auto result = Json::parse(read_all(log));
     if (result.contains("api_declarations")) {
         const auto declarations = build_dir / ("api-" + run_id + ".d.luau");
@@ -281,10 +482,71 @@ Json run_player(const fs::path& project, const modules::Catalog& catalog, const 
     result["run_log"] = path_text(log);
     result["run_diagnostics"] = path_text(error_log);
     result["revision"] = revision;
-    result["build_id"] = id;
+    result["build_id"] = receipt.at("build_id");
     result["engine_build_id"] = receipt.at("engine_build_id");
     result["lock_sha256"] = lock_sha256;
     return result;
+}
+
+Json ask_player(const fs::path& project, std::wstring_view prompt, std::string_view request_id)
+{
+    if (prompt.empty() || prompt.size() > 4096) {
+        throw ValidationError("E_ARGUMENT", "", "Expected a movement request of at most 4096 characters");
+    }
+    if (request_id.empty() || request_id.size() > 100 || !std::ranges::all_of(request_id, [](char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+            || c == '-' || c == '_' || c == '.';
+    })) {
+        throw ValidationError("E_REQUEST_ID", "--request-id", "Expected 1 to 100 letters, digits, dots, dashes or underscores");
+    }
+    const auto node = fs::u8path(MAHA_NODE_COMMAND);
+    if (!node.is_absolute() || !fs::is_regular_file(node)) {
+        throw ValidationError("E_ENV", "node.exe", "Node.js LTS is required by the development AgentHost");
+    }
+    const auto root = fs::absolute(project);
+    const auto active = snapshot_project(root);
+    if (active.document.at("preset").at("id") != "foundation.primitive") {
+        throw ValidationError("E_UNSUPPORTED", "", "AgentHost requires foundation.primitive");
+    }
+
+    const AgentFiles files;
+    const auto output = files.directory / "reply.json";
+    const auto journal = root / ".maha" / "ask" / modules::sha256(request_id) / "journal.json";
+    const auto failure_path = [&] {
+        return fs::is_regular_file(journal) ? journal : fs::path{};
+    };
+    std::array<wchar_t, 32768> executable{};
+    const DWORD size = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+    if (size == 0 || size >= executable.size()) {
+        throw ValidationError("E_PROCESS", "", "Cannot resolve the CLI executable path");
+    }
+
+    const auto script = source_root / "tools" / "agent" / "index.ts";
+    const auto prompt_bytes = fs::path(prompt).u8string();
+    const std::string_view input(reinterpret_cast<const char*>(prompt_bytes.data()), prompt_bytes.size());
+    DWORD status{};
+    try {
+        status = run_process(node, {script.native(), L"--cli", executable.data(), L"--project", root.native(),
+            L"--request-id", fs::u8path(request_id).native(), L"--cancel-file", (files.directory / "cancel").native()},
+            root, output, {}, input);
+    } catch (const ValidationError& error) {
+        throw ValidationError(error.code, path_text(failure_path()), error.what());
+    }
+    constexpr std::uintmax_t reply_limit = 1024 * 1024;
+    if (fs::file_size(output) > reply_limit) {
+        throw ValidationError("E_AGENT", path_text(failure_path()), "AgentHost response exceeded its size limit");
+    }
+    auto reply = Json::parse(read_all(output), nullptr, false);
+    if (reply.is_object() && status == 0 && reply["status"] == "succeeded" &&
+        reply["request_id"].is_string() && reply["request_id"].get_ref<const std::string&>() == request_id &&
+        reply["revision"].is_number_unsigned()) {
+        reply["journal"] = path_text(journal);
+        return reply;
+    }
+    if (reply.is_object() && status != 0 && reply["status"] == "failed") {
+        reject_agent(reply, failure_path());
+    }
+    throw ValidationError("E_AGENT", path_text(failure_path()), "AgentHost did not return a valid result");
 }
 
 }

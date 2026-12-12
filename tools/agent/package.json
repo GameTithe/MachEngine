@@ -8,7 +8,7 @@
   },
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "node --test provider.test.ts codex_process.test.ts",
+    "test": "node --test provider.test.ts codex_process.test.ts workflow.test.ts",
     "test:live": "node --test provider.live.test.ts"
   },
   "devDependencies": {
