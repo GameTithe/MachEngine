@@ -326,6 +326,19 @@ if(BUILD_TESTING)
         if(NOT TARGET MahaModule_maha_drender_ddx12)
             add_subdirectory(modules/maha.render.dx12)
         endif()
+        if(NOT TARGET MahaModule_maha_dcombat_dmelee)
+            add_subdirectory(modules/maha.combat.melee)
+        endif()
+        if(TARGET assetcook)
+            add_executable(combat_melee_tests tests/combat_melee_tests.cpp)
+            target_link_libraries(combat_melee_tests PRIVATE MahaModule_maha_dcombat_dmelee
+                MahaModule_maha_dmove_dcharacter maha_script maha_input_core)
+            add_test(NAME luau_melee_combat COMMAND "${CMAKE_COMMAND}"
+                "-DMAHA_CLI=$<TARGET_FILE:maha>" "-DASSETCOOK=$<TARGET_FILE:assetcook>"
+                "-DCOMBAT_TEST=$<TARGET_FILE:combat_melee_tests>" "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/combat_melee.cmake")
+            set_tests_properties(luau_melee_combat PROPERTIES TIMEOUT 360)
+        endif()
         add_executable(luau_tests tests/luau_tests.cpp)
         target_link_libraries(luau_tests PRIVATE maha_script)
         target_compile_definitions(luau_tests PRIVATE MAHA_HAS_INPUT_TYPES)

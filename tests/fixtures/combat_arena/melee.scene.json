@@ -1,0 +1,243 @@
+{
+  "schema_version": 1,
+  "camera": {
+    "eye": [
+      -5,
+      -6,
+      5
+    ],
+    "direction": [
+      1,
+      0.8,
+      -0.55
+    ],
+    "up": [
+      0,
+      0,
+      1
+    ],
+    "fov_degrees": 60,
+    "near": 0.1,
+    "far": 200
+  },
+  "entities": [
+    {
+      "id": "60000000-0000-4000-8000-000000000001",
+      "parent": null,
+      "components": {
+        "transform": {
+          "translation": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "character_motor": {},
+        "collider": {
+          "layer": "Character",
+          "local_offset": [
+            0,
+            0,
+            0.9
+          ],
+          "is_trigger": false,
+          "shape": "capsule",
+          "radius": 0.35,
+          "total_height": 1.8
+        }
+      }
+    },
+    {
+      "id": "60000000-0000-4000-8000-000000000002",
+      "parent": "60000000-0000-4000-8000-000000000001",
+      "components": {
+        "transform": {
+          "translation": [
+            0.2,
+            0,
+            0.9
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "collider": {
+          "layer": "Hurtbox",
+          "local_offset": [
+            0,
+            0,
+            0
+          ],
+          "is_trigger": true,
+          "shape": "sphere",
+          "radius": 0.25
+        }
+      }
+    },
+    {
+      "id": "60000000-0000-4000-8000-000000000010",
+      "parent": null,
+      "components": {
+        "transform": {
+          "translation": [
+            8,
+            0,
+            -0.5
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "collider": {
+          "layer": "WorldStatic",
+          "local_offset": [
+            0,
+            0,
+            0
+          ],
+          "is_trigger": false,
+          "shape": "box",
+          "half_extents": [
+            30,
+            24,
+            0.5
+          ]
+        }
+      }
+    },
+    {
+      "id": "60000000-0000-4000-8000-000000000020",
+      "parent": null,
+      "components": {
+        "transform": {
+          "translation": [
+            1.15,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "character_motor": {},
+        "collider": {
+          "layer": "Character",
+          "local_offset": [
+            0,
+            0,
+            0.9
+          ],
+          "is_trigger": false,
+          "shape": "capsule",
+          "radius": 0.35,
+          "total_height": 1.8
+        }
+      }
+    },
+    {
+      "id": "60000000-0000-4000-8000-000000000021",
+      "parent": "60000000-0000-4000-8000-000000000020",
+      "components": {
+        "transform": {
+          "translation": [
+            0.1,
+            0.22,
+            0.9
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "collider": {
+          "layer": "Hurtbox",
+          "local_offset": [
+            0,
+            0,
+            0
+          ],
+          "is_trigger": true,
+          "shape": "sphere",
+          "radius": 0.25
+        }
+      }
+    },
+    {
+      "id": "60000000-0000-4000-8000-000000000022",
+      "parent": "60000000-0000-4000-8000-000000000020",
+      "components": {
+        "transform": {
+          "translation": [
+            0.1,
+            -0.22,
+            0.9
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "collider": {
+          "layer": "Hurtbox",
+          "local_offset": [
+            0,
+            0,
+            0
+          ],
+          "is_trigger": true,
+          "shape": "sphere",
+          "radius": 0.25
+        }
+      }
+    }
+  ]
+}
