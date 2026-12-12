@@ -9,7 +9,7 @@
   ],
   "conflicts": [],
   "schemas": {
-    "action": "schemas/action.schema.json"
+    "action": 1
   },
   "reload": {
     "configuration": "session",
