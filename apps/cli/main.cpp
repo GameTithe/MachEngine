@@ -162,6 +162,12 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         revision = result.at("revision");
         return result;
     }
+    if (command == L"package") {
+        args.check(1, {L"--project", L"--output"});
+        auto result = package_player(args.required_path(L"--project"), catalog, args.required_path(L"--output"));
+        revision = result.at("revision");
+        return result;
+    }
     if (command == L"ask") {
         args.check(2, {L"--project"});
         if (args.options.contains(L"--catalog")) {
