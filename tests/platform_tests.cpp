@@ -36,10 +36,20 @@ try {
     worker.join();
     check(wrong_thread_rejected, "A non-owning thread pumped Win32 messages");
     const auto first_handle = static_cast<HWND>(first.native_handle());
+    check(first.enable_relative_mouse().has_value(), "Raw mouse registration failed");
+    check(!second.enable_relative_mouse(), "A second window stole the process mouse registration");
+    RAWINPUTDEVICE device{};
+    UINT device_count = 1;
+    check(GetRegisteredRawInputDevices(&device, &device_count, sizeof(device)) == 1
+        && device.usUsagePage == 1 && device.usUsage == 2 && device.dwFlags == 0 && device.hwndTarget == first_handle,
+        "Relative mouse registration did not target the foreground window");
+    const auto initial_mouse = first.take_relative_mouse();
+    check(initial_mouse.x == 0 && initial_mouse.y == 0, "Registration produced a mouse delta");
     SetFocus(first_handle);
     check(GetFocus() == first_handle, "Win32 failed to focus the first window");
     SetFocus(static_cast<HWND>(second.native_handle()));
     check(first.request_close().has_value() && first.pump().has_value() && !first.open(), "Failed to close native window through the message queue");
+    check(second.enable_relative_mouse().has_value(), "Closed window did not release its mouse registration");
     const auto events = first.take_events();
     const auto opened = std::ranges::find(events, EventKind::opened, &WindowEvent::kind);
     const auto gained = std::ranges::find(events, EventKind::focus_gained, &WindowEvent::kind);

@@ -258,22 +258,23 @@ struct CharacterSession {
 
     bool poll_pointer(HWND window, std::uint32_t width, std::uint32_t height)
     {
-        POINT pixel{};
-        if (!GetCursorPos(&pixel) || !ScreenToClient(window, &pixel)) return false;
-        if (previous_pixel) {
-            require(actions.push(input::Device::mouse, "DX", double(pixel.x) - previous_pixel->x));
-            require(actions.push(input::Device::mouse, "DY", double(pixel.y) - previous_pixel->y));
-        }
-        previous_pixel = pixel;
-        const bool in_view = record_pointer({double(pixel.x), double(pixel.y)}, width, height);
         require(actions.push(input::Device::mouse, "LEFT", (GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? 1.0 : 0.0));
 #ifdef MAHA_PLAYER_HAS_TOP_DOWN
         if (camera_provider == camera::top_down_module) {
             if ((GetAsyncKeyState(VK_ADD) & 0x8000) != 0) zoom_m -= 0.1;
             if ((GetAsyncKeyState(VK_SUBTRACT) & 0x8000) != 0) zoom_m += 0.1;
+            POINT pixel{};
+            if (GetCursorPos(&pixel) && ScreenToClient(window, &pixel)) {
+                return record_pointer({double(pixel.x), double(pixel.y)}, width, height);
+            }
         }
 #endif
-        return in_view;
+        return false;
+    }
+
+    bool uses_relative_mouse() const
+    {
+        return camera_provider == "maha.camera.first_person" || camera_provider == "maha.camera.third_person";
     }
 
     void update_camera(const modules::ModuleHost& host, const input::ActionFrame& frame,
@@ -341,7 +342,8 @@ struct CharacterSession {
         camera_output = std::move(details);
     }
 
-    void step(const modules::ModuleHost& host, std::uint64_t tick, HWND window, std::uint32_t width, std::uint32_t height)
+    void step(const modules::ModuleHost& host, std::uint64_t tick, platform::Window* display_window,
+              std::uint32_t width, std::uint32_t height)
     {
         bool cursor_in_view = false;
         if (replay) {
@@ -355,6 +357,7 @@ struct CharacterSession {
                 }
             }
         } else {
+            const auto window = display_window ? static_cast<HWND>(display_window->native_handle()) : nullptr;
             const bool focused = window && GetForegroundWindow() == window;
             actions.set_context(focused, false);
             if (focused) {
@@ -362,9 +365,12 @@ struct CharacterSession {
                     const bool down = (GetAsyncKeyState(key.virtual_key) & 0x8000) != 0;
                     require(actions.push(input::Device::keyboard, key.name, down ? 1.0 : 0.0));
                 }
+                if (uses_relative_mouse()) {
+                    const auto mouse = display_window->take_relative_mouse();
+                    require(actions.push(input::Device::mouse, "DX", mouse.x));
+                    require(actions.push(input::Device::mouse, "DY", mouse.y));
+                }
                 if (!camera_provider.empty()) cursor_in_view = poll_pointer(window, width, height);
-            } else {
-                previous_pixel.reset();
             }
         }
 
@@ -416,7 +422,6 @@ struct CharacterSession {
     std::string camera_provider;
     std::string aim_provider;
     input::Orientation orientation;
-    std::optional<POINT> previous_pixel;
     std::optional<camera::CameraView> camera_view;
     std::optional<contracts::ViewSample> displayed_view;
     std::optional<kernel::Vec3> previous_ground_point;
@@ -489,6 +494,9 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     std::optional<Display> display;
     if (!headless || capture || debug) {
         display.emplace(create_display(!headless, debug, has_character ? L"MachEngine - Character Motor" : L"MachEngine - Foundation"));
+#ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
+        if (!headless && character && character->uses_relative_mouse()) require(display->window.enable_relative_mouse());
+#endif
     }
     kernel::FixedClock clock;
     auto now = platform::monotonic_now();
@@ -521,7 +529,7 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
             require(script->fixed_update());
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
             if (character) {
-                auto window = !headless && display ? static_cast<HWND>(display->window.native_handle()) : nullptr;
+                auto* window = !headless && display ? &display->window : nullptr;
                 character->step(host, clock.ticks() - steps + index + 1, window,
                     display && display->width ? display->width : 960,
                     display && display->height ? display->height : 640);

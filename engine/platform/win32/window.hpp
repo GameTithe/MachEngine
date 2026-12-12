@@ -18,6 +18,11 @@ struct WindowEvent {
     int height{};
 };
 
+struct MouseDelta {
+    double x{};
+    double y{};
+};
+
 class Window {
 public:
     // Win32 destruction must occur on the creating thread.
@@ -28,6 +33,8 @@ public:
     bool open() const;
     void* native_handle() const;
     kernel::Result<void> request_close();
+    kernel::Result<void> enable_relative_mouse();
+    MouseDelta take_relative_mouse();
     kernel::Result<void> pump();
     std::vector<WindowEvent> take_events();
 private:

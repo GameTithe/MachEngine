@@ -4,6 +4,7 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include <mutex>
 #include <utility>
 
 namespace maha::platform {
@@ -19,9 +20,13 @@ std::unexpected<kernel::Diagnostic> win32_error(std::string operation, DWORD cod
 }
 
 struct Window::State {
+    inline static std::mutex raw_mouse_mutex;
+    inline static State* raw_mouse_owner{};
     HWND handle{};
     const DWORD thread_id{GetCurrentThreadId()};
     bool events_lost{};
+    bool raw_mouse_enabled{};
+    MouseDelta mouse_delta;
     std::vector<WindowEvent> events;
 
     ~State()
@@ -39,6 +44,27 @@ struct Window::State {
         }
     }
 
+    void read_mouse(LPARAM lparam) noexcept
+    {
+        RAWINPUT raw{};
+        UINT size = sizeof(raw);
+        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lparam), RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER))
+                == UINT(-1) || raw.header.dwType != RIM_TYPEMOUSE || (raw.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) return;
+        mouse_delta.x += raw.data.mouse.lLastX;
+        mouse_delta.y += raw.data.mouse.lLastY;
+    }
+
+    void release_mouse() noexcept
+    {
+        if (!raw_mouse_enabled) return;
+        const std::lock_guard lock(raw_mouse_mutex);
+        const RAWINPUTDEVICE device{0x01, 0x02, RIDEV_REMOVE, nullptr};
+        if (!RegisterRawInputDevices(&device, 1, sizeof(device))) events_lost = true;
+        raw_mouse_owner = nullptr;
+        raw_mouse_enabled = false;
+        mouse_delta = {};
+    }
+
     static LRESULT CALLBACK callback(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) noexcept
     {
         if (message == WM_NCCREATE) {
@@ -52,7 +78,15 @@ struct Window::State {
         switch (message) {
         case WM_CREATE: state->record(EventKind::opened); break;
         case WM_SETFOCUS: state->record(EventKind::focus_gained); break;
-        case WM_KILLFOCUS: state->record(EventKind::focus_lost); break;
+        case WM_KILLFOCUS:
+            state->mouse_delta = {};
+            state->record(EventKind::focus_lost);
+            break;
+        case WM_INPUT:
+            if (state->raw_mouse_enabled && GetFocus() == hwnd && GET_RAWINPUT_CODE_WPARAM(wparam) == RIM_INPUT) {
+                state->read_mouse(lparam);
+            }
+            break;
         case WM_SIZE: state->record(EventKind::resized, LOWORD(lparam), HIWORD(lparam)); break;
         case WM_CLOSE:
             state->record(EventKind::close_requested);
@@ -60,6 +94,7 @@ struct Window::State {
             return 0;
         case WM_DESTROY: state->record(EventKind::closed); break;
         case WM_NCDESTROY:
+            state->release_mouse();
             state->handle = nullptr;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             break;
@@ -113,6 +148,28 @@ kernel::Result<void> Window::request_close()
         return win32_error("PostMessageW", GetLastError());
     }
     return {};
+}
+
+kernel::Result<void> Window::enable_relative_mouse()
+{
+    if (!open()) {
+        return std::unexpected(kernel::Diagnostic{"E_WIN32", "Relative mouse input requires an open window on its owning thread", {}});
+    }
+    const std::lock_guard lock(State::raw_mouse_mutex);
+    if (state_->raw_mouse_enabled) return {};
+    if (State::raw_mouse_owner) {
+        return std::unexpected(kernel::Diagnostic{"E_WIN32", "Another window already receives relative mouse input", {}});
+    }
+    const RAWINPUTDEVICE device{0x01, 0x02, 0, state_->handle};
+    if (!RegisterRawInputDevices(&device, 1, sizeof(device))) return win32_error("RegisterRawInputDevices", GetLastError());
+    State::raw_mouse_owner = state_.get();
+    state_->raw_mouse_enabled = true;
+    return {};
+}
+
+MouseDelta Window::take_relative_mouse()
+{
+    return open() ? std::exchange(state_->mouse_delta, {}) : MouseDelta{};
 }
 
 kernel::Result<void> Window::pump()
