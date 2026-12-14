@@ -1,3 +1,4 @@
+import { sunlight } from "./sunlight.js";
 import * as T from "three";
 import { createHero } from "./hero.js";
 import { buildWorld } from "./world.js";
@@ -42,6 +43,7 @@ const hero = createHero(),
   enemies = new Set(),
   keys = new Set();
 scene.add(hero.root);
+const lightBreeze = sunlight(scene, sun);
 let mode = "title",
   time = 0,
   yaw = 0,
@@ -399,6 +401,7 @@ function frame(now) {
       );
     }
   }
+  lightBreeze(now * 0.001);
   renderer.render(scene, camera);
 }
 renderer.setAnimationLoop(frame);
