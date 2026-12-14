@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ko">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>지우개 난투</title>
+  <link rel="stylesheet" href="./style.css" />
+  <body>
+    <main>
+      <section>
+        <div id="logo">
+          <svg
+            viewBox="0 0 400 260"
+            fill="none"
+            stroke="#223556"
+            stroke-width="5"
+            stroke-linejoin="round"
+            stroke-linecap="round"
+          >
+            <path
+              d="M38 116l10 21 25 2-20 14 5 24-21-13-19 9 5-21-16-17 23 1z"
+              fill="#ffce39"
+            />
+            <path
+              d="M313 154l23-33 10 6-12 35 33-17 6 13-38 14"
+              fill="#ffce39"
+            />
+            <path
+              d="M167 22l-10-16m29 14 3-16m13 21 13-13"
+              stroke="#4084df"
+              stroke-width="7"
+            />
+            <path
+              d="M67 237Q222 209 346 233L159 250"
+              stroke="#ffba30"
+              stroke-width="10"
+            />
+          </svg>
+          <h1>지우개<br /><span>난투</span></h1>
+        </div>
+        <h2></h2>
+        <p>몰려오는 낙서를 지우고 60초를 버텨라!</p>
+        <button id="start">게임 시작</button>
+        <div id="help">
+          <div><b>W A S D</b> 이동</div>
+          <div><b>마우스</b> 시점 회전</div>
+          <div><b>좌클릭</b> 지우개 밀기</div>
+          <div><b>ESC</b> 일시정지</div>
+        </div>
+      </section>
+      <button id="sound" aria-label="소리 전환">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.3"
+          stroke-linecap="round"
+        >
+          <path d="M3 9h4l6-5v16l-6-5H3Z" fill="currentColor" />
+          <path id="waves" d="M16 8q4 4 0 8m3-11q7 7 0 14" />
+        </svg>
+      </button>
+    </main>
+    <aside hidden>
+      <div id="hp"></div>
+      <time></time>
+      <div>지운 수　<span></span></div>
+      <i></i>
+    </aside>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>
