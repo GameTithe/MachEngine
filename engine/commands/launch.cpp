@@ -690,7 +690,7 @@ Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const
 }
 
 Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active, const Json& lock,
-                           const VerifiedPlayer& player, const RunOptions& options, DWORD timeout = INFINITE)
+                           const VerifiedPlayer& player, const RunOptions& options, DWORD timeout = INFINITE, bool check_script = false)
 {
     const auto lock_sha256 = modules::sha256(lock.dump());
     const auto& receipt = player.receipt;
@@ -716,7 +716,23 @@ Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active,
     const auto log = build_dir / ("run-" + run_id + ".json");
     const auto error_log = build_dir / ("run-" + run_id + ".log");
     std::cerr << "Running the selected Win32 Player\n";
-    require_success(player.executable, arguments, root, log, error_log, timeout, options.studio);
+    try {
+        require_success(player.executable, arguments, root, log, error_log, timeout, options.studio);
+    } catch (const ValidationError& error) {
+        if (check_script && error.code == "E_PROCESS" && fs::is_regular_file(error_log)) {
+            const auto diagnostic = Json::parse(read_all(error_log), nullptr, false);
+            if (diagnostic.is_object() && diagnostic.contains("code") && diagnostic.at("code").is_string() &&
+                diagnostic.contains("message") && diagnostic.at("message").is_string()) {
+                const auto code = diagnostic.at("code").get<std::string>();
+                if (code.starts_with("E_SCRIPT_") || code.starts_with("E_COMBAT_")) {
+                    auto detail = diagnostic.at("message").get<std::string>();
+                    if (detail.starts_with(": ")) detail.erase(0,2);
+                    throw ValidationError(code, "/settings/combat/script", detail.substr(0,2048));
+                }
+            }
+        }
+        throw;
+    }
     Json result;
     try {
         result = Json::parse(read_all(log));
@@ -874,9 +890,15 @@ PreparedChange prepare_action_change(const fs::path& project, const modules::Cat
     const auto built_lock = fs::u8path(build.at("build_lock").get_ref<const std::string&>());
     const auto verified = verify_player(build, built_lock);
     const auto capture = verified.directory / "candidate.bmp";
-    constexpr std::uint64_t smoke_ticks = 2;
+    // The project lease still protects the old document until the preparation callback returns.
+    const auto original = modules::read_document(root / "project.maha.json", modules::DocumentKind::project);
+    const auto script = [](const Json& doc) {
+        return doc.at("settings").value("combat", Json::object()).value("script", Json(nullptr));
+    };
+    const bool check_script = script(original) != script(candidate);
+    const std::uint64_t smoke_ticks = check_script ? 180 : 2;
     auto player = launch_prepared_player(root, active, lock, verified,
-        {.headless = true, .software_dx12 = software_dx12, .ticks = smoke_ticks, .capture = capture}, 30'000);
+        {.headless = true, .software_dx12 = software_dx12, .ticks = smoke_ticks, .capture = capture}, check_script ? 90'000 : 30'000, check_script);
     const auto& log = player.at("run_log").get_ref<const std::string&>();
     const auto gpu = player.value("gpu", Json::object());
     const auto shared = gpu.value("shared_scene", Json::object());

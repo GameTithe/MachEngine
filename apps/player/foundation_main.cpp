@@ -134,6 +134,15 @@ try {
     std::cout << result.dump() << '\n';
     return started ? 0 : 1;
 }
+catch (const maha::modules::ValidationError& error) {
+    if (error.code.starts_with("E_SCRIPT_") || error.code.starts_with("E_COMBAT_")) {
+        const maha::modules::Json diagnostic{{"code",error.code},{"location",error.location},{"message",error.what()}};
+        std::cerr << diagnostic.dump(-1, ' ', false, maha::modules::Json::error_handler_t::replace) << '\n';
+    } else {
+        std::cerr << error.what() << '\n';
+    }
+    return 1;
+}
 catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

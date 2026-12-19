@@ -128,7 +128,7 @@ if(WIN32)
     target_link_libraries(maha_platform_win32 PUBLIC maha_kernel PRIVATE user32)
 
     add_library(maha_commands STATIC engine/commands/project.cpp engine/commands/launch.cpp engine/commands/authoring.cpp
-        engine/commands/prefab.cpp engine/commands/assetdb.cpp)
+        engine/commands/prefab.cpp engine/commands/assetdb.cpp engine/commands/combat_script.cpp)
     target_link_libraries(maha_commands PUBLIC maha_journal maha_kernel PRIVATE maha_world_core maha_asset_ready)
     if(TARGET maha_asset_cook_core)
         target_compile_definitions(maha_commands PRIVATE MAHA_PROJECT_SEED_COOKER)
@@ -383,6 +383,10 @@ if(BUILD_TESTING)
             add_subdirectory(modules/maha.combat.melee)
         endif()
         if(TARGET assetcook)
+            add_test(NAME script_editor COMMAND "${CMAKE_COMMAND}"
+                "-DMAHA=$<TARGET_FILE:maha>" "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/script_editor.cmake")
+            set_tests_properties(script_editor PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
             add_test(NAME asset_db COMMAND "${CMAKE_COMMAND}"
                 "-DMAHA=$<TARGET_FILE:maha>" "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/assetdb.cmake")
