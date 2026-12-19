@@ -105,7 +105,7 @@ const commands = [
     shape({ op: literals("panel"), panel, visible: flag }),
     shape({ op: literals("tool"), tool: literals("select", "move", "rotate", "scale") }),
     shape({ op: literals("grid", "snap"), enabled: flag }),
-    shape({ op: literals("undo", "redo", "save", "play", "stop", "pause", "resume", "step", "build", "refresh", "reset_view") }),
+    shape({ op: literals("undo", "redo", "save", "quick_save", "quick_load", "play", "stop", "pause", "resume", "step", "build", "refresh", "reset_view") }),
 ];
 
 const camera = (partial: boolean) => shape({
@@ -159,6 +159,14 @@ export function checkedProposal(value: unknown, state: RecordValue, allowScript 
     const format = allowScript ? proposalWithScript : proposal;
     if (!format.accepts(value)) throw new AgentError("E_PROTOCOL", "Invalid editor proposal");
     const command = { ...(value as { command: RecordValue }).command };
+    if (command.op === "quick_save" || command.op === "quick_load") {
+        const runtime = state.runtime;
+        if ((state.mode !== "playing" && state.mode !== "paused") || state.busy !== false
+            || !object(runtime) || !revision(runtime.tick) || runtime.tick === 0
+            || !object(runtime.save) || runtime.save.busy !== false) {
+            throw new AgentError("E_UNSUPPORTED", "Quick save and load require a running or paused game with an idle slot");
+        }
+    }
     if (command.op === "script") {
         const script = state.script;
         if (!object(script) || script.id !== "melee_rules" || !hashString(script.sha256)

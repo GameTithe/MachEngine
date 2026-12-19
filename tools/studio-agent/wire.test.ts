@@ -109,6 +109,20 @@ test("CLI emits one JSON envelope and refuses malformed or stale IPC commands", 
     ]);
 });
 
+test("CLI sends guarded quick save and load without accepting slot paths", async t => {
+    const { id, requests } = await pipe(t);
+    const commands = [{ op: "quick_save" }, { op: "quick_load" }];
+    for (const command of commands) {
+        const input = { ...guard(state), command };
+        const result = await app("cli.ts", id, ["action"], JSON.stringify(input));
+        assert.deepEqual(result, { code: 0, rows: [{ ok: true, result: accepted }] });
+        const invalid = { ...input, command: { ...command, path: "file" } };
+        const rejected = await app("cli.ts", id, ["action"], JSON.stringify(invalid));
+        assert.equal(rejected.rows[0].error.code, "E_ARGUMENT");
+    }
+    assert.deepEqual(requests, commands.map(command => ({ op: "action", ...guard(state), command })));
+});
+
 test("MCP stdio handshake, discovery, state, catalogue, PNG and guarded action interoperate", async t => {
     const { id, requests } = await pipe(t);
     const { code, rows } = await app("mcp.ts", id, [], init("2025-11-25") + rpc(2, "tools/list")

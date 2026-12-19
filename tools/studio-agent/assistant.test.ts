@@ -157,6 +157,30 @@ test("invalid output, spoofed guards and unselected scene edits cannot write", a
     }
 });
 
+test("quick save and load include slot status and require an active idle game", async () => {
+    const save = { phase: "saved", tick: 26, format: 1, busy: false, migrated: true, backup: false, error: "" };
+    const runtime = { tick: 30, save: { ...save, path: "private-slot-path" } };
+    for (const [op, mode, task] of [["quick_save", "playing", "진행 상태를 빠른 저장해 줘"],
+        ["quick_load", "paused", "게임 빠른 불러오기"]]) {
+        const command = { op };
+        const game = { ...state, mode, busy: false, dirty: false, runtime };
+        const run = session({ command }, game);
+        const result = await ask(run.studio, { ...run.options, prompt: task });
+        assert(result.ok);
+        assert.deepEqual(run.requests[1], { op: "action", ...guard(game), command });
+        const sent = run.input()?.context as { runtime: { save: unknown } };
+        assert.deepEqual(sent.runtime.save, save);
+        for (const changed of [{ mode: "stopped" }, { busy: true }, { runtime: { ...runtime, tick: 0 } },
+            { runtime: { ...runtime, save: { ...save, busy: true } } }]) {
+            const locked = session({ command }, { ...game, ...changed });
+            const error = await ask(locked.studio, { ...locked.options, prompt: task });
+            assert(!error.ok);
+            assert.equal(error.error.code, "E_UNSUPPORTED");
+            assert.deepEqual(locked.requests, [{ op: "state" }]);
+        }
+    }
+});
+
 test("a requested Luau rule is guarded by the observed source hash and dispatched as a job", async () => {
     const script = {
         origin: "module", id: "melee_rules", sha256: "d".repeat(64), callback: "combat_update",

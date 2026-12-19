@@ -23,6 +23,8 @@ $state = (node $cli state | ConvertFrom-Json).result
 
 `state`, `commands`, `screenshot`, `action`은 모델 호출 없이 동작한다. `screenshot`은 `result.mimeType`과 `result.data`에 PNG와 base64 데이터를 반환한다. 저장 경로를 받지 않는다. 각 명령은 로컬 Windows 파이프에 UTF-8 JSON 한 줄을 보내고 응답 한 줄을 읽는다. 요청은 64 KiB, 응답은 32 MiB까지 처리한다. 실패는 종료 코드 1과 `{"ok":false,"error":{"code":"...","message":"..."}}`로 돌려준다.
 
+재생 중이거나 일시 정지한 게임에서 `quick_save`로 현재 진행 상태를 저장하고 `quick_load`로 불러온다. 경로와 슬롯 인자는 받지 않는다. `state.runtime.save`에 작업 단계, 진행 여부, 형식과 저장 시점의 틱, 마이그레이션 및 백업 사용 여부, 오류가 표시된다. 슬롯 작업 중에는 다음 요청을 보내기 전에 `busy`가 해제되고 `phase`가 바뀌었는지 확인한다. 장면과 프로필은 `save`로 저장한다.
+
 ## 자연어 질문과 편집
 
 `ask`는 개발자 PC의 Codex CLI와 ChatGPT 로그인을 사용하며 실제 모델 사용량이 발생한다. `MAHA_CODEX_MODEL`과 `MAHA_CODEX_EXECUTABLE` 설정은 기존 `tools/agent`와 공유한다.

@@ -33,6 +33,7 @@ export function modelContext(state: RecordValue, includeSource = false): RecordV
     const projected = new Map(rows(viewport.items).map(item => [item.id, item]));
     const modules = object(state.modules) ? state.modules : {};
     const panels = object(state.panels) ? state.panels : {};
+    const runtime = object(state.runtime) ? state.runtime : {};
     const history = object(state.history) ? state.history : {};
     const summary = entities.filter(item => item !== selection).map(item => {
         const parts = object(item.components) ? item.components : {};
@@ -70,8 +71,12 @@ export function modelContext(state: RecordValue, includeSource = false): RecordV
             draft: Array.isArray(history.draft) ? history.draft.slice(-3) : [],
             entries: rows(history.entries).slice(-3).map(item => pick(item, ["revision", "action", "profile"])),
         },
-        runtime: pick(state.runtime, ["mode", "paused", "tick", "phase", "player_hp", "enemy_hp", "damage",
-            "cooldown_ticks", "player_position", "enemy_position", "error"]),
+        runtime: {
+            ...pick(runtime, ["mode", "paused", "tick", "phase", "player_hp", "enemy_hp", "damage",
+                "cooldown_ticks", "player_position", "enemy_position", "error"]),
+            save: pick(runtime.save, ["phase", "busy", "format", "tick", "migrated", "backup", "error"]),
+            reload: pick(runtime.reload, ["phase", "tick", "revision", "error"]),
+        },
         diagnostics: Array.isArray(state.diagnostics) ? state.diagnostics.slice(-3) : [],
     };
     if (Buffer.byteLength(JSON.stringify(context)) > 256 * 1024) {

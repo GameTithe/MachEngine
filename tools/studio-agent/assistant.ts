@@ -22,6 +22,8 @@ const instructions = [
     "Preserve unspecified components. Parent null means root. Select null clears selection. Focus frames an entity.",
     "When stopped, scene and profile edits update the draft. Save persists it. Play also saves. Refresh only a clean draft.",
     "During play, profile requests a validated reload. Stop play before editing scene objects, assets or scripts.",
+    "Save persists editor changes. Only for explicit in-game progress requests while playing or paused, use quick_save",
+    "(빠른 저장) or quick_load (빠른 불러오기). Check runtime.save for slot status. Never infer a load from a question.",
     "Use prefab only for an explicit prefab operation on the selected entity.",
     "Use asset_reimport only for one listed asset. Copy its asset_id and key as expected_key. Never supply a path.",
     "Use panel for visibility, tool for the editor gizmo. Use camera for the editor view only, positive pitch looks down.",
