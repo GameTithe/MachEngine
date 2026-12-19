@@ -305,6 +305,30 @@ const Handle* closest(const std::vector<Handle>& handles, ImVec2 p)
     return result;
 }
 
+// A projected center can be empty space, behind a wall, or covered by a gizmo. Verify click targets
+// with the viewport's real picking path only when an external observer asks for them.
+Json pick_screen(const View& view, const Scene& scene, std::size_t index, const std::vector<Handle>& handles)
+{
+    const auto& item = scene.items[index];
+    if (item.indices.empty()) return nullptr;
+    const auto& box = item.bounds;
+    const auto c = box.center();
+    const auto d = (box.hi - box.lo) * 0.3;
+    const std::array points{c, Vec3{0, 0, c.z}, Vec3{c.x, c.y, c.z + d.z}, Vec3{c.x, c.y, c.z - d.z},
+        Vec3{c.x + d.x, c.y, c.z}, Vec3{c.x - d.x, c.y, c.z},
+        Vec3{c.x, c.y + d.y, c.z}, Vec3{c.x, c.y - d.y, c.z}};
+    for (const auto p : points) {
+        const auto projected = view.screen(transform(p, scene.world[index]));
+        if (!projected) continue;
+        const ImVec2 pixel{std::round(projected->x), std::round(projected->y)};
+        if (!view.inside(pixel) || closest(handles, pixel)) continue;
+        const auto local = pixel - view.origin;
+        const auto ray = camera::view_ray(view.camera.sample, {local.x, local.y});
+        if (ray && scene.pick(*ray, far_m) == index) return array(pixel);
+    }
+    return nullptr;
+}
+
 Json handle_state(const std::vector<Handle>& all, const View& view)
 {
     Json result = Json::array();
@@ -421,7 +445,7 @@ struct Drag {
 struct Viewport::Impl {
     Scene scene;
     View view;
-    bool home{true}, editable{true};
+    bool home{true}, editable{true}, visible{};
     std::string selected, tool;
     std::optional<Drag> drag;
     std::optional<std::size_t> hovered;
@@ -547,16 +571,29 @@ void Viewport::reset()
     impl_->frame({});
 }
 
-Json Viewport::state() const
+void Viewport::sync(std::string_view selected, std::string_view tool, bool editable, bool visible)
 {
-    const auto& [scene, view, home, editable, selected, tool, drag, hovered] = *impl_;
+    auto& ui = *impl_;
+    if (ui.drag && (selected != ui.selected || tool != ui.tool || !editable || !visible)) cancel_preview();
+    if (!visible) ui.hovered.reset();
+    ui.selected = selected;
+    ui.tool = tool;
+    ui.editable = editable;
+    ui.visible = visible;
+}
+
+Json Viewport::state(bool inspect_picks) const
+{
+    const auto& [scene, view, home, editable, visible, selected, tool, drag, hovered] = *impl_;
+    const auto controls = editable && visible ? handles(scene, view, selected, tool) : std::vector<Handle>{};
     Json items = Json::array();
     for (std::size_t i = 0; i < scene.items.size(); ++i) {
         const auto& item = scene.items[i];
-        const auto pixel = view.screen(transform(item.bounds.center(), scene.world[i]));
+        const auto pixel = visible ? view.screen(transform(item.bounds.center(), scene.world[i])) : std::nullopt;
         items.push_back({{"id", item.id}, {"position", array(transform({}, scene.world[i]))},
             {"center", pixel ? array(*pixel) : Json(nullptr)}, {"visible", pixel && view.inside(*pixel)},
             {"renderable", !item.indices.empty()}});
+        if (inspect_picks) items.back()["pick_screen"] = visible ? pick_screen(view, scene, i, controls) : Json(nullptr);
     }
     Json preview;
     if (!scene.preview.field.empty()) preview = {{"entity", scene.preview.entity},
@@ -564,7 +601,7 @@ Json Viewport::state() const
     return {{"camera", view.state()}, {"bounds", {view.origin.x, view.origin.y, view.size.x, view.size.y}},
         {"grid", grid}, {"snap", snap}, {"tool", tool}, {"selected", selected}, {"editable", editable},
         {"items", std::move(items)}, {"hovered", hovered ? Json(scene.items[*hovered].id) : Json(nullptr)},
-        {"handles", editable ? handle_state(handles(scene, view, selected, tool), view) : Json::array()},
+        {"visible", visible}, {"handles", handle_state(controls, view)},
         {"drag_axis", drag ? Json(names[drag->axis]) : Json(nullptr)}, {"preview", std::move(preview)}};
 }
 
@@ -577,11 +614,9 @@ ViewportEvent Viewport::draw(ImTextureID texture, ImVec2 size, std::string_view 
     const auto& io = ImGui::GetIO();
     const auto mouse = io.MousePos;
     ViewportEvent event;
-    if (ui.drag && (selected != ui.selected || tool != ui.tool || !editable || io.AppFocusLost ||
+    sync(selected, tool, editable, true);
+    if (ui.drag && (io.AppFocusLost ||
         !ImGui::IsMousePosValid() || ImGui::IsKeyPressed(ImGuiKey_Escape))) cancel_preview();
-    ui.selected = selected;
-    ui.tool = tool;
-    ui.editable = editable;
 
     size = {std::max(1.f, std::floor(size.x)), std::max(1.f, std::floor(size.y))};
     ImGui::InvisibleButton("##scene_image", size, ImGuiButtonFlags_MouseButtonLeft |

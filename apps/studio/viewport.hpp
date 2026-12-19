@@ -34,7 +34,8 @@ public:
 
     ViewportEvent draw(ImTextureID texture, ImVec2 size, std::string_view selected,
         std::string_view tool, bool editable = true);
-    nlohmann::json state() const;
+    void sync(std::string_view selected, std::string_view tool, bool editable, bool visible);
+    nlohmann::json state(bool inspect_picks = false) const;
     void set_camera(const nlohmann::json& camera);
     void focus(std::string_view id);
     void reset();

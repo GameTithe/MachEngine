@@ -269,18 +269,29 @@ void remove_instance(const fs::path& root, Json& scene, const Json& external, co
     std::set<std::string> pending;
     for (const auto& id : instance.at("links")) pending.insert(id.get<std::string>());
     while (!pending.empty()) {
-        auto parents = pending;
+        auto leaves = pending;
         for (const auto& entity : scene.at("entities")) {
             const auto& id = entity.at("id").get_ref<const std::string&>();
             if (pending.contains(id) && entity.contains("parent") && entity.at("parent").is_string())
-                parents.erase(entity.at("parent").get<std::string>());
+                leaves.erase(entity.at("parent").get<std::string>());
         }
-        if (parents.empty()) throw ValidationError("E_PREFAB_CYCLE", "/parent", "Cyclic instance hierarchy");
-        for (const auto& leaf : parents) {
+        if (leaves.empty()) throw ValidationError("E_PREFAB_CYCLE", "/parent", "Cyclic instance hierarchy");
+        for (const auto& leaf : leaves) {
             scene = edit_scene(root, scene, external, leaf, "delete", true);
             pending.erase(leaf);
         }
     }
+}
+
+void remove_source(Json& settings, const std::string& id)
+{
+    auto& editor = settings.at("editor");
+    auto& sources = editor.at("prefabs").at("sources");
+    if (!sources.at(id).at("instances").empty())
+        throw ValidationError("E_ENTITY_REFERENCED", id, "Detach or remove every instance before removing its source");
+    sources.erase(id);
+    if (sources.empty()) editor.erase("prefabs");
+    if (editor.empty()) settings.erase("editor");
 }
 
 void edit_override(const fs::path& root, Json& scene, const Json& settings, const Json& info, Json& source,
@@ -348,8 +359,24 @@ std::string apply(const fs::path& root, Json& scene, Json& settings, const std::
         refresh(root, scene, external, entity, source);
         return result;
     }
+    if (action == "detach" && !info.is_null() && info.at("role") == "source") {
+        if (info.at("root") != entity)
+            throw ValidationError("E_PREFAB_STRUCTURE", entity, "Choose the source root to detach this hierarchy");
+        if (!value.is_null()) throw ValidationError("E_ARGUMENT", "--value", "Detaching a source takes no value");
+        remove_source(settings, entity);
+        return entity;
+    }
     if (!info.is_null() && info.at("role") == "instance") {
         auto& source = settings["editor"]["prefabs"]["sources"].at(info.at("source_root").get<std::string>());
+        if (action == "duplicate") {
+            // Mesh duplication must not insert an unlinked child into the instance hierarchy.
+            const auto group = info.at("root").get<std::string>();
+            const auto parent = lookup(indexed(scene), group).value("parent", Json(nullptr));
+            scene = edit_scene(root, scene, external, entity, action, value);
+            const auto copy = uuid(value.get_ref<const std::string&>());
+            if (entity != group) scene = edit_scene(root, scene, external, copy, "parent", parent);
+            return copy;
+        }
         if (action == "detach" || action == "delete") {
             if (info.at("root") != entity)
                 throw ValidationError("E_PREFAB_STRUCTURE", entity, "Choose the root to detach or remove the instance");
@@ -387,13 +414,10 @@ std::string apply(const fs::path& root, Json& scene, Json& settings, const std::
     }
     scene = edit_scene(root, scene, external, entity, action, value);
     if (!source_root.empty()) {
-        auto& sources = settings["editor"]["prefabs"]["sources"];
-        auto& source = sources.at(source_root);
         if (action == "delete" && entity == source_root) {
-            if (!source.at("instances").empty())
-                throw ValidationError("E_ENTITY_REFERENCED", entity, "Detach or remove every instance before deleting its source");
-            sources.erase(source_root);
+            remove_source(settings, source_root);
         } else {
+            auto& source = settings.at("editor").at("prefabs").at("sources").at(source_root);
             refresh(root, scene, external, source_root, source);
         }
     }

@@ -87,6 +87,11 @@ void run(const fs::path& project, const fs::path& source)
     check(position(first)[0] == 3 && position(second)[0] == -2, "Source motion lost placement");
     check(object(scene, a).at("name") == "Wall panel" && color(a) == tint && color(b) == color(panel),
         "Non-conflicting source edits did not preserve override");
+    const auto clone = maha::kernel::Uuid::generate().str();
+    check(edit(a, "duplicate", clone) == clone && info(clone).is_null() && color(clone) == tint &&
+        object(scene, clone).at("parent").is_null() && position(clone)[0] == 4.5,
+        "Duplicating a linked visual lost its world placement or retained a prefab link");
+    edit(clone, "delete", true);
     const auto& override_entry = settings.at("editor").at("prefabs").at("sources").at(divider)
         .at("instances").at(first).at("overrides").at(panel).at("/components/mesh_renderer/color");
     check(override_entry.at("base_revision") == 1 && override_entry.at("base") == color(panel)
@@ -94,6 +99,8 @@ void run(const fs::path& project, const fs::path& source)
     const auto old_scene = scene, old_settings = settings;
     rejects("E_PREFAB_CONFLICT", [&] { edit(panel, "color", {0, 1, 0, 1}); });
     rejects("E_PREFAB_DELETED", [&] { edit(panel, "delete", true); });
+    rejects("E_ENTITY_REFERENCED", [&] { edit(divider, "detach"); });
+    rejects("E_PREFAB_STRUCTURE", [&] { edit(panel, "detach"); });
     check(scene == old_scene && settings == old_settings, "Rejected source edit discarded the override");
     auto invalid = old_settings;
     invalid["editor"]["prefabs"]["sources"][divider]["instances"][first]["links"][panel] = b;
@@ -130,6 +137,18 @@ void run(const fs::path& project, const fs::path& source)
     const auto persisted = Json::parse(snapshot);
     check(persisted == scene, "Plan lost the scene snapshot");
     validate_prefabs(persisted, saved.at("candidate").at("settings"));
+    const auto preserved = scene;
+    edit(divider, "detach");
+    check(scene == preserved && candidate == active.document && info(panel).is_null(),
+        "Removing the last source must preserve the hierarchy and clear only its records");
+    settings["editor"]["layout"] = "saved";
+    const auto unrelated = settings;
+    edit(panel, "create");
+    edit(a, "create");
+    edit(panel, "detach");
+    check(!info(a).is_null() && info(panel).is_null(), "Detaching one source removed another");
+    edit(a, "delete", true);
+    check(settings == unrelated, "Deleting the last source changed unrelated editor settings");
     check(snapshot_project(project).document == active.document && project_revision(project) == active.revision,
         "Planning changed active scene history");
 }

@@ -2,6 +2,7 @@
 
 #include "engine/commands/authoring.hpp"
 
+#include <array>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -120,6 +121,14 @@ void run(const std::filesystem::path& root)
     require(viewport.shaders().requires_toon || viewport.shaders().requires_ibl, "Missing scene style");
     require(find(initial.at("items"), "id", actor).at("visible") &&
             find(initial.at("items"), "id", other).at("visible"), "Home must frame both actors");
+    require(!find(initial.at("items"), "id", actor).contains("pick_screen"), "Unexpected per-frame picking cost");
+    viewport.sync(other, "move", true, true);
+    require(viewport.state().at("selected") == other && !viewport.state().at("handles").empty(),
+        "Selection not synchronized before the next frame");
+    viewport.sync(other, "move", true, false);
+    const auto hidden = viewport.state(true);
+    require(!hidden.at("visible") && hidden.at("handles").empty() &&
+        find(hidden.at("items"), "id", actor).at("pick_screen").is_null(), "Hidden scene exposed stale targets");
     const auto pixel = point(find(initial.at("items"), "id", actor).at("center"));
     const auto hit = w.frame(pixel, 0);
     require(hit.selection == actor, "Pick the actor in front of the ground");
@@ -200,16 +209,45 @@ void run(const std::filesystem::path& root)
     variant["bindings"]["render.style"] = "unknown";
     expect_rejected([&] { viewport.load(root, variant); });
     require(viewport.shaders().requires_ibl && viewport.snapshot().lighting.ibl, "Failed load discarded working scene");
+
+    viewport.load(root, inspected);
+    w.tool = "select";
+    for (auto size : std::array{ImVec2{900, 570}, ImVec2{410, 690}, ImVec2{1000, 408}}) {
+        w.size = size;
+        viewport.reset();
+        w.frame();
+        viewport.set_camera({{"yaw_deg", 64}});
+        w.frame();
+        for (const auto* id : {actor, other}) {
+            const auto item = find(viewport.state(true).at("items"), "id", id);
+            require(!item.at("pick_screen").is_null(), "No click target for a visible actor");
+            const auto screen = point(item.at("pick_screen"));
+            require(w.frame(screen, 0).selection == id, "Observed pixel did not select the advertised actor");
+            w.frame(screen);
+        }
+    }
+    auto covered = inspected;
+    auto cube = find(covered.at("scene").at("entities"), "id", mesh);
+    cube["id"] = maha::kernel::Uuid::generate().str();
+    cube["parent"] = nullptr;
+    cube["components"]["transform"]["translation"] = {-3.25, 0, 0.9};
+    cube["components"]["transform"]["scale"] = {2.5, 2.5, 2.5};
+    covered["scene"]["entities"].push_back(cube);
+    viewport.load(root, covered);
+    viewport.reset();
+    w.frame();
+    const auto obstructed = find(viewport.state(true).at("items"), "id", actor);
+    require(obstructed.at("pick_screen").is_null(), "Occluded actor exposed a false click target");
     require(maha::commands::project_revision(root) == source.revision, "Preview changed the project");
 }
 
 }
 
-int main(int argc, char** argv)
+int wmain(int argc, wchar_t** argv)
 {
     try {
         require(argc == 2, "Expected one CLI-created action project directory");
-        run(std::filesystem::u8path(argv[1]));
+        run(argv[1]);
         std::cout << "Studio viewport passed\n";
         return 0;
     } catch (const std::exception& error) {

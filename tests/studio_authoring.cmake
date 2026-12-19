@@ -1,0 +1,31 @@
+cmake_minimum_required(VERSION 3.25)
+
+foreach(input IN ITEMS MAHA_CLI MAHA_SOURCE VIEWPORT_TESTS PREFAB_TESTS)
+    if(NOT EXISTS "${${input}}")
+        message(FATAL_ERROR "Missing ${input}")
+    endif()
+endforeach()
+
+string(RANDOM LENGTH 10 ALPHABET 0123456789abcdef nonce)
+set(bundle "${CMAKE_CURRENT_BINARY_DIR}/studio-${nonce}")
+file(MAKE_DIRECTORY "${bundle}")
+message(STATUS "Studio authoring evidence in ${bundle}")
+
+function(run step)
+    execute_process(COMMAND ${ARGN} RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 90)
+    file(WRITE "${bundle}/${preset}-${step}.log" "${output}\n${errors}")
+    if(NOT status STREQUAL "0")
+        message(FATAL_ERROR "${preset} ${step} failed (${status})\n${output}\n${errors}")
+    endif()
+endfunction()
+
+set(index 0)
+foreach(preset IN ITEMS action.first_person.pbr action.first_person.toon
+        action.third_person.pbr action.third_person.toon action.top_down.pbr action.top_down.toon)
+    math(EXPR index "${index}+1")
+    set(project "${bundle}/편집 장면 ${index}")
+    run(create "${MAHA_CLI}" project create "${project}" --preset "${preset}" --target windows-x64 --json)
+    run(viewport "${VIEWPORT_TESTS}" "${project}")
+    run(prefab "${PREFAB_TESTS}" "${project}" "${MAHA_SOURCE}")
+    message(STATUS "${preset} viewport and prefab checks passed")
+endforeach()
