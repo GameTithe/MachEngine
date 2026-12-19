@@ -1,4 +1,5 @@
 #include "engine/render/dx12_renderer.hpp"
+#include "engine/render/dx12_compositor.hpp"
 #include "engine/contracts/primitive_mesh.hpp"
 
 #define WIN32_LEAN_AND_MEAN
@@ -678,12 +679,12 @@ struct Dx12Renderer::State {
         return prepared;
     }
 
-    void render(const contracts::RenderSnapshot& snapshot, bool vsync)
+    void render(const contracts::RenderSnapshot& snapshot, bool vsync, Dx12Compositor* compositor)
     {
         check_thread();
         if (metrics.suspended) return;
         if (!snapshot.mesh_draws.empty() || (styled_scene && !snapshot.draws.empty())) {
-            render_scene(snapshot, vsync);
+            render_scene(snapshot, vsync, compositor);
             return;
         }
         const auto draws = prepare(snapshot);
@@ -726,7 +727,7 @@ struct Dx12Renderer::State {
             transition(frame.back_buffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT),
         };
         commands->ResourceBarrier(2, out_of_copy);
-        submit(frame, vsync);
+        submit(frame, vsync, compositor);
         published_scene.reset();
     }
 
@@ -736,7 +737,7 @@ struct Dx12Renderer::State {
         return *scene;
     }
 
-    void render_scene(const contracts::RenderSnapshot& snapshot, bool vsync)
+    void render_scene(const contracts::RenderSnapshot& snapshot, bool vsync, Dx12Compositor* compositor)
     {
         auto& backend = scene_backend();
         backend.resize(width, height);
@@ -751,7 +752,7 @@ struct Dx12Renderer::State {
         record_start_timestamp(frame);
         backend.record(*frame.scene_resources, frame.commands.Get(), color.Get(),
             views->GetCPUDescriptorHandleForHeapStart(), frame.back_buffer.Get(), snapshot.overlay ? &*snapshot.overlay : nullptr);
-        submit(frame, vsync);
+        submit(frame, vsync, compositor);
         published_scene = PublishedScene{&frame, snapshot.tick};
         ++metrics.scene_frames;
         metrics.pipeline_generation = backend.pipeline_generation();
@@ -763,8 +764,12 @@ struct Dx12Renderer::State {
         }
     }
 
-    void submit(Frame& frame, bool vsync)
+    void submit(Frame& frame, bool vsync, Dx12Compositor* compositor)
     {
+        if (compositor) {
+            compositor->record(frame.commands.Get(), color.Get(), frame.back_buffer.Get(),
+                               static_cast<unsigned>(&frame - frames.data()));
+        }
         if (timing) {
             const auto first = first_query(frame);
             frame.commands->EndQuery(timing->queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, first + 1);
@@ -900,9 +905,17 @@ Result<void> Dx12Renderer::resize(unsigned width, unsigned height)
     return attempt(state_->stopped, [&] { state_->resize(width, height); });
 }
 
-Result<void> Dx12Renderer::draw(const contracts::RenderSnapshot& snapshot, bool vsync)
+Result<void> Dx12Renderer::initialize_compositor(Dx12Compositor& compositor)
 {
-    return attempt(state_->stopped, [&] { state_->render(snapshot, vsync); });
+    return attempt(state_->stopped, [&] {
+        state_->check_thread();
+        compositor.initialize(state_->device.Get(), state_->queue.Get(), frame_count);
+    });
+}
+
+Result<void> Dx12Renderer::draw(const contracts::RenderSnapshot& snapshot, bool vsync, Dx12Compositor* compositor)
+{
+    return attempt(state_->stopped, [&] { state_->render(snapshot, vsync, compositor); });
 }
 
 Result<void> Dx12Renderer::install_scene_pipeline(const RenderGraph& graph, std::string_view shader)

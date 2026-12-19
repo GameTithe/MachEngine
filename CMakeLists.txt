@@ -500,3 +500,15 @@ if(TARGET maha_script AND TARGET maha_input_core)
     target_link_libraries(maha_script PRIVATE maha_input_core)
     target_compile_definitions(maha_script PRIVATE MAHA_HAS_INPUT_TYPES)
 endif()
+
+# The editor dependencies must not enter a selected Player's configure or link graph.
+if(WIN32 AND NOT MAHA_STATIC_PLAYER_RUNTIME AND
+   MAHA_PLAYER_LOCK STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/module_host/lifecycle.lock.json")
+    option(MAHA_BUILD_STUDIO "Build MachStudio with the native editor front end" ON)
+    if(MAHA_BUILD_STUDIO)
+        if(NOT TARGET MahaModule_maha_drender_ddx12)
+            add_subdirectory(modules/maha.render.dx12)
+        endif()
+        add_subdirectory(apps/studio)
+    endif()
+endif()

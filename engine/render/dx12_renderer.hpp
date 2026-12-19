@@ -14,6 +14,8 @@
 
 namespace maha::render {
 
+struct Dx12Compositor;
+
 struct Dx12Stats {
     std::string adapter;
     std::uint64_t submitted_frames{};
@@ -63,7 +65,9 @@ public:
     ~Dx12Renderer();
 
     kernel::Result<void> resize(unsigned width, unsigned height);
-    kernel::Result<void> draw(const contracts::RenderSnapshot& snapshot, bool vsync = true);
+    kernel::Result<void> initialize_compositor(Dx12Compositor& compositor);
+    kernel::Result<void> draw(const contracts::RenderSnapshot& snapshot, bool vsync = true,
+                              Dx12Compositor* compositor = nullptr);
     kernel::Result<void> install_scene_pipeline(const RenderGraph& graph, std::string_view shader = {});
     kernel::Result<void> install_style_pipeline(const RenderGraph& graph, SceneStyleShaders shaders);
     kernel::Result<SkinReadback> readback_skin(std::uint64_t expected_tick, std::size_t mesh_draw);

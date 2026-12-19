@@ -42,6 +42,14 @@
     "license": "MIT",
     "included_in_build": true
   },
+  "imgui": {
+    "version": "1.92.9b-docking",
+    "revision": "b48d1afbe8ee8b238e2961dc363a949dd7304e23",
+    "source_url": "https://codeload.github.com/ocornut/imgui/tar.gz/b48d1afbe8ee8b238e2961dc363a949dd7304e23",
+    "source_sha256": "747c5a465a05c4ef5b4a09e2e0e3d0ce2bc76b31420f0f5af33df470907cf893",
+    "license": "MIT",
+    "scope": "development"
+  },
   "cgltf": {
     "version": "1.15",
     "revision": "bbeb5b0b070ddacddac6852fb72143eb68454937",
