@@ -3,8 +3,15 @@
 #include "engine/commands/journal.hpp"
 
 #include <cstdint>
+#include <stop_token>
 
 namespace maha::commands {
+
+struct StudioRun {
+    void* channel;
+    std::uint64_t revision;
+    std::stop_token stop;
+};
 
 struct RunOptions {
     bool headless{};
@@ -17,6 +24,7 @@ struct RunOptions {
     std::uint64_t warmup_seconds{};
     std::filesystem::path capture;
     std::filesystem::path candidate;
+    const StudioRun* studio{};
 };
 
 modules::Json build_player(const std::filesystem::path& project, const modules::Catalog& catalog,
