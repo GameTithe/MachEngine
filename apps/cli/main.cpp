@@ -1,5 +1,6 @@
 #include "engine/commands/journal.hpp"
 #include "engine/commands/authoring.hpp"
+#include "engine/commands/prefab.hpp"
 #include "engine/contracts/melee_combat.hpp"
 #include "engine/commands/launch.hpp"
 #include "engine/commands/project.hpp"
@@ -287,6 +288,13 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
             validate_action_candidate(project, plan.at("candidate"));
         }
         return finish_plan(std::move(plan));
+    }
+    if (command == L"prefab" && verb == L"plan") {
+        args.check(2, {L"--project", L"--entity", L"--action", L"--value", L"--output-plan"});
+        const auto value = Json::parse(utf8(args.get(L"--value", L"null")), nullptr, false);
+        if (value.is_discarded()) throw ValidationError("E_ARGUMENT", "--value", "Expected a JSON value");
+        return finish_plan(plan_prefab(args.required_path(L"--project"), catalog,
+            utf8(args.get(L"--entity")), utf8(args.get(L"--action")), value));
     }
     if (command == L"scene" && verb == L"plan") {
         args.check(2, {L"--project", L"--entity", L"--field", L"--value", L"--output-plan"});

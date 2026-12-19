@@ -2,6 +2,7 @@
 
 #include "engine/assets/ready.hpp"
 #include "engine/commands/launch.hpp"
+#include "engine/commands/prefab.hpp"
 #include "engine/modules/player_profile.hpp"
 #include "engine/modules/resolver.hpp"
 #include "engine/world/world.hpp"
@@ -114,7 +115,7 @@ void edit(Json& entities, const world::AuthoringWorld& scene, const Json& settin
     auto& components = entity->at("components");
     if (field == "name") {
         (*entity)["name"] = value;
-    } else if (field == "duplicate" && components.contains("mesh_renderer")) {
+    } else if (field == "duplicate" && value.is_string() && components.contains("mesh_renderer")) {
         // Gameplay bindings and colliders refer to a single actor. Duplicate just its visual.
         auto transform = components.at("transform");
         auto& x = transform.at("translation").at(0);
@@ -227,6 +228,7 @@ Json plan_draft(const fs::path& root, const modules::Catalog& catalog, const Pro
     if (Json::parse(input) != original_scene) {
         throw ValidationError("E_SCENE_STALE", "/scene", "The scene changed outside the editor");
     }
+    validate_prefabs(edited_scene, candidate.at("settings"));
     if (edited_scene != original_scene) {
         check_scene(root, edited_scene);
         const auto bytes = edited_scene.dump(2) + '\n';
@@ -250,8 +252,11 @@ Json plan_scene(const fs::path& root, const modules::Catalog& catalog,
     }
     std::ifstream input(action_scene(root, active.document), std::ios::binary);
     auto original = Json::parse(input);
-    auto edited = edit_scene(root, original, active.document.at("settings"), entity, field, value);
-    return plan_draft(root, catalog, active, original, edited, active.document);
+    auto candidate = active.document;
+    auto edited = original;
+    if (field == "create") edited = edit_scene(root, original, candidate.at("settings"), entity, field, value);
+    else edit_prefab(root, edited, candidate.at("settings"), entity, field, value);
+    return plan_draft(root, catalog, active, original, edited, std::move(candidate));
 }
 
 }
