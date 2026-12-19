@@ -228,7 +228,16 @@ motor::MotorSettings parse_motor(const Json& input, const std::string& path)
 
 SceneEntity parse_entity(const Json& value, const std::string& path, const AssetResolver& resolve)
 {
-    fields(value, path, {"id", "parent", "components"});
+    fields(value, path, {"id", "parent", "components", "name"});
+    std::string name;
+    if (const auto entry = value.find("name"); entry != value.end()) {
+        if (entry->is_string()) name = entry->get<std::string>();
+        if (name.find_first_not_of(' ') == std::string::npos ||
+            std::ranges::any_of(name, [](unsigned char c) { return c < 32 || c == 127; }) ||
+            std::ranges::count_if(name, [](unsigned char c) { return (c & 0xc0) != 0x80; }) > 80) {
+            reject("E_ENTITY_NAME", "Enter a visible name up to 80 characters", path + "/name");
+        }
+    }
     auto id = uuid(required(value, "id", path), path + "/id");
     std::optional<kernel::Uuid> parent;
     if (const auto entry = value.find("parent"); entry != value.end() && !entry->is_null()) {
@@ -251,7 +260,7 @@ SceneEntity parse_entity(const Json& value, const std::string& path, const Asset
     if (const auto entry = components.find("character_motor"); entry != components.end()) {
         character_motor = parse_motor(*entry, component_path + "/character_motor");
     }
-    return {id, parent, transform, std::move(mesh), std::move(collider), character_motor};
+    return {id, parent, transform, std::move(mesh), std::move(collider), character_motor, std::move(name)};
 }
 
 Result<std::vector<Mat4>> matrices(std::span<const SceneEntity> entities)
@@ -299,10 +308,12 @@ Json entity_json(const SceneEntity& entity)
         components["character_motor"] = {{"max_slope_radians", settings->max_slope_radians},
             {"step_height", settings->step_height}, {"ground_snap_distance", settings->ground_snap_distance}};
     }
-    return Json{
+    Json result{
         {"id", entity.id.str()}, {"parent", entity.parent ? Json(entity.parent->str()) : Json(nullptr)},
         {"components", std::move(components)},
     };
+    if (!entity.name.empty()) result["name"] = entity.name;
+    return result;
 }
 
 std::vector<SceneEntity>::const_iterator by_uuid(const std::vector<SceneEntity>& entities, const kernel::Uuid& id)
