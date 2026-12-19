@@ -1,5 +1,61 @@
 # MachEngine
 
+MachEngine은 C++23과 DX12로 만든 Windows 게임 엔진입니다. 카메라·조작·조준·렌더링·전투를 모듈로 조합하고, 게임 규칙을 Luau로 실행합니다. 편집기와 Codex는 같은 엔진 명령으로 프로젝트를 읽고 변경합니다.
+
+## MachStudio로 시작하기
+
+Windows x64, Visual Studio C++ 데스크톱 개발 도구, CMake, Windows SDK, Node.js 24 이상이 필요합니다. 저장소 루트에서 **MachStudio.cmd**를 실행하세요. 처음에는 의존성을 내려받아 개발용 CLI를 빌드합니다. 터미널을 열어 둔 채 브라우저에서 작업하고 종료할 때 Ctrl+C를 누릅니다.
+
+1. 1인칭·3인칭·탑다운 중 시점 하나와 툰·PBR 중 스타일 하나를 고릅니다. 함께 바뀌는 조작 방식과 조준 방식을 확인합니다.
+2. **만든 뒤 빌드하고 실행 화면 캡처**를 선택하고 프로젝트를 만듭니다. 첫 Player 빌드에는 몇 분이 걸릴 수 있습니다. **플레이**로 게임 창을 엽니다.
+3. **장면**에서 객체를 선택해 핸들로 옮기거나 색과 부모를 편집합니다. **변경 검토**에서 차이를 확인하고 **검증 후 적용**으로 새 버전을 실행합니다. Ctrl+Z와 Ctrl+Y로 이전 편집을 복원하거나 다시 적용할 수 있습니다.
+4. Codex에 로그인했다면 **AI로 적용**에 “탑다운 툰 액션으로 바꾸고 공용 피해량을 17로 설정해 줘”를 입력해 보세요. 계정 사용량이 발생합니다. 수동 편집과 게임 실행은 Codex 없이도 가능합니다.
+
+기본 프로젝트 폴더는 `out/projects`입니다. 빌드 폴더를 정리할 때 작업을 잃지 않도록 장기 프로젝트는 `.\MachStudio.cmd -Workspace D:\Games`처럼 별도 경로를 지정하세요. [편집기 사용법과 검증](apps/editor/README.md)에서 장면 구조도와 실제 DX12 캡처, 소프트웨어 렌더링 옵션을 설명합니다.
+
+## CLI와 AI로 액션 프로젝트 바꾸기
+
+```powershell
+.\MachStudio.cmd -BuildOnly
+$maha = 'out/build/windows-development/Debug/maha.exe'
+$game = 'out/projects/MyArenaDemo'
+& $maha project inspect
+& $maha project create $game --preset action.third_person.pbr --target windows-x64
+& $maha project inspect --project $game
+& $maha profile plan --project $game --preset action.top_down.toon --set combat.rules.damage=17 --output-plan out/action.plan.json
+& $maha change apply --project $game --plan out/action.plan.json --expected-revision 0 --request-id action-01
+& $maha run --project $game --headless --ticks 2 --capture out/arena.bmp
+& $maha history list --project $game
+```
+
+`project inspect`는 로컬에서 해석 가능한 프리셋과 제외 사유를 돌려줍니다. 프로젝트를 지정하면 현재 바인딩, 의존성 순서, 장면, 설정 범위와 이력을 함께 읽습니다. `build`가 null이면 현재 리비전과 일치하는 빌드를 찾지 못한 상태입니다. 실제 프레임은 `run --capture`로 확인하세요.
+
+```powershell
+$id = [guid]::NewGuid().ToString()
+& $maha scene plan --project $game --entity $id --field create --value '[1,2,0.5]' --output-plan out/cube.plan.json
+& $maha change apply --project $game --plan out/cube.plan.json --request-id cube-01
+& $maha history undo --project $game --output-plan out/undo.plan.json
+& $maha change apply --project $game --plan out/undo.plan.json --request-id undo-01
+& $maha ask '3인칭으로 바꾸고 공용 공격 피해량을 20으로 설정해 줘' --project $game --request-id ask-01
+```
+
+- `--output-plan`에 새 파일 경로를 지정하세요. 숫자의 JSON 표현까지 해시에 포함하므로 엔진이 쓴 파일을 그대로 적용합니다. 같은 요청 ID와 같은 계획을 재전송하면 기존 결과를 돌려줍니다.
+- `scene plan`은 UUID 기준으로 `create`(큐브 위치), `translation`(m), `rotation`(xyzw), `scale`, `color`(RGBA), `parent`(JSON 문자열 또는 null), `delete`(true)를 지원합니다. 부모를 바꿀 때 월드 변환을 유지하며 순환, 전단 변환, 참조가 남은 삭제를 거부합니다.
+- `primitive.scene.json`은 원본입니다. 편집된 장면은 프로젝트의 `scenes/<SHA-256>.scene.json`에 저장하고 적용 시 `settings.scene_snapshot`으로 선택합니다. 계획만 만든 장면도 폴더에 남습니다. 복사할 때 원본, 장면 폴더, 에셋과 `.maha` 저널을 함께 보존하세요. 원본을 외부에서 바꾸면 기존 스냅샷과 충돌하므로 원래 바이트를 복원해야 합니다.
+- `history undo`와 `history redo`는 복구 계획을 만듭니다. 적용하면 새 리비전이 생깁니다. 기존 저널은 현재 상태에서 이력이 시작되고, 외부에서 직접 고친 프로젝트나 장면은 새 기준점이 됩니다. 실행 중 체력·위치는 새 Player에서 초기화됩니다.
+- 액션 `ask`는 지원되는 시점·스타일과 공용 근접 피해량을 대상으로 합니다. 모델이 제안한 값은 허용된 변경 범위와 현재 리비전을 확인한 뒤 적용합니다. 후보와 재시작한 Player의 빌드 ID, 바인딩, 피해량, DX12 캡처를 검사합니다. `.maha/ask/<요청 ID의 SHA-256>/journal.json`에 사용량과 결과가 남습니다. 실패 시 `recovery`와 현재 리비전을 확인하세요.
+
+### 제작 도구 검증
+
+테스트 프리셋 빌드 후 `ctest --preset windows-build-test -R "editor_authoring|change_journal"`로 장면 편집과 복구를 확인합니다. 아래 추가 검사는 실제 Player 빌드를 포함합니다. `test:native`는 고정된 제안과 WARP를 사용해 모델 호출 없이 실행할 수 있습니다.
+
+```powershell
+npm --prefix tools/agent run test:native
+Push-Location out
+node ../tests/authoring.mjs build/windows-build-test/Debug/maha.exe --play
+Pop-Location
+```
+
 ## Windows x64 개발 환경
 
 Visual Studio C++ 데스크톱 개발 도구, Windows SDK, CMake 및 Node LTS가 필요합니다. 기준 버전과 Luau 리비전은 [도구체인 잠금](toolchain.lock.json)에 있습니다.
