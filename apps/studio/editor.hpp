@@ -1,0 +1,135 @@
+#pragma once
+
+#include "bridge.hpp"
+#include "compositor.hpp"
+#include "document.hpp"
+#include "play_session.hpp"
+#include "viewport.hpp"
+
+#include <array>
+#include <chrono>
+#include <future>
+#include <memory>
+#include <optional>
+
+namespace maha::studio {
+struct Panel {
+    const char* id;
+    const char* title;
+    const char* label;
+    bool open{true}, visible{}, focused{};
+    ImVec2 pos{}, size{};
+};
+
+enum class Glyph { none, play, pause, step, stop, save, undo, redo, build, cube, move, select, rotate, scale,
+    plus, grid, magnet, target, arrow, sparkle, camera, group, cross, file, diamond, reload, folder, list };
+
+struct Theme {
+    float scale{1};
+    ImFont* regular{};
+    ImFont* bold{};
+    void apply(float dpi);
+};
+
+class Editor {
+public:
+    Editor(void* window, fs::path workspace, fs::path project, std::string pipe, Theme& theme,
+           render::Dx12Renderer& renderer, Compositor& compositor);
+    ~Editor();
+    void update();
+    void reset_layout() { reset_layout_ = true; }
+    void draw();
+    void after_present(unsigned width, unsigned height);
+    void request_close();
+    bool done() const { return done_; }
+    const contracts::RenderSnapshot& snapshot() const { return viewport_.snapshot(); }
+    std::wstring title() const;
+private:
+    void* window_;
+    fs::path workspace_;
+    std::string pipe_id_;
+    Theme& theme_;
+    render::Dx12Renderer& renderer_;
+    Compositor& compositor_;
+    modules::Catalog catalog_;
+    Document document_;
+    Viewport viewport_;
+    PlaySession play_;
+    Bridge bridge_;
+    Region game_{};
+    std::string style_, tool_{"move"}, context_id_, last_mode_{"stopped"}, last_view_;
+    std::uint64_t serial_{}, edit_revision_{};
+    bool done_{}, close_requested_{}, closing_{}, reset_layout_{}, reveal_{}, pending_new_{};
+    bool modifying_{}, invalid_preview_{}, dirty_{}, play_after_job_{}, close_after_job_{};
+    std::array<Panel, 8> panels_{{
+        {"hierarchy", "계층 구조###hierarchy", "계층 구조"},
+        {"scene", "장면###scene", "장면"},
+        {"inspector", "인스펙터###inspector", "인스펙터"},
+        {"assets", "에셋###assets", "에셋"},
+        {"modules", "모듈###modules", "모듈"},
+        {"console", "콘솔###console", "콘솔"},
+        {"history", "히스토리###history", "히스토리"},
+        {"assistant", "AI 어시스턴트###assistant", "AI 어시스턴트"},
+    }};
+    std::string focus_panel_, current_panel_, filter_, new_name_, new_preset_{"action.third_person.toon"};
+    std::string name_edit_, editing_id_, drag_id_, new_error_, asset_id_;
+    std::array<float, 4> drag_value_{};
+    int damage_edit_{};
+    std::optional<Json> local_;
+    std::vector<fs::path> projects_;
+    Json controls_, job_, events_ = Json::array(), view_state_, runtime_;
+    std::future<Document> work_;
+    std::shared_ptr<Query> capture_;
+    std::uint32_t capture_id_{};
+    std::chrono::steady_clock::time_point capture_start_{}, started_{};
+    std::string prompt_, last_prompt_, answer_, assistant_error_;
+    Json provider_;
+    bool send_{};
+    std::stop_source ask_stop_;
+    std::future<Json> assistant_;
+
+    Panel& panel(std::string_view id);
+    void touch() { ++serial_; }
+    std::string context() const;
+    std::uint64_t revision() const { return document_.base.revision; }
+    bool busy() const { return work_.valid(); }
+    bool can_edit() const { return !busy() && !play_.active() && !closing_; }
+    const Draft& draft() const { return document_.current; }
+    const std::string& selected() const { return draft().selected; }
+    const Json* selection() const { return find_entity(draft().scene, selected()); }
+    int damage() const;
+    void log(std::string message, std::string code = {});
+    void fail(const std::exception& e);
+    void load_view(const Document& document, const Draft& next);
+    void install(Document next);
+    void start_work(std::string op, const fs::path& path = {}, const std::string& preset = {}, Json asset = {});
+    void poll_work();
+    void poll_assistant();
+    void start_play();
+    void scan_projects();
+    void apply(const Json& command);
+    void submit(Json command);
+    void submit_edit(std::string field, Json value);
+    Json dispatch(const Json& message);
+    Json state() const;
+    void record(std::string id, std::string label, bool enabled, Json command = {}, Json value = {},
+                std::string_view kind = "button");
+    bool button(const char* id, const char* label, Glyph glyph, bool enabled = true, Json command = {},
+                bool accent = false, float width = 0, const char* tip = nullptr);
+    void toolbar();
+    void statusbar();
+    void dockspace();
+    void shortcuts();
+    void dialog();
+    void hierarchy();
+    void inspector();
+    void scene();
+    void assets();
+    void modules_panel();
+    void console();
+    void history();
+    void assistant();
+    void transform_row(const char* label, const char* key, const Json& source, float speed);
+    void color_row(const Json& source);
+};
+}

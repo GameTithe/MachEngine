@@ -1,0 +1,530 @@
+#include "editor.hpp"
+
+#include "engine/commands/launch.hpp"
+#include "engine/commands/assetdb.hpp"
+#include "engine/commands/project.hpp"
+#include "engine/commands/prefab.hpp"
+#include "engine/kernel/kernel.hpp"
+#include "engine/modules/resolver.hpp"
+
+#include <algorithm>
+#include <format>
+#include <string_view>
+
+namespace maha::studio {
+using modules::ValidationError;
+using namespace std::chrono_literals;
+using Clock = std::chrono::steady_clock;
+
+namespace {
+[[noreturn]] void reject(std::string code, std::string reason)
+{
+    throw ValidationError(std::move(code), "", std::move(reason));
+}
+
+void require(bool ok)
+{
+    if (!ok) reject("E_ARGUMENT", "Invalid Studio command or arguments");
+}
+
+std::string error_code(const std::exception& e)
+{
+    if (const auto* v = dynamic_cast<const ValidationError*>(&e)) return v->code;
+    if (dynamic_cast<const Json::exception*>(&e)) return "E_ARGUMENT";
+    if (dynamic_cast<const fs::filesystem_error*>(&e)) return "E_IO";
+    return "E_STUDIO";
+}
+
+std::string describe(const std::exception& e)
+{
+    if (dynamic_cast<const Json::exception*>(&e)) return "명령이나 프로젝트 데이터의 형식이 올바르지 않습니다.";
+    if (dynamic_cast<const fs::filesystem_error*>(&e)) return "프로젝트 파일에 접근할 수 없습니다.";
+    std::string message(e.what());
+    if (message.find(":\\") != std::string::npos || message.find(":/") != std::string::npos)
+        return "프로젝트 경로와 파일 권한을 확인하세요.";
+    return message;
+}
+
+Json command_list()
+{
+    Json list = Json::array();
+    for (const auto& [op, detail] : std::initializer_list<std::pair<const char*, const char*>>{
+        {"select", "Select entity UUID or null"}, {"focus", "Frame an entity UUID in the Scene view"},
+        {"scene", "Edit an entity field. translation/scale XYZ, rotation XYZW, color RGBA, name, parent UUID or null, delete true. create takes XYZ only. duplicate copies a visual mesh."},
+        {"asset_reimport", "Use a listed asset_id and its expected_key to cook and validate again"},
+        {"prefab", "Create, instantiate, reapply, revert or detach by entity UUID and action"},
+        {"profile", "Set preset and/or integer damage in [1,10000]"},
+        {"tool", "Choose select, move, rotate or scale"}, {"panel", "Set panel by id and visible boolean"},
+        {"grid", "Set enabled boolean"}, {"snap", "Set enabled boolean"},
+        {"camera", "Set editor camera value with target XYZ, yaw_deg, pitch_deg, distance_m"},
+        {"reset_view", "Reset the editor camera"}, {"undo", "Undo one draft edit or saved transaction"},
+        {"redo", "Redo one draft edit or saved transaction"}, {"save", "Verify and commit the draft"},
+        {"play", "Save draft and play in an isolated DX12 Player"}, {"pause", "Pause in the game tab"},
+        {"resume", "Resume the game"}, {"step", "Advance one paused tick"}, {"stop", "Discard PlayWorld"},
+        {"build", "Build and verify the current configuration"}, {"refresh", "Read the saved project when clean"}})
+        list.push_back({{"op", op}, {"description", detail}});
+    return {{"commands", list}, {"guards", {"expected_context", "expected_revision"}}};
+}
+
+void validate_shape(const Json& command)
+{
+    require(command.is_object() && command.contains("op"));
+    const auto op = command.at("op").get<std::string>();
+    auto exact = [&](std::initializer_list<const char*> fields) {
+        require(command.size() == fields.size() + 1 &&
+                std::ranges::all_of(fields, [&](auto key) { return command.contains(key); }));
+    };
+    if (op == "profile") {
+        require((command.contains("preset") || command.contains("damage")) &&
+                command.size() == 1 + command.contains("preset") + command.contains("damage"));
+    } else if (op == "asset_reimport") {
+        exact({"asset_id","expected_key"});
+    } else if (op == "prefab") {
+        const std::string action = command.at("action");
+        require(action == "create" || action == "instantiate" || action == "reapply" || action == "revert" || action == "detach");
+        if (command.contains("value")) exact({"entity", "action", "value"});
+        else exact({"entity", "action"});
+    } else if (op == "scene") {
+        const auto field = command.at("field").get<std::string>();
+        require(field == "create" || field == "duplicate" || field == "parent" || field == "translation" ||
+                field == "rotation" || field == "scale" || field == "name" || field == "delete" || field == "color");
+        if (field == "create") exact({"field", "value"});
+        else if (field == "duplicate") exact({"field", "entity"});
+        else exact({"entity", "field", "value"});
+    } else if (op == "select" || op == "focus") exact({"entity"});
+    else if (op == "panel") exact({"visible", "panel"});
+    else if (op == "tool") exact({"tool"});
+    else if (op == "grid" || op == "snap") exact({"enabled"});
+    else if (op == "camera") exact({"value"});
+    else exact({});
+}
+}
+
+Editor::Editor(void* window, fs::path workspace, fs::path project, std::string pipe, Theme& theme,
+    render::Dx12Renderer& renderer, Compositor& compositor)
+    : window_(window), workspace_(std::move(workspace)), pipe_id_(std::move(pipe)), theme_(theme),
+      renderer_(renderer), compositor_(compositor), catalog_(modules::load_catalog(fs::u8path(MAHA_SOURCE_ROOT) / "modules")),
+      bridge_(pipe_id_), context_id_(kernel::Uuid::generate().str())
+{
+    fs::create_directories(workspace_);
+    if (project.empty()) {
+        project = workspace_ / "Arena";
+        if (!fs::exists(project)) commands::create_project(project, preset_file(new_preset_), catalog_);
+    }
+    auto initial = Document::load(project, catalog_);
+    const auto& actors = initial.current.project.at("settings").at("combat").at("actors");
+    if (!actors.empty()) initial.current.selected = actors.front().at("id").get<std::string>();
+    install(std::move(initial));
+    scan_projects();
+    job_ = {{"status", "idle"}};
+    runtime_ = play_.state();
+    controls_ = Json::array();
+    log("장면을 열었습니다.  " + document_.saved.at("name").get<std::string>());
+}
+
+Editor::~Editor()
+{
+    ask_stop_.request_stop();
+    play_.stop();
+}
+
+void Editor::scan_projects()
+{
+    projects_.clear();
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(workspace_, ec)) {
+        if (entry.is_directory(ec) && fs::is_regular_file(entry.path() / "project.maha.json", ec))
+            projects_.push_back(entry.path());
+    }
+    std::ranges::sort(projects_);
+}
+
+std::wstring Editor::title() const
+{
+    return (dirty_ ? L"* " : L"") + document_.root.filename().native() + L"  —  MachStudio";
+}
+
+std::string Editor::context() const { return context_id_ + "-" + std::to_string(serial_); }
+
+Panel& Editor::panel(std::string_view id)
+{
+    for (auto& p : panels_) if (id == p.id) return p;
+    reject("E_ARGUMENT", "Unknown panel");
+}
+
+int Editor::damage() const
+{
+    const auto& combat = draft().project.at("settings").at("combat");
+    return combat.value("rules", Json::object()).value("damage",
+        document_.saved.at("parameters").at("damage").at("default").get<int>());
+}
+
+void Editor::log(std::string message, std::string code)
+{
+    auto stamp = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+    events_.push_back({{"time", std::format("{:%T}", stamp)}, {"code", code}, {"message", std::move(message)}});
+    if (events_.size() > 80) events_.erase(events_.begin());
+}
+
+void Editor::fail(const std::exception& e)
+{
+    log(describe(e), error_code(e));
+    viewport_.cancel_preview();
+    editing_id_.clear();
+    drag_id_.clear();
+    modifying_ = false;
+}
+
+void Editor::load_view(const Document& doc, const Draft& next)
+{
+    const auto style = next.project.at("bindings").at("render.style").get<std::string>();
+    if (style != style_) {
+        Viewport candidate;
+        candidate.load(doc.root, doc.inspect(next));
+        if (!style_.empty() && doc.root == document_.root) candidate.set_camera(viewport_.state().at("camera"));
+        candidate.grid = viewport_.grid;
+        candidate.snap = viewport_.snap;
+        const auto result = renderer_.install_style_pipeline(render::scene_render_graph(), candidate.shaders());
+        if (!result) reject(result.error().code, result.error().message);
+        viewport_ = std::move(candidate);
+        style_ = style;
+    } else {
+        viewport_.load(doc.root, doc.inspect(next));
+    }
+    editing_id_.clear();
+    drag_id_.clear();
+    modifying_ = false;
+}
+
+void Editor::install(Document next)
+{
+    load_view(next, next.current);
+    if (document_.root != next.root) {
+        filter_.clear();
+        asset_id_.clear();
+        last_prompt_.clear();
+        answer_.clear();
+        provider_ = nullptr;
+        assistant_error_.clear();
+    }
+    document_ = std::move(next);
+    dirty_ = document_.dirty();
+    damage_edit_ = damage();
+    touch();
+}
+
+void Editor::start_work(std::string op, const fs::path& path, const std::string& preset, Json asset)
+{
+    if (busy()) reject("E_BUSY", "A project operation is in progress");
+    const auto id = kernel::Uuid::generate().str();
+    auto doc = document_;
+    doc.past.clear();
+    doc.future.clear();
+    play_after_job_ = op == "play";
+    started_ = Clock::now();
+    work_ = std::async(std::launch::async, [this, op, path, preset, id, asset, doc = std::move(doc)] {
+        if (op == "create" || op == "open") {
+            if (op == "create") commands::create_project(path, preset_file(preset), catalog_);
+            return Document::load(path, catalog_);
+        }
+        if (op == "asset_reimport") {
+            const auto result = commands::reimport_asset(doc.root, asset);
+            auto updated = Document::load(doc.root, catalog_, doc.current.selected);
+            updated.saved["reimport"] = result;
+            return updated;
+        }
+        if (op == "refresh") return Document::load(doc.root, catalog_, doc.current.selected);
+        return doc.publish(catalog_, op, id);
+    });
+    job_ = {{"id", id}, {"op", op}, {"status", "running"}, {"detail", "작업 중"}};
+    log(op + "  /  작업 시작");
+    touch();
+}
+
+void Editor::poll_work()
+{
+    if (!busy() || work_.wait_for(0ms) != std::future_status::ready) return;
+    const auto op = job_.at("op").get<std::string>();
+    try {
+        auto result = work_.get();
+        install(std::move(result));
+        if (op == "create" || op == "open") scan_projects();
+        if (play_after_job_) start_play();
+        job_.update({{"status", "succeeded"}, {"revision", revision()}, {"detail", "완료"}});
+        log(std::format("{}  /  완료  ·  r{}", op, revision()));
+        if (close_after_job_) request_close();
+    } catch (const std::exception& e) {
+        fail(e);
+        job_.update({{"status", "failed"}, {"code", error_code(e)}, {"detail", describe(e)}});
+    }
+    job_["elapsed_ms"] = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started_).count();
+    play_after_job_ = close_after_job_ = false;
+    touch();
+}
+
+void Editor::start_play()
+{
+    auto& scene = panel("scene");
+    scene.open = true;
+    focus_panel_ = scene.id;
+    play_.start(window_, document_.root, catalog_, revision());
+    log("저장된 장면에서 PlayWorld 시작");
+}
+
+void Editor::request_close()
+{
+    if (busy() || dirty_ || assistant_.valid()) {
+        close_requested_ = true;
+        return;
+    }
+    closing_ = true;
+    ask_stop_.request_stop();
+    play_.stop();
+}
+
+void Editor::apply(const Json& command)
+{
+    validate_shape(command);
+    const auto op = command.at("op").get<std::string>();
+    if (closing_) reject("E_BUSY", "Editor closing");
+    if (op == "panel") {
+        auto& p = panel(command.at("panel").get<std::string>());
+        p.open = command.at("visible").get<bool>();
+        if (p.open) focus_panel_ = p.id;
+    } else if (op == "stop") {
+        if (!play_.active()) reject("E_PLAY_MODE", "Game is stopped");
+        play_.stop();
+    } else if (op == "resume" || op == "pause" || op == "step") {
+        if (!play_.active() || play_.state().at("mode") != (op == "pause" ? "playing" : "paused"))
+            reject("E_PLAY_MODE", "The requested game control is disabled");
+        if (op == "step") play_.step();
+        else play_.pause(op == "pause");
+    } else if (op == "select" || op == "focus") {
+        const auto id = command.at("entity").is_null() && op == "select" ? "" : command.at("entity").get<std::string>();
+        if ((!id.empty() || !command.at("entity").is_null()) && !find_entity(draft().scene, id))
+            reject("E_ENTITY", "Unknown entity");
+        if (op == "focus") viewport_.focus(id);
+        viewport_.cancel_preview();
+        document_.current.selected = id;
+        editing_id_.clear();
+        drag_id_.clear();
+        reveal_ = !id.empty();
+    } else if (op == "grid") viewport_.grid = command.at("enabled").get<bool>();
+    else if (op == "snap") viewport_.snap = command.at("enabled").get<bool>();
+    else if (op == "camera") viewport_.set_camera(command.at("value"));
+    else if (op == "reset_view") viewport_.reset();
+    else if (op == "tool") {
+        auto tool = command.at("tool").get<std::string>();
+        require(tool == "select" || tool == "move" || tool == "rotate" || tool == "scale");
+        tool_ = std::move(tool);
+    } else {
+        if (!can_edit()) reject("E_BUSY", "Stop the player or wait for the current job");
+        if (op == "asset_reimport") {
+            if (dirty_) reject("E_UNSAVED", "Save the draft before reimporting assets");
+            const auto& id = command.at("asset_id");
+            const auto& key = command.at("expected_key");
+            const auto& assets = document_.saved.at("assets");
+            if (!std::ranges::any_of(assets, [&](const Json& item) {
+                return item.at("asset_id") == id && item.at("key") == key;
+            })) reject("E_ASSET_STALE", "Asset not listed or changed");
+            start_work(op, {}, {}, {{"asset_id",id},{"expected_key",key},{"expected_revision",revision()}});
+        } else if (op == "refresh" || op == "build" || op == "play" || op == "save") {
+            if (op == "refresh" && dirty_) reject("E_UNSAVED", "Save the draft before refreshing");
+            if (op == "save" && !dirty_) return;
+            if (op == "play" && !dirty_ && !document_.saved.at("build").is_null()) start_play();
+            else start_work(op);
+        } else {
+            Draft next;
+            if (op == "undo" || op == "redo") {
+                const bool undo = op == "undo";
+                if (!(undo ? document_.can_undo() : document_.can_redo())) reject("E_HISTORY_EMPTY", "No such history entry");
+                const auto& history = undo ? document_.past : document_.future;
+                if (history.empty()) {
+                    start_work(op);
+                    return;
+                }
+                next = history.back();
+            } else {
+                require(op == "scene" || op == "profile" || op == "prefab");
+                next = draft();
+                next.change(document_.root, catalog_, command);
+                if (next.same_data(draft())) {
+                    viewport_.cancel_preview();
+                    return;
+                }
+            }
+            load_view(document_, next);
+            reveal_ = next.selected != selected();
+            document_.accept(std::move(next), op);
+            dirty_ = document_.dirty();
+            ++edit_revision_;
+            damage_edit_ = damage();
+            log((op == "undo" ? "실행 취소  /  " : op == "redo" ? "다시 실행  /  " : "") + draft().label);
+        }
+    }
+    touch();
+}
+
+void Editor::submit(Json command)
+{
+    if (!local_) local_ = std::move(command);
+}
+
+void Editor::submit_edit(std::string field, Json value)
+{
+    submit({{"op", "scene"}, {"field", std::move(field)}, {"entity", selected()}, {"value", std::move(value)}});
+}
+
+Json Editor::state() const
+{
+    Json panels = Json::object();
+    for (const auto& p : panels_) {
+        panels[p.id] = {{"label", p.label}, {"open", p.open}, {"visible", p.visible && p.open},
+                        {"focused", p.focused}, {"bounds", {p.pos.x, p.pos.y, p.size.x, p.size.y}}};
+    }
+    auto scene = draft().scene;
+    for (auto& e : scene.at("entities")) {
+        e["name"] = entity_name(e);
+        auto info = commands::prefab_info(draft().project.at("settings"), e.at("id").get<std::string>());
+        if (!info.is_null()) e["prefab"] = std::move(info);
+    }
+    auto params = document_.saved.at("parameters");
+    params["damage"]["value"] = damage();
+    auto runtime = runtime_;
+    runtime.erase("run_log");
+    runtime.erase("run_diagnostics");
+    auto diagnostic = events_;
+    while (diagnostic.size() > 8) diagnostic.erase(diagnostic.begin());
+    const auto& project = draft().project;
+    auto history = document_.history();
+    if (auto& list = history.at("entries"); list.size() > 32)
+        list.erase(list.begin(), list.end() - 32);
+    return {{"project", project.at("name")}, {"project_id", project.at("project_id")},
+        {"preset", project.at("preset").at("id")}, {"revision", revision()}, {"edit_revision", edit_revision_},
+        {"context", context()}, {"selected", selected().empty() ? Json(nullptr) : Json(selected())},
+        {"panels", panels}, {"controls", controls_}, {"scene", std::move(scene)},
+        {"viewport", viewport_.state(true)}, {"camera", view_state_.at("camera")}, {"tool", tool_},
+        {"grid", viewport_.grid}, {"snap", viewport_.snap}, {"parameters", params},
+        {"modules", {{"bindings", project.at("bindings")}, {"roots", project.at("modules")},
+            {"presets", document_.saved.at("presets")}, {"installed", document_.saved.at("installed")}}},
+        {"assets",document_.saved.at("assets")},
+        {"mode", runtime_.at("mode")}, {"runtime", std::move(runtime)}, {"history", std::move(history)},
+        {"busy", busy() || modifying_}, {"dirty", dirty_}, {"job", job_}, {"diagnostics", std::move(diagnostic)}};
+}
+
+Json Editor::dispatch(const Json& message)
+{
+    require(message.is_object());
+    const auto op = message.at("op").get<std::string>();
+    if (op == "state" && message.size() == 1) return state();
+    if (op == "commands" && message.size() == 1) return command_list();
+    require(op == "action" && message.size() == 4 && message.contains("command") &&
+            message.at("expected_revision").is_number_unsigned() && message.at("expected_context").is_string());
+    if (message.at("expected_revision") != revision()) reject("E_STALE_REVISION", "Project revision changed");
+    if (message.at("expected_context") != context()) reject("E_STALE_CONTEXT", "Editor state changed");
+    if (modifying_ || close_requested_ || closing_) reject("E_BUSY", "Finish the current interaction first");
+    const auto was_busy = busy();
+    apply(message.at("command"));
+    const auto accepted = busy() && !was_busy;
+    Json result{{"status", accepted ? "accepted" : "succeeded"}, {"context", context()}, {"revision", revision()},
+                {"edit_revision", edit_revision_}, {"dirty", dirty_},
+                {"selected", selected().empty() ? Json(nullptr) : Json(selected())}};
+    if (accepted) result["job"] = job_.at("id");
+    return result;
+}
+
+void Editor::poll_assistant()
+{
+    if (assistant_.valid() && assistant_.wait_for(0ms) == std::future_status::ready) {
+        try {
+            auto response = assistant_.get();
+            if (response.at("ok") == false) {
+                provider_ = response.value("provider", Json(nullptr));
+                const auto& err = response.at("error");
+                reject(err.at("code").get<std::string>(), err.at("message").get<std::string>());
+            }
+            const auto& result = response.at("result");
+            provider_ = result.value("provider", Json(nullptr));
+            if (result.at("status") == "answered") {
+                answer_ = result.at("answer").get<std::string>();
+            } else {
+                const auto& command = result.at("command");
+                const std::string op = command.at("op").get<std::string>();
+                const auto name = op == "scene" ? command.at("field").get<std::string>() : op;
+                answer_ = name + (result.at("status") == "accepted" ? " 작업을 시작했습니다." :
+                    dirty_ ? " 변경을 적용했습니다. 아직 저장하지 않았습니다." : " 명령을 실행했습니다.");
+            }
+            log("Codex  /  " + result.at("status").get<std::string>());
+        } catch (const std::exception& e) {
+            assistant_error_ = error_code(e) + "  " + describe(e);
+            log("Codex  /  " + error_code(e), error_code(e));
+        }
+    }
+    if (!send_ || assistant_.valid()) return;
+    send_ = false;
+    last_prompt_ = std::exchange(prompt_, {});
+    answer_.clear();
+    assistant_error_.clear();
+    provider_ = nullptr;
+    ask_stop_ = {};
+    assistant_ = std::async(std::launch::async, commands::ask_studio,
+        pipe_id_, last_prompt_, revision(), context(), ask_stop_.get_token());
+}
+
+void Editor::update()
+{
+    poll_work();
+    poll_assistant();
+    play_.update(game_.x, game_.y, game_.width, game_.height);
+    runtime_ = play_.state();
+    auto mode = runtime_.at("mode").get<std::string>();
+    if (mode != last_mode_) {
+        if (mode == "error") log(runtime_.value("error", "Player failed"), "E_PLAYER");
+        else log("Player  /  " + mode);
+        last_mode_ = mode;
+        touch();
+    }
+    if (closing_ && !busy() && !play_.active() && !assistant_.valid()) done_ = true;
+    if (capture_) {
+        if (capture_->expired || Clock::now() - capture_start_ > 5s) {
+            capture_->answer.set_value(error_reply("E_TIMEOUT", "Game preview did not arrive"));
+            capture_.reset();
+        } else if (capture_id_ == 0 || !play_.active() ||
+            runtime_.at("capture").at("id") == capture_id_) compositor_.capture_ui = true;
+    }
+    if (view_state_.is_null()) return;
+    if (auto query = bridge_.next()) {
+        try {
+            if (query->message == Json{{"op", "screenshot"}}) {
+                if (capture_) reject("E_BUSY", "Capture in progress");
+                capture_id_ = play_.active() && game_.width && runtime_.at("visible") == true ? play_.request_capture() : 0;
+                capture_start_ = Clock::now();
+                capture_ = query;
+                compositor_.capture_ui = capture_id_ == 0;
+            } else {
+                auto result = dispatch(query->message);
+                query->answer.set_value({{"ok", true}, {"result", std::move(result)}});
+            }
+        } catch (const std::exception& e) {
+            query->answer.set_value(error_reply(error_code(e), describe(e)));
+        }
+    }
+}
+
+void Editor::after_present(unsigned width, unsigned height)
+{
+    if (!capture_ || !compositor_.capture_ui) return;
+    compositor_.capture_ui = false;
+    try {
+        auto bmp = capture_id_ ? play_.capture_bmp(capture_id_) : std::vector<std::byte>{};
+        if (capture_id_ && bmp.empty()) reject("E_CAPTURE", "Could not read game preview");
+        auto png = capture_png(renderer_, width, height, bmp, game_);
+        capture_->answer.set_value({{"ok", true}, {"result", {{"mimeType", "image/png"},
+            {"data", encode_base64(png)}, {"revision", revision()}, {"context", context()}}}});
+    } catch (const std::exception& e) {
+        capture_->answer.set_value(error_reply(error_code(e), describe(e)));
+    }
+    capture_.reset();
+}
+
+}

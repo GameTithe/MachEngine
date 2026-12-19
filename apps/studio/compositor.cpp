@@ -10,6 +10,8 @@
 #include <format>
 #include <stdexcept>
 #include <vector>
+#include <algorithm>
+#include <cstring>
 
 namespace maha::studio {
 namespace {
@@ -127,14 +129,56 @@ void Compositor::record(ID3D12GraphicsCommandList* list, ID3D12Resource* scene,
     }
 }
 
-std::string png_from_bmp(const std::filesystem::path& path)
+namespace {
+struct Pixels {
+    std::size_t offset{};
+    unsigned w{}, h{};
+    explicit Pixels(std::span<const std::byte> source)
+    {
+        BITMAPFILEHEADER file{};
+        BITMAPINFOHEADER info{};
+        if (source.size() < sizeof(file) + sizeof(info)) throw std::runtime_error("Incomplete game capture");
+        std::memcpy(&file, source.data(), sizeof(file));
+        std::memcpy(&info, source.data() + sizeof(file), sizeof(info));
+        if (file.bfType != 0x4D42 || info.biCompression != BI_RGB || info.biBitCount != 32 ||
+            info.biWidth < 1 || info.biWidth > 4096 || info.biHeight >= 0 || info.biHeight < -4096 ||
+            file.bfOffBits + std::size_t(info.biWidth) * unsigned(-info.biHeight) * 4 > source.size())
+            throw std::runtime_error("Unsupported preview format");
+        offset = file.bfOffBits;
+        w = unsigned(info.biWidth);
+        h = unsigned(-info.biHeight);
+    }
+};
+}
+
+std::string capture_png(render::Dx12Renderer& renderer, unsigned width, unsigned height,
+                        std::span<const std::byte> game, Region region)
 {
+    constexpr unsigned max_w = 3840, max_h = 2160;
+    std::vector<std::byte> image(64 + std::min(max_w, width) * std::min(max_h, height) * 4);
+    const auto captured = render::Dx12Preview::capture_bmp(renderer, image, max_w, max_h);
+    if (!captured) throw std::runtime_error(captured.error().message);
+    const Pixels ui(image);
+    auto* dest = image.data() + ui.offset;
+    if (!game.empty() && region.width > 0 && region.height > 0) {
+        // The game owns a child HWND, so merge only its readback into the editor image.
+        const Pixels child(game);
+        const auto x0 = int(std::round(region.x * double(ui.w) / width));
+        const auto y0 = int(std::round(region.y * double(ui.h) / height));
+        const auto w = int(std::round(region.width * double(ui.w) / width));
+        const auto h = int(std::round(region.height * double(ui.h) / height));
+        for (int y = std::max(y0, 0); y < std::min(int(ui.h), y0 + h); ++y) {
+            for (int x = std::max(x0, 0); x < std::min(int(ui.w), x0 + w); ++x) {
+                const auto src = ((y - y0) * child.h / h * child.w + (x - x0) * child.w / w) * 4;
+                std::memcpy(dest + (y * ui.w + x) * 4, game.data() + child.offset + src, 4);
+            }
+        }
+    }
     ComPtr<IWICImagingFactory> factory;
     require(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)));
-    ComPtr<IWICBitmapDecoder> decoder;
-    require(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder));
-    ComPtr<IWICBitmapFrameDecode> frame;
-    require(decoder->GetFrame(0, &frame));
+    ComPtr<IWICBitmap> frame;
+    require(factory->CreateBitmapFromMemory(ui.w, ui.h, GUID_WICPixelFormat32bppBGRA, ui.w * 4, ui.w * ui.h * 4,
+        reinterpret_cast<BYTE*>(dest), &frame));
     ComPtr<IWICFormatConverter> rgb;
     require(factory->CreateFormatConverter(&rgb));
     require(rgb->Initialize(frame.Get(), GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone, nullptr, 0,

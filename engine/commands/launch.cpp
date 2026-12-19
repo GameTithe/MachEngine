@@ -1,4 +1,5 @@
 #include "engine/commands/launch.hpp"
+#include "engine/commands/prefab.hpp"
 #include "engine/commands/authoring.hpp"
 
 #include "engine/assets/ready.hpp"
@@ -76,7 +77,7 @@ private:
     bool registered_{};
 };
 
-DWORD wait_for_agent(HANDLE process, const fs::path& cancel_file, DWORD budget)
+DWORD wait_for_agent(HANDLE process, const fs::path& cancel_file, DWORD budget, std::stop_token stop)
 {
     auto deadline = GetTickCount64() + budget;
     bool cancelling = false;
@@ -84,6 +85,7 @@ DWORD wait_for_agent(HANDLE process, const fs::path& cancel_file, DWORD budget)
         const DWORD result = WaitForSingleObject(process, 100);
         if (result != WAIT_TIMEOUT) return result;
         const auto now = GetTickCount64();
+        if (stop.stop_requested()) throw ValidationError("E_CANCELLED", "", "Studio request cancelled");
         if (!cancelling && agent_cancel_requested.load(std::memory_order_relaxed)) {
             NativeHandle request(CreateFileW(cancel_file.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
                                              CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr));
@@ -150,7 +152,7 @@ DWORD wait_for_studio_player(HANDLE process, const std::stop_token& stop)
 DWORD run_process(const fs::path& executable, const std::vector<std::wstring>& arguments,
                   const fs::path& working, const fs::path& log, const fs::path& error_log,
                   std::optional<std::string_view> agent_input = std::nullopt, DWORD process_timeout = INFINITE,
-                  const StudioRun* studio = nullptr)
+                  const StudioRun* studio = nullptr, std::stop_token stop = {})
 {
     SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
     const DWORD output_sharing = FILE_SHARE_READ | (agent_input ? FILE_SHARE_DELETE : 0);
@@ -217,7 +219,7 @@ DWORD run_process(const fs::path& executable, const std::vector<std::wstring>& a
     startup.StartupInfo.hStdError = error_output ? error_output.get() : output.get();
     startup.lpAttributeList = attributes;
     PROCESS_INFORMATION process{};
-    const AgentConsoleCancellation console_control(agent_input.has_value());
+    const AgentConsoleCancellation console_control(agent_input.has_value() && !stop.stop_possible());
     DWORD creation = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
     NativeHandle job;
     if (agent_input || studio) {
@@ -242,7 +244,7 @@ DWORD run_process(const fs::path& executable, const std::vector<std::wstring>& a
         throw ValidationError("E_PROCESS", "", "Cannot start isolated child process");
     }
     const auto wait = studio ? wait_for_studio_player(handle.get(), studio->stop)
-        : agent_input ? wait_for_agent(handle.get(), log.parent_path() / "cancel", process_timeout)
+        : agent_input ? wait_for_agent(handle.get(), log.parent_path() / "cancel", process_timeout, stop)
                       : WaitForSingleObject(handle.get(), process_timeout);
     if (wait == WAIT_TIMEOUT) {
         if (!agent_input) {
@@ -829,6 +831,22 @@ Json run_player(const fs::path& project, const modules::Catalog& catalog, const 
     return launch_prepared_player(root, active, lock, player, options);
 }
 
+Json run_prepared(const std::filesystem::path& root, const Json& candidate, const Json& lock,
+                  const Json& receipt, const StudioRun& studio)
+{
+    if (!studio.channel || receipt.at("configuration") != "development" ||
+        !modules::is_action_profile(lock.at("project_profile").get_ref<const std::string&>()) ||
+        candidate.at("preset").at("id") != lock.at("project_profile")) {
+        throw ValidationError("E_PLAY_MODE", "", "A prepared Studio action build is required");
+    }
+    const ProjectSnapshot active{candidate, studio.revision};
+    const auto player = verify_player(receipt, root);
+    if (!matches_build(player, active, lock))
+        throw ValidationError("E_BUILD_STALE", "", "Reload candidate and receipt do not match");
+    validate_action_candidate(root, candidate);
+    return launch_prepared_player(root, active, lock, player, RunOptions{.studio = &studio});
+}
+
 void validate_action_candidate(const fs::path& project, const Json& candidate)
 {
     const auto& profile = candidate.at("preset").at("id").get_ref<const std::string&>();
@@ -838,6 +856,9 @@ void validate_action_candidate(const fs::path& project, const Json& candidate)
     const auto root = fs::absolute(project);
     const auto request = primitive_request(root, ProjectSnapshot{candidate, 0}, {});
     validate_scene(request_scene(request), root, &candidate);
+    if (candidate.at("settings").contains("editor")) {
+        validate_prefabs(Json::parse(read_all(request_scene(request))), candidate.at("settings"));
+    }
 }
 
 PreparedChange prepare_action_change(const fs::path& project, const modules::Catalog& catalog, const Json& candidate,
@@ -1022,6 +1043,27 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     provenance["package"] = path_text(destination);
     provenance["revision"] = active.revision;
     return provenance;
+}
+
+Json ask_studio(std::string_view pipe, std::string_view prompt, std::uint64_t revision,
+                std::string_view context, std::stop_token stop)
+{
+    const auto node = fs::u8path(MAHA_NODE_COMMAND);
+    if (!node.is_absolute() || !fs::is_regular_file(node))
+        throw ValidationError("E_ENV", "node.exe", "Node.js LTS is required by the development AgentHost");
+    if (prompt.empty() || prompt.size() > 16384)
+        throw ValidationError("E_ARGUMENT", "", "Enter a short request");
+    const AgentFiles files;
+    const auto output = files.directory / "reply.json";
+    const auto script = source_root / "tools" / "studio-agent" / "cli.ts";
+    const std::vector<std::wstring> args{script.native(), L"--pipe", fs::u8path(pipe).native(), L"ask",
+        L"--revision", std::to_wstring(revision), L"--context", fs::u8path(context).native()};
+    const auto status = run_process(node, args, source_root, output, {}, prompt, 180'000, nullptr, stop);
+    const auto reply = Json::parse(read_all(output), nullptr, false);
+    if (!reply.is_object() || !reply.contains("ok") || reply.at("ok") != (status == 0) ||
+        !reply.contains(status == 0 ? "result" : "error"))
+        throw ValidationError("E_PROTOCOL", "", "Unexpected response from Studio AgentHost");
+    return reply;
 }
 
 Json ask_player(const fs::path& project, std::wstring_view prompt, std::string_view request_id,

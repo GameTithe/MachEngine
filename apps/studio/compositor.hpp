@@ -2,7 +2,8 @@
 
 #include "engine/render/dx12_compositor.hpp"
 #include <imgui.h>
-#include <filesystem>
+#include "engine/render/dx12_renderer.hpp"
+#include <span>
 #include <memory>
 #include <string>
 
@@ -22,7 +23,12 @@ private:
     std::unique_ptr<Data> data_;
 };
 
-std::string png_from_bmp(const std::filesystem::path&);
+struct Region {
+    int x{}, y{}, width{}, height{};
+};
+
+std::string capture_png(render::Dx12Renderer& renderer, unsigned width, unsigned height,
+                        std::span<const std::byte> game, Region region);
 std::string encode_base64(std::string_view bytes);
 
 }

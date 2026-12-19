@@ -1,0 +1,186 @@
+#include "document.hpp"
+
+#include "engine/commands/launch.hpp"
+#include "engine/commands/assetdb.hpp"
+#include "engine/commands/project.hpp"
+#include "engine/commands/prefab.hpp"
+#include "engine/kernel/kernel.hpp"
+#include "engine/modules/player_profile.hpp"
+#include "engine/modules/resolver.hpp"
+
+#include <algorithm>
+#include <format>
+#include <map>
+
+namespace maha::studio {
+using modules::ValidationError;
+
+std::string utf8(const fs::path& path)
+{
+    const auto bytes = path.u8string();
+    return std::string(bytes.begin(), bytes.end());
+}
+
+fs::path preset_file(const std::string& preset)
+{
+    if (!modules::is_action_profile(preset)) throw ValidationError("E_PROFILE", "", "Choose an action preset");
+    return fs::u8path(MAHA_SOURCE_ROOT) / "presets" / (preset + ".preset.json");
+}
+
+const Json* find_entity(const Json& scene, std::string_view id)
+{
+    const auto& entities = scene.at("entities");
+    const auto it = std::ranges::find_if(entities, [&](const Json& item) { return item.at("id").get_ref<const std::string&>() == id; });
+    return it == entities.end() ? nullptr : &*it;
+}
+
+std::string entity_name(const Json& entity)
+{
+    if (entity.contains("name")) return entity.at("name").get<std::string>();
+    const auto& id = entity.at("id").get_ref<const std::string&>();
+    if (id.starts_with("73000000-0000-4000-8000-000000000")) {
+        static const std::map<std::string_view, std::string_view> labels{
+            {"001", "Player"}, {"002", "Hit sphere"}, {"003", "Body pivot"},
+            {"010", "Enemy"}, {"011", "Hit sphere"}, {"012", "Body pivot"},
+            {"100", "Arena floor"}, {"102", "South wall"}, {"104", "North wall"},
+            {"106", "East wall"}, {"108", "West wall"}, {"110", "Divider"},
+            {"112", "Barrier A"}, {"114", "Barrier B"}, {"116", "Step 01"},
+            {"118", "Step 02"}, {"120", "Step 03"}, {"122", "Ramp"}};
+        if (const auto it = labels.find(std::string_view(id).substr(33)); it != labels.end())
+            return std::string(it->second);
+        if (entity.at("components").contains("mesh_renderer")) return "Surface";
+    }
+    const auto& parts = entity.at("components");
+    return std::string(parts.contains("mesh_renderer") ? "Mesh " : "Object ") + id.substr(0, 6);
+}
+
+bool Draft::same_data(const Draft& other) const
+{
+    return project == other.project && scene == other.scene;
+}
+
+void Draft::change(const fs::path& root, const modules::Catalog& catalog, const Json& command)
+{
+    if (command.at("op") == "profile") {
+        if (command.contains("preset")) {
+            const auto preset = command.at("preset").get<std::string>();
+            const auto plan = modules::read_document(preset_file(preset), modules::DocumentKind::preset);
+            if (plan.at("id") != preset) throw ValidationError("E_PROFILE", "", "Mismatched preset");
+            project = commands::select_preset(project, plan);
+        }
+        if (command.contains("damage")) {
+            const auto& value = command.at("damage");
+            if (!value.is_number_integer() || value < 1 || value > 10000)
+                throw ValidationError("E_ARGUMENT", "", "Damage must be an integer from 1 to 10000");
+            project["settings"]["combat"]["rules"]["damage"] = value;
+        }
+        modules::resolve(catalog, project);
+        label = "게임 설정 변경";
+        return;
+    }
+    if (command.at("op") == "prefab") {
+        const auto action = command.at("action").get<std::string>();
+        selected = commands::edit_prefab(root, scene, project.at("settings"),
+            command.at("entity").get<std::string>(), action, command.value("value", Json(nullptr)));
+        label = "프리팹  /  " + action;
+        return;
+    }
+    const auto field = command.at("field").get<std::string>();
+    const auto id = field == "create" ? kernel::Uuid::generate().str() : command.at("entity").get<std::string>();
+    const Json value = field == "duplicate" ? Json(kernel::Uuid::generate().str()) : command.at("value");
+    const auto* before = find_entity(scene, id);
+    const auto original_name = before ? entity_name(*before) : "";
+    if (field == "create") {
+        scene = commands::edit_scene(root, scene, project.at("settings"), id, field, value);
+        selected = id;
+    } else {
+        selected = commands::edit_prefab(root, scene, project.at("settings"), id, field, value);
+    }
+    label = (original_name.empty() ? entity_name(*find_entity(scene, id)) : original_name) + "  /  " + field;
+}
+
+Document Document::load(const fs::path& root, const modules::Catalog& catalog, std::string selected)
+{
+    Document doc;
+    doc.root = fs::absolute(root).lexically_normal();
+    doc.base = commands::snapshot_project(doc.root);
+    doc.saved = commands::inspect_project(doc.root, catalog);
+    doc.saved["assets"] = commands::list_assets(doc.root).at("assets");
+    const auto& saved = doc.saved;
+    if (!saved.contains("scene")) throw ValidationError("E_PROFILE", "", "Studio requires a 3D action project");
+    if (saved.at("revision") != doc.base.revision ||
+        saved.at("history").at("entries").back().at("project_sha256") != modules::sha256(doc.base.document.dump(2) + '\n'))
+        throw ValidationError("E_STALE_REVISION", "", "Project changed while opening it");
+    const auto& scene = saved.at("scene");
+    if (!find_entity(scene, selected)) selected.clear();
+    doc.current = {doc.base.document, scene, std::move(selected), "저장한 장면"};
+    return doc;
+}
+
+bool Document::dirty() const
+{
+    return current.scene != saved.at("scene") || current.project != base.document;
+}
+
+bool Document::can_undo() const
+{
+    return !past.empty() || (!dirty() && saved.at("history").at("can_undo") == true);
+}
+
+bool Document::can_redo() const
+{
+    return !future.empty() || (!dirty() && saved.at("history").at("can_redo") == true);
+}
+
+void Document::accept(Draft draft, std::string_view op)
+{
+    if (op == "undo") {
+        future.push_back(std::move(current));
+        past.pop_back();
+    } else {
+        past.push_back(std::move(current));
+        if (past.size() > 128) past.pop_front();
+        if (op == "redo") future.pop_back();
+        else future.clear();
+    }
+    current = std::move(draft);
+}
+
+Json Document::inspect(const Draft& draft) const
+{
+    return {{"revision", base.revision}, {"scene", draft.scene}, {"settings", draft.project.at("settings")},
+            {"bindings", draft.project.at("bindings")}, {"preset", draft.project.at("preset").at("id")}};
+}
+
+Json Document::history() const
+{
+    auto history = saved.at("history");
+    history["can_undo"] = can_undo();
+    history["can_redo"] = can_redo();
+    history["draft"] = Json::array();
+    for (std::size_t i = 0; i < past.size(); ++i)
+        history["draft"].push_back(i + 1 < past.size() ? past[i + 1].label : current.label);
+    history["draft_redo"] = future.size();
+    return history;
+}
+
+Document Document::publish(const modules::Catalog& catalog, std::string_view action, const std::string& request_id) const
+{
+    const auto fresh = commands::snapshot_project(root);
+    if (fresh.revision != base.revision || fresh.document != base.document)
+        throw ValidationError("E_STALE_REVISION", "", "Another writer modified this project");
+    if (action == "undo" || action == "redo" || dirty()) {
+        auto plan = action == "undo" || action == "redo" ? commands::plan_history(root, action, catalog) :
+            commands::plan_draft(root, catalog, base, saved.at("scene"), current.scene, current.project);
+        if (plan.at("base_revision") != base.revision)
+            throw ValidationError("E_STALE_REVISION", "", "Project changed before applying this operation");
+        commands::apply_change(root, plan, request_id, catalog, nullptr,
+            [&](const Json& candidate, const Json& lock, std::uint64_t revision) {
+                return commands::prepare_action_change(root, catalog, candidate, lock, revision);
+            });
+    } else if (action == "build" || action == "play") {
+        commands::build_player(root, catalog, "development");
+    }
+    return load(root, catalog, current.selected);
+}
+}
