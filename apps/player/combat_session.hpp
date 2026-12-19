@@ -26,6 +26,10 @@ public:
     std::vector<combat::Status> fighters() const;
     const combat::Rules& rules() const { return rules_; }
     modules::Json snapshot() const;
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+    combat::CombatCheckpoint checkpoint(std::span<combat::FighterCheckpoint> fighters) const;
+    void restore(const combat::CombatCheckpoint& checkpoint, std::span<const combat::FighterCheckpoint> fighters);
+#endif
 
 private:
     combat::Rules rules_;

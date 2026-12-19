@@ -289,7 +289,8 @@ Json vector_json(kernel::Vec3 value)
 
 struct CharacterSession {
     CharacterSession(const world::AuthoringWorld& authored, const modules::ModuleHost& host,
-                     const Json& bindings, const Json& request, double speed, std::optional<kernel::Uuid> opponent = {})
+                     const Json& bindings, const Json& request, double speed, std::optional<kernel::Uuid> opponent = {},
+                     std::uint64_t completed_tick = 0)
         : arena(opponent.has_value())
     {
         const auto actors = require(authored.character_motors());
@@ -333,7 +334,7 @@ struct CharacterSession {
             }
             replay = read_character_replay(request.at("character_replay"), arena);
         }
-        require(motor.open_candidate(authored));
+        require(motor.open_candidate(authored, completed_tick));
         actor = require(motor.world()->resolve(player));
         require(motor.set_control_owner(actor, host.owner_of(provider)));
     }
@@ -729,6 +730,16 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     world::PlayWorld* play = nullptr;
     const bool has_character = authoring.has_character_motors();
     const bool arena_requested = request.contains("arena");
+#ifdef MAHA_STUDIO_PLAYER
+    std::optional<StudioView> studio;
+    if (studio_channel) {
+        if (headless || capture || measured || stop_at || !arena_requested) {
+            throw ValidationError("E_PLAY_MODE", "", "Studio requires an interactive arena");
+        }
+        studio.emplace(studio_channel, revision, authoring);
+    }
+    const auto* saved = studio ? studio->saved() : nullptr;
+#endif
     if (debug_overlay && !arena_requested) {
         throw ValidationError("E_DEBUG_OVERLAY", "debug_overlay", "Arena diagnostics require a selected arena");
     }
@@ -759,6 +770,14 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                 round_request["character_replay"] = round < arena_settings->replays.size()
                     ? arena_settings->replays.at(round) : Json::array();
             }
+#ifdef MAHA_STUDIO_PLAYER
+            if (saved && round == 0) {
+                const auto restored = studio->resume_scene(authoring,
+                    [&](const kernel::Uuid& id) { return assets.ensure_loaded(id); });
+                return std::make_unique<CharacterSession>(restored, host, bindings, round_request, speed, arena_settings->enemy,
+                                                           saved->script.tick);
+            }
+#endif
             return std::make_unique<CharacterSession>(authoring, host, bindings, round_request, speed, arena_settings->enemy);
         }
 #endif
@@ -875,18 +894,17 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     auto arena_restarts = Json::array();
     if (arena_settings) {
         arena_round = new_arena(*character);
+#ifdef MAHA_STUDIO_PLAYER
+        if (saved) arena_round->restore(*saved);
+#endif
         arena_starts.push_back(arena_round->baseline());
     }
 #endif
 
     HWND parent{};
 #ifdef MAHA_STUDIO_PLAYER
-    std::optional<StudioView> studio;
-    if (studio_channel) {
-        if (headless || capture || measured || stop_at || !arena_round) {
-            throw ValidationError("E_PLAY_MODE", "", "Studio requires an interactive arena");
-        }
-        studio.emplace(studio_channel, revision, character->player, arena_settings->enemy);
+    if (studio) {
+        studio->bind(character->player, arena_settings->enemy, character->camera_provider);
         parent = studio->parent();
     }
 #endif
@@ -904,6 +922,21 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #endif
     }
     kernel::FixedClock clock;
+#ifdef MAHA_STUDIO_PLAYER
+    if (saved) {
+        require(clock.step(saved->tick));
+        character->orientation = {saved->yaw, saved->pitch};
+        character->zoom_m = saved->zoom;
+        character->dash_ticks = saved->dash_ticks;
+        character->dash_remaining = saved->dash_remaining;
+        character->dash_velocity = saved->dash_velocity;
+        // Rebind camera, aim and presentation to fresh owners without submitting another movement tick.
+        const contracts::LookIntent look{{character->player, host.owner_of(character->provider), saved->script.tick},
+                                         saved->yaw, saved->pitch};
+        character->update_camera(host, input::ActionFrame{.tick = saved->script.tick, .focused = false},
+                                 look, display->width, display->height);
+    }
+#endif
     auto now = platform::monotonic_now();
     Json captured_snapshot;
 #ifdef MAHA_DEVELOPMENT_OVERLAY
@@ -947,7 +980,8 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #endif
         std::uint64_t steps = 1;
 #ifdef MAHA_STUDIO_PLAYER
-        if (studio && (!studio->visible() || !display->width || !display->height)) {
+        if (studio && studio->resumed()) now = platform::monotonic_now();
+        if (studio && (!studio->rendering() || !display->width || !display->height)) {
             display->window.take_relative_mouse();
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
             now = platform::monotonic_now();
@@ -1079,7 +1113,15 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #endif
             require(display->renderer.draw(snapshot, !headless && !measured));
 #ifdef MAHA_STUDIO_PLAYER
-            if (studio) studio->publish(display->renderer, snapshot, *arena_round, display->width, display->height);
+            if (studio) studio->publish(display->renderer, snapshot, *arena_round, display->width, display->height,
+                [&](auto& state) {
+                    state.yaw = character->orientation.yaw_rad;
+                    state.pitch = character->orientation.pitch_rad;
+                    state.zoom = character->zoom_m;
+                    state.dash_ticks = character->dash_ticks;
+                    state.dash_remaining = character->dash_remaining;
+                    state.dash_velocity = character->dash_velocity;
+                });
 #endif
 #ifdef MAHA_DEVELOPMENT_OVERLAY
             if (benchmark) benchmark->submitted(frame_started);

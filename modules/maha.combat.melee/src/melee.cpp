@@ -305,6 +305,74 @@ std::vector<Status> Melee::snapshot() const
     return output;
 }
 
+Result<CombatCheckpoint> Melee::checkpoint(std::span<FighterCheckpoint> fighters) const
+{
+    static_assert(max_combatants == std::tuple_size_v<decltype(FighterCheckpoint::hit)> * 64);
+    if (fighters.size() != session_->fighters.size()) {
+        return std::unexpected(fail("E_COMBAT_STATE", "Checkpoint requires the complete roster"));
+    }
+    for (std::size_t i = 0; i < fighters.size(); ++i) {
+        const auto& actor = session_->fighters[i];
+        auto& value = fighters[i];
+        value = {actor.authored.entity, actor.health, actor.cooldown, actor.immunity};
+        if (!actor.attack) continue;
+        value.attack_id = actor.attack->id;
+        value.attack_start = actor.attack->start;
+        value.direction = actor.attack->direction;
+        for (std::size_t target = 0; target < fighters.size(); ++target) {
+            if (actor.attack->hit[target]) value.hit[target / 64] |= std::uint64_t{1} << (target % 64);
+        }
+    }
+    return CombatCheckpoint{1, session_->tick, session_->next_attack, session_->rules};
+}
+
+Result<void> Melee::restore(const CombatCheckpoint& state, std::span<const FighterCheckpoint> fighters)
+{
+    const auto& rules = session_->rules;
+    if (!session_->program || session_->tick || state.version != 1 || !state.tick ||
+        state.tick > exact_tick_limit - 36000 || state.last_attack > state.tick * fighters.size() ||
+        fighters.size() != session_->fighters.size() || state.rules.active_ticks != rules.active_ticks ||
+        state.rules.windup_ticks != rules.windup_ticks || state.rules.recovery_ticks != rules.recovery_ticks ||
+        state.rules.immunity_ticks != rules.immunity_ticks || state.rules.reach_m != rules.reach_m) {
+        return std::unexpected(fail("E_COMBAT_STATE", "Incompatible combat checkpoint, roster or timing"));
+    }
+    auto staged = session_->fighters;
+    for (std::size_t i = 0; i < fighters.size(); ++i) {
+        const auto& saved = fighters[i];
+        auto& actor = staged[i];
+        if (saved.entity != actor.authored.entity || saved.health > actor.authored.health ||
+            saved.cooldown_until > state.tick + duration(rules) ||
+            saved.immune_until > state.tick + rules.immunity_ticks) {
+            return std::unexpected(fail("E_COMBAT_STATE", "Incompatible fighter", saved.entity.str()));
+        }
+        actor.health = saved.health;
+        actor.cooldown = saved.cooldown_until;
+        actor.immunity = saved.immune_until;
+        if (!saved.attack_id) continue;
+        const auto& direction = saved.direction;
+        if (!actor.health || saved.attack_id > state.last_attack || !saved.attack_start ||
+            saved.attack_start > state.tick || saved.cooldown_until <= state.tick ||
+            saved.attack_start + duration(rules) != saved.cooldown_until ||
+            direction.z != 0 || !std::isfinite(direction.x) || !std::isfinite(direction.y) ||
+            std::abs(std::hypot(direction.x, direction.y) - 1) > 1e-6 ||
+            std::ranges::count(fighters, saved.attack_id, &FighterCheckpoint::attack_id) != 1) {
+            return std::unexpected(fail("E_COMBAT_STATE", "Invalid active attack", saved.entity.str()));
+        }
+        actor.attack.emplace(Attack{saved.attack_id, saved.attack_start, direction, std::vector<bool>(staged.size())});
+        for (std::size_t target = 0; target < max_combatants; ++target) {
+            if (!(saved.hit[target / 64] & (std::uint64_t{1} << (target % 64)))) continue;
+            if (target >= staged.size() || target == i) {
+                return std::unexpected(fail("E_COMBAT_STATE", "Invalid attack contacts", saved.entity.str()));
+            }
+            actor.attack->hit[target] = true;
+        }
+    }
+    session_->fighters = std::move(staged);
+    session_->tick = state.tick;
+    session_->next_attack = state.last_attack;
+    return {};
+}
+
 std::uint64_t Melee::tick() const { return session_->tick; }
 std::uint64_t Melee::rules_revision() const { return session_->rules_revision; }
 

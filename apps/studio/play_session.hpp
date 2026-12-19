@@ -23,6 +23,12 @@ public:
     void pause(bool paused);
     void step();
     void focus();
+    void begin_reload(const std::filesystem::path& root, const modules::Json& candidate,
+                      const modules::Json& lock, const modules::Json& receipt);
+    bool reloading() const;
+    bool reload_ready() const;
+    void commit_reload();
+    void cancel_reload();
     std::uint32_t request_capture();
     std::vector<std::byte> capture_bmp(std::uint32_t id) const;
     void stop();
@@ -32,8 +38,15 @@ public:
 
 private:
     struct Session;
+    struct Reload;
+    void update_reload(int x, int y, int width, int height);
+    void reject_reload(std::string error);
+    void retire(std::unique_ptr<Session> session);
     std::unique_ptr<Session> session_;
+    std::unique_ptr<Reload> reload_;
+    std::vector<std::unique_ptr<Session>> retiring_;
     std::uint32_t capture_serial_{};
+    std::uint32_t reload_serial_{};
 };
 
 }

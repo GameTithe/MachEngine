@@ -1,7 +1,9 @@
 #include "apps/studio/play_session.hpp"
+#include "engine/commands/authoring.hpp"
 #include "engine/commands/launch.hpp"
 #include "engine/commands/project.hpp"
 #include "engine/kernel/kernel.hpp"
+#include "engine/modules/resolver.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -10,6 +12,7 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -102,19 +105,112 @@ struct Host {
     }
 };
 
+void check_reload(Host& host, const fs::path& project, const Json& candidate, const Json& lock,
+                  const Json& receipt, const fs::path& changed_scene)
+{
+    auto& play = host.play;
+    if (!changed_scene.empty()) {
+        const auto live = play.state();
+        play.begin_reload(changed_scene, candidate, lock, receipt);
+        const auto failed = host.wait("incompatible scene", [&](const Json&) { return !play.reloading(); });
+        const auto message = failed["reload"]["error"].get<std::string>();
+        if (failed["reload"]["phase"] != "error" || !message.contains("Scene or checkpoint changed")) {
+            throw std::runtime_error("Expected a Player-side scene mismatch: " + failed.dump());
+        }
+        const auto resumed = host.wait("resumed source", [&](const Json& s) {
+            return s["mode"] == "playing" && s["tick"] > failed["tick"];
+        });
+        check(live["pid"] == resumed["pid"], "Incompatible scene displaced the source Player");
+        std::cout << "Rejected incompatible startup and resumed original process " << live["pid"] << '\n';
+    }
+    const auto hit = host.wait("enemy hit", [](const Json& s) { return s["player_hp"] < 100 && s["player_hp"] > 0; });
+    play.pause(true);
+    const auto before = host.wait("combat pause", [](const Json& s) { return s["paused"].get<bool>(); });
+    const auto source = host.child(before);
+    const auto expected = [&] {
+        auto state = host.wait("stage", [&](const Json&) { return play.reload_ready() || !play.reloading(); });
+        if (!play.reload_ready()) throw std::runtime_error("Reload rejected: " + state.dump());
+        check(IsWindow(source) && (GetWindowLongPtrW(source, GWL_STYLE) & WS_VISIBLE) &&
+            state["tick"] == before["tick"] && state["pid"] == before["pid"] &&
+            state["reload"]["target_pid"] != state["pid"], "Verification displaced or advanced the source Player");
+        return state;
+    };
+    auto bad = receipt;
+    bad["artifact_sha256"] = std::string(64, '0');
+    play.begin_reload(project, candidate, lock, bad);
+    const auto rejected = host.wait("invalid artifact", [&](const Json&) { return !play.reloading(); });
+    check(rejected["reload"]["phase"] == "error" && rejected["pid"] == before["pid"] &&
+        rejected["tick"] == before["tick"] && IsWindow(source), "Failed candidate broke the paused Player");
+
+    play.begin_reload(project, candidate, lock, receipt);
+    expected();
+    play.cancel_reload();
+    const auto cancelled = host.wait("cancel", [](const Json& s) { return s["reload"]["retiring"] == 0; });
+    check(cancelled["reload"]["phase"] == "cancelled" && host.child(cancelled) == source &&
+        cancelled["tick"] == before["tick"], "Cancel failed to preserve old game");
+
+    play.begin_reload(project, candidate, lock, receipt);
+    const auto prepared = expected();
+    play.commit_reload();
+    const auto after = host.wait("commit", [](const Json& s) {
+        return s["reload"]["retiring"] == 0 && s["visible"].get<bool>() && s["paused"].get<bool>();
+    });
+    check(!IsWindow(source) && host.child(after) != source && after["pid"] == prepared["reload"]["target_pid"] &&
+        after["reload"]["phase"] == "applied" && after["camera"] == candidate["bindings"]["camera.primary"] &&
+        after["revision"] == receipt["revision"], "New camera or verified process did not become active");
+    for (const auto* key : {"tick", "round_tick", "phase", "player_id", "enemy_id", "player_hp", "enemy_hp",
+                            "player_position", "enemy_position", "cooldown_ticks"}) {
+        check(after[key] == before[key], "Declared gameplay state changed during activation");
+    }
+    const auto damage = candidate["settings"]["combat"].value("rules", Json::object()).value("damage", 10u);
+    check(after["damage"] == damage, "New damage was not installed");
+    std::cout << "Reload " << before["camera"] << " to " << after.dump() << '\n';
+    host.capture(after["tick"].get<std::uint64_t>());
+    play.step();
+    const auto step = host.wait("restored step", [&](const Json& s) {
+        return s["tick"] == before["tick"].get<std::uint64_t>() + 1;
+    });
+    check(step["player_hp"] == before["player_hp"], "Restored active attack hit twice");
+    play.pause(false);
+    const auto next = host.wait("restored enemy", [&](const Json& s) { return s["player_hp"] < before["player_hp"]; });
+    check(next["player_hp"] == before["player_hp"].get<unsigned>() - damage &&
+        next["tick"] >= hit["tick"].get<std::uint64_t>() + 15, "Restored attack timer or damage is wrong");
+    std::cout << "Enemy HP event " << before["player_hp"] << " -> " << next["player_hp"]
+              << " at tick " << next["tick"] << '\n';
+}
+
 }
 
 int wmain(int argc, wchar_t** argv)
 try {
-    check(argc == 2 || argc == 3, "Expected engine root and optionally a prebuilt action project");
+    check(argc >= 2 && argc <= 4, "Expected engine root, optionally a prebuilt project and target preset path");
     const auto root = fs::absolute(argv[1]);
     const auto catalog = maha::modules::load_catalog(root / "modules");
-    const auto project = argc == 3 ? fs::absolute(argv[2]) : root / "out" / ("play-" + maha::kernel::Uuid::generate().str());
+    const auto project = argc >= 3 ? fs::absolute(argv[2]) : root / "out" / ("play-" + maha::kernel::Uuid::generate().str());
     if (argc == 2) {
         maha::commands::create_project(project, root / "presets/action.third_person.toon.preset.json", catalog);
         maha::commands::build_player(project, catalog, "development");
     }
     const auto initial = maha::commands::snapshot_project(project);
+    auto candidate = initial.document;
+    if (argc != 3) {
+        const auto preset = argc == 4 ? fs::absolute(argv[3]) : root / "presets/action.top_down.pbr.preset.json";
+        candidate = maha::commands::select_preset(initial.document,
+            maha::modules::read_document(preset, maha::modules::DocumentKind::preset));
+        candidate["settings"]["combat"]["rules"]["damage"] = 17;
+    }
+    const auto lock = maha::modules::resolve(catalog, candidate);
+    const auto receipt = argc == 3 ? Json::parse(std::ifstream(project / ".maha/build.json")) :
+        maha::commands::prepare_action_change(project, catalog, candidate, lock, initial.revision + 1).build;
+    fs::path changed_scene;
+    if (argc == 2) {
+        changed_scene = root / "out" / ("incompatible-" + maha::kernel::Uuid::generate().str());
+        maha::commands::create_project(changed_scene, root / "presets/action.third_person.toon.preset.json", catalog);
+        const auto path = changed_scene / "primitive.scene.json";
+        auto scene = Json::parse(std::ifstream(path));
+        scene["entities"].at(0)["components"]["transform"]["translation"][0] = -3.0;
+        maha::modules::replace_file_atomically(path, scene.dump());
+    }
     Host host;
     auto& play = host.play;
     check(!play.active() && !play.request_capture(), "Unexpected initial Play state");
@@ -163,20 +259,49 @@ try {
     host.wait("show", [](const Json& s) { return s["visible"].get<bool>() && s["width"] == 640; });
     play.pause(false);
     host.wait("resume", [&](const Json& s) { return s["mode"] == "playing" && s["tick"] >= paused_tick + 6; });
+    check_reload(host, project, candidate, lock, receipt, changed_scene);
     play.stop();
     state = host.wait("stop", [](const Json& s) { return !s["active"].get<bool>(); });
     check(state["mode"] == "stopped" && !IsWindow(child) && state["gpu"]["errors"] == 0 &&
         fs::is_regular_file(fs::u8path(state.at("run_log").get<std::string>())), "Unclean Player exit");
+    if (argc == 2) check(state.at("render_style").at("provider") == "maha.render.pbr", "Wrong post-activation style");
     std::cout << "Stopped " << state.dump() << '\n';
 
     play.start(host.window, project, catalog, initial.revision);
     state = host.wait("new Play", [](const Json& s) { return s["tick"] >= 1; });
+    host.width = host.height = 0;
+    state = host.wait("hide before second switch", [](const Json& s) { return !s["visible"].get<bool>(); });
+    const auto hidden_tick = state.at("tick");
+    const auto hidden_swap = [&](const Json& document, const Json& selection, const Json& build) {
+        const auto old_pid = state.at("pid");
+        play.begin_reload(project, document, selection, build);
+        host.wait("hidden preparation", [&](const Json&) { return play.reload_ready() || !play.reloading(); });
+        if (!play.reload_ready()) throw std::runtime_error("Hidden reload rejected: " + play.state().dump());
+        play.commit_reload();
+        state = host.wait("hidden activation", [](const Json& s) {
+            return s["mode"] == "playing" && s["reload"]["retiring"] == 0;
+        });
+        check(!state["visible"].get<bool>() && state["tick"] == hidden_tick && state["pid"] != old_pid &&
+            state["camera"] == document["bindings"]["camera.primary"] &&
+            !(GetWindowLongPtrW(GetWindow(host.window, GW_CHILD), GWL_STYLE) & WS_VISIBLE),
+            "Game advanced, appeared or selected the wrong provider while its tab was hidden");
+        std::cout << "Hidden switch to " << state["camera"] << " PID " << state["pid"] << " tick " << hidden_tick << '\n';
+    };
+    hidden_swap(candidate, lock, receipt);
+    hidden_swap(initial.document, maha::modules::resolve(catalog, initial.document),
+        Json::parse(std::ifstream(project / ".maha/build.json")));
+    host.width = 640;
+    host.height = 360;
+    state = host.wait("after hidden reload", [&](const Json& s) {
+        return s["visible"].get<bool>() && s["tick"] > hidden_tick;
+    });
     check(PostMessageW(host.child(state), WM_KEYDOWN, VK_ESCAPE, 0), "Could not deliver Escape");
     state = host.wait("escape", [](const Json& s) { return !s["active"].get<bool>(); });
     check(state["mode"] == "stopped" && !GetWindow(host.window, GW_CHILD), "Escape failed to release the child window");
     const auto final = maha::commands::snapshot_project(project);
     check(initial.revision == final.revision && initial.document == final.document, "Playing mutated the edit world");
-    std::cout << "Pass: stale rejection, embedded DX12, pause, step, resize, capture, hide/show, resume, stop, replay, Escape\n";
+    std::cout << "Pass: embedded DX12, stale rejection, pause/step, resize, capture, hide/show, rejected/cancelled reload, "
+                 "state transfer, damage, stop, replay, Escape\n";
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

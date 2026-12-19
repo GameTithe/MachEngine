@@ -13,7 +13,7 @@ public:
     CharacterMotor& operator=(const CharacterMotor&) = delete;
 
     kernel::Result<void> open_candidate(const std::filesystem::path& path);
-    kernel::Result<void> open_candidate(const world::AuthoringWorld& authored);
+    kernel::Result<void> open_candidate(const world::AuthoringWorld& authored, std::uint64_t completed_tick = 0);
     kernel::Result<void> set_control_owner(kernel::Handle character, kernel::OwnerToken owner);
     kernel::Result<void> step(std::uint64_t tick, std::span<const contracts::MoveIntent> intents = {});
     kernel::Result<contracts::movement::CharacterState> state(kernel::Handle character) const;

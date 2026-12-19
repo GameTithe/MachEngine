@@ -459,6 +459,44 @@ int invoke_arena(lua_State* vm)
     return 0;
 }
 
+struct StateCall {
+    const LoadedModule& module;
+    arena::ScriptCheckpoint& value;
+    bool enemy;
+    bool restore;
+};
+
+int invoke_state(lua_State* vm)
+{
+    auto& call = *static_cast<StateCall*>(lua_touserdata(vm, 1));
+    push_export_field(vm, call.module, "state_version");
+    luaL_checktype(vm, -1, LUA_TNUMBER);
+    if (lua_tonumber(vm, -1) != call.value.version) luaL_error(vm, "Unsupported arena state version");
+    lua_pop(vm, 1);
+    push_export_field(vm, call.module, call.restore ? "restore_state" : "export_state");
+    luaL_checktype(vm, -1, LUA_TFUNCTION);
+    if (call.restore) {
+        if (call.enemy) lua_pushnumber(vm, static_cast<double>(call.value.active_until));
+        else {
+            const auto state = arena::name(call.value.round);
+            lua_pushlstring(vm, state.data(), state.size());
+        }
+        lua_call(vm, 1, 0);
+    } else {
+        lua_call(vm, 0, 1);
+        if (call.enemy) {
+            luaL_checktype(vm, -1, LUA_TNUMBER);
+            const auto tick = lua_tonumber(vm, -1);
+            if (!std::isfinite(tick) || std::floor(tick) != tick || tick < 0 ||
+                tick > static_cast<double>(call.value.tick + 36'000)) luaL_error(vm, "Invalid enemy timer");
+            call.value.active_until = static_cast<std::uint64_t>(tick);
+        } else {
+            call.value.round = detail::read_round_state(vm);
+        }
+    }
+    return 0;
+}
+
 kernel::Result<void> protected_call(VmState& session, lua_State* vm, lua_CFunction function,
     void* payload, const std::string& file, std::string_view default_code)
 {
@@ -482,6 +520,29 @@ kernel::Result<void> protected_call(VmState& session, lua_State* vm, lua_CFuncti
     }
     if (status != LUA_OK) {
         return std::unexpected(kernel::Diagnostic{std::string(default_code), std::move(message), file});
+    }
+    return {};
+}
+
+kernel::Result<void> transfer_arena(VmState& session, arena::ScriptCheckpoint& value, bool restore)
+{
+    const auto invalid = [] {
+        return std::unexpected(kernel::Diagnostic{"E_ARENA_STATE", "Arena state or heartbeat is incompatible", ""});
+    };
+    if (!session.started || session.stopped || session.in_callback || session.last_post_tick != session.tick ||
+        !session.arena_enabled || !session.enemy_enabled || session.timers.size() != 1 ||
+        value.version != 1 || !value.tick || value.tick > (std::uint64_t{1} << 53) - 36'001 ||
+        !value.heartbeat_remaining || value.heartbeat_remaining > 60 || value.active_until > value.tick + 36'000 ||
+        arena::name(value.round).empty()) return invalid();
+    const auto& timer = session.timers.front();
+    if (timer.callback != "heartbeat" || timer.owner->source.name != arena::rules_script ||
+        timer.owner->generation != timer.generation) return invalid();
+    for (auto id : {arena::enemy_script, arena::rules_script}) {
+        const auto module = session.modules.find(id);
+        if (module == session.modules.end() || !module->second->active) return invalid();
+        StateCall call{*module->second, value, id == arena::enemy_script, restore};
+        if (auto result = protected_call(session, call.module.thread, invoke_state, &call, call.module.file(),
+                                         "E_ARENA_STATE"); !result) return result;
     }
     return {};
 }
@@ -809,6 +870,26 @@ kernel::Result<void> Runtime::stop()
 
 std::uint64_t Runtime::tick() const { return impl_->tick; }
 std::size_t Runtime::pending_timers() const { return impl_->timers.size(); }
+
+kernel::Result<arena::ScriptCheckpoint> Runtime::arena_checkpoint()
+{
+    arena::ScriptCheckpoint state;
+    state.tick = impl_->tick;
+    if (!impl_->timers.empty()) state.heartbeat_remaining = impl_->timers.front().due - state.tick;
+    if (auto result = transfer_arena(*impl_, state, false); !result) return std::unexpected(result.error());
+    return state;
+}
+
+kernel::Result<void> Runtime::restore_arena(const arena::ScriptCheckpoint& checkpoint)
+{
+    // Only a new candidate can receive state. Its own timer and subscription keep their new owners.
+    if (impl_->tick) return std::unexpected(kernel::Diagnostic{"E_ARENA_STATE", "Arena already advanced", ""});
+    auto state = checkpoint;
+    if (auto result = transfer_arena(*impl_, state, true); !result) return result;
+    impl_->tick = impl_->last_post_tick = state.tick;
+    impl_->timers.front().due = state.tick + state.heartbeat_remaining;
+    return {};
+}
 
 std::vector<contracts::MoveIntent> Runtime::movement_intents() const
 {

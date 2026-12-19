@@ -8,6 +8,9 @@
 #endif
 #include <windows.h>
 
+#include "engine/contracts/arena_rules.hpp"
+#include "engine/contracts/melee_combat.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -19,14 +22,29 @@ namespace maha::studio::detail {
 
 struct View {
     int x{}, y{}, width{}, height{};
-    bool pause{};
-    std::uint32_t steps{}, focus{}, capture{};
+    bool pause{}, staging{};
+    std::uint32_t steps{}, focus{}, capture{}, freeze{};
 };
 
 struct Capture {
     std::uint32_t id{}, width{}, height{}, bytes{};
     std::uint64_t tick{};
     char error[96]{};
+};
+
+struct Checkpoint {
+    static constexpr std::uint32_t schema = 1;
+    std::uint32_t version{};
+    std::uint64_t tick{}, dash_ticks{};
+    std::array<char, 65> scene_hash{};
+    kernel::Uuid player, enemy;
+    kernel::Vec3 player_position{}, enemy_position{}, dash_velocity{};
+    unsigned dash_remaining{};
+    double yaw{}, pitch{}, zoom{};
+    arena::ScriptCheckpoint script;
+    arena::EnemyState enemy_state{};
+    combat::CombatCheckpoint combat;
+    std::array<combat::FighterCheckpoint, 2> fighters{};
 };
 
 struct Frame {
@@ -37,6 +55,11 @@ struct Frame {
     std::uint64_t validation_errors{};
     char phase[32]{}, player_id[37]{}, enemy_id[37]{}, adapter[512]{};
     std::array<double, 3> player_position{}, enemy_position{};
+    char camera[64]{};
+    unsigned damage{};
+    std::uint32_t frozen{};
+    char freeze_error[192]{};
+    Checkpoint checkpoint;
     Capture capture;
 };
 
@@ -63,11 +86,12 @@ struct Slot {
 };
 
 struct Channel {
-    static constexpr std::uint32_t protocol = 0x4D535001;
+    static constexpr std::uint32_t protocol = 0x4D535002;
     std::uint32_t version{protocol};
     HWND parent{};
     DWORD editor_pid{};
     std::uint64_t revision{};
+    Checkpoint restore;
     volatile LONG stop{};
     Slot<View> request;
     Slot<Frame> response;
