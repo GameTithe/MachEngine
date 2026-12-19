@@ -91,6 +91,23 @@ void Editor::scene()
         }
         return;
     }
+    const auto is_play_job = job_.value("op", "") == "play";
+    if (is_play_job && job_.at("status") == "running") {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now() - started_).count();
+        const auto message = std::format("Player 빌드 및 검증 중  ·  {}초", elapsed);
+        tint(amber, message);
+        record("play.preparing", message.c_str(), false, {}, {}, "status");
+        if (dirty_) tint(muted, "변경을 검증하고 저장하면 이 장면에서 게임이 시작됩니다.");
+        else tint(muted, "빌드가 끝나면 이 장면에서 게임이 시작됩니다.");
+        ImGui::Separator();
+    } else if ((is_play_job && job_.at("status") == "failed") || runtime_.at("mode") == "error") {
+        const auto detail = runtime_.at("mode") == "error" ? runtime_.value("error", "") : job_.value("detail", "");
+        tint(red, "플레이를 시작하지 못했습니다.");
+        ImGui::TextWrapped("%s", detail.c_str());
+        record("play.error", "플레이를 시작하지 못했습니다.", false, {}, detail, "status");
+        ImGui::Separator();
+    }
     const bool compact = region.x < 735*s;
     auto tool = [&](const char* id, const char* label, Glyph glyph, const char* tip) {
         button(id, compact ? "" : label,glyph,can_edit(),{{"op","tool"},{"tool",id}},tool_ == id,0,tip);

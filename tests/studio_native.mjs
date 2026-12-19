@@ -113,7 +113,17 @@ async function test() {
     assert.ok(draft.dirty && draft.history.can_undo);
     assert.equal(entity(inspect(),cube),undefined);
     await assert.rejects(command({op:"refresh"}),{code:"E_UNSAVED"});
-    const saved = await job({op:"save"});
+    const play = await command({op:"play"});
+    assert.equal(play.status,"accepted");
+    const preparing = await until(s=>s.job.id === play.job &&
+        s.controls.some(c=>c.id === "play.preparing"));
+    assert.equal(preparing.mode,"stopped");
+    assert.equal(preparing.job.status,"running");
+    assert.ok(preparing.controls.some(c=>c.id === "play" && !c.enabled));
+    await capture("preparing");
+    await until(s=>s.mode==="playing" && s.runtime.tick > 2, 600_000);
+    await command({op:"stop"});
+    const saved = await until(s=>s.mode==="stopped");
     assert.equal(saved.revision,1);
     assert.ok(!saved.dirty && saved.history.can_undo);
     const onDisk = inspect();

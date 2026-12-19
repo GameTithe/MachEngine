@@ -259,6 +259,11 @@ void Editor::start_work(std::string op, const fs::path& path, const std::string&
     Document doc{document_.root, document_.base, document_.saved, document_.current};
     if (op == "reload") gate_ = std::make_shared<ReloadGate>();
     play_after_job_ = op == "play";
+    if (play_after_job_) {
+        auto& scene = panel("scene");
+        scene.open = true;
+        focus_panel_ = scene.id;
+    }
     started_ = Clock::now();
     work_ = std::async(std::launch::async, [this, op, path, preset, id, arguments = std::move(arguments),
         gate = gate_, doc = std::move(doc)]() mutable {
@@ -283,7 +288,7 @@ void Editor::start_work(std::string op, const fs::path& path, const std::string&
         if (op == "refresh") return Document::load(doc.root, catalog_, doc.current.selected);
         return doc.publish(catalog_, op, id);
     });
-    job_ = {{"id", id}, {"op", op}, {"status", "running"}, {"detail", "작업 중"}};
+    job_ = {{"id", id}, {"op", op}, {"status", "running"}, {"detail", play_after_job_ ? "Player 빌드 및 검증 중" : "작업 중"}};
     log(op + "  /  작업 시작");
     touch();
 }
