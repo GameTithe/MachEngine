@@ -102,6 +102,8 @@ struct PlaySession::Project {
         std::ifstream file(root / ".maha" / "build.json", std::ios::binary);
         if (!file) throw modules::ValidationError("E_BUILD_STALE", "", "Build a development Player before playing");
         const auto receipt = Json::parse(file);
+        // The running Player must not block atomic replacement of the next build receipt on Windows.
+        file.close();
         identity.store(save_identity(active.document, modules::resolve(catalog, active.document), receipt, studio.revision));
         return commands::run_player(root, catalog, {.studio = &studio});
     }
