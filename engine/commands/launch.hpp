@@ -21,6 +21,7 @@ struct RunOptions {
 
 modules::Json build_player(const std::filesystem::path& project, const modules::Catalog& catalog,
                            std::string_view configuration);
+modules::Json inspect_build(const std::filesystem::path& project, const ProjectSnapshot& active, const Json& lock);
 modules::Json run_player(const std::filesystem::path& project, const modules::Catalog& catalog,
                          const RunOptions& options = {});
 void validate_action_candidate(const std::filesystem::path& project, const modules::Json& candidate);
@@ -30,6 +31,7 @@ PreparedChange prepare_action_change(const std::filesystem::path& project, const
 modules::Json package_player(const std::filesystem::path& project, const modules::Catalog& catalog,
                              const std::filesystem::path& output, bool software_dx12 = false);
 modules::Json ask_player(const std::filesystem::path& project, std::wstring_view prompt,
-                         std::string_view request_id);
+                         std::string_view request_id, bool software_dx12 = false,
+                         std::wstring_view expected_revision = {});
 
 }

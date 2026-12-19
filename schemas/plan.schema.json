@@ -9,6 +9,10 @@
   },
   "type": "object",
   "additionalProperties": false,
+  "allOf": [
+    {"if": {"required": ["history_action"]}, "then": {"required": ["history_revision"]}},
+    {"if": {"required": ["history_revision"]}, "then": {"required": ["history_action"]}}
+  ],
   "required": ["schema_version", "status", "plan_id", "plan_sha256", "base_revision", "base_profile", "target_profile", "base_profile_sha256", "candidate_profile_sha256", "candidate_lock_sha256", "candidate", "binding_changes", "added_modules", "removed_modules", "required_actions", "minimum_reload_class_at_phase2"],
   "properties": {
     "schema_version": {"const": 1},
@@ -16,6 +20,10 @@
     "plan_id": {"type": "string", "minLength": 1},
     "plan_sha256": {"$ref": "#/$defs/hash"},
     "base_revision": {"type": "integer", "minimum": 0},
+    "base_lock_sha256": {"type": ["null", "string"], "pattern": "^[0-9a-f]{64}$"},
+    "base_scene_sha256": {"type": ["null", "string"], "pattern": "^[0-9a-f]{64}$"},
+    "history_action": {"enum": ["undo", "redo"]},
+    "history_revision": {"type": "integer", "minimum": 0},
     "base_profile": {"$ref": "#/$defs/id"},
     "target_profile": {"$ref": "#/$defs/id"},
     "base_profile_sha256": {"$ref": "#/$defs/hash"},

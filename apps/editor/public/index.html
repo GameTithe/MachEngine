@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="editor-token" content="EDITOR_TOKEN">
+  <title>MachEngine</title>
+  <link rel="icon" href="/brand.svg">
+  <link rel="stylesheet" href="/theme.css">
+  <script type="module" src="/workspace.mjs"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><img src="/brand.svg" width="31" height="25" alt="">MachEngine</div>
+    <div class="divider"></div>
+    <button id="projects" class="ghost" data-icon="folder"><span>프로젝트</span><i data-icon="down"></i></button>
+    <span id="revision" class="tag mono editing"></span>
+    <div class="spacer"></div>
+    <span class="intro platform"><i data-icon="windows"></i>Windows x64</span>
+    <div class="editing group commands">
+      <button id="refresh" title="프로젝트 새로고침" data-icon="refresh" class="ghost icon"></button>
+      <button id="undo" title="실행 취소 (Ctrl+Z)" data-icon="undo" class="ghost icon"></button>
+      <button id="redo" title="다시 실행 (Ctrl+Y)" data-icon="redo" class="ghost icon"></button>
+      <div class="divider"></div>
+      <button id="build" data-icon="build">빌드</button>
+      <button id="play" data-icon="play" class="primary">플레이</button>
+    </div>
+  </header>
+
+  <main>
+    <nav class="editing">
+      <div class="tabs row" id="tabs">
+        <button data-tab="scene">장면</button>
+        <button data-tab="modules">모듈</button>
+        <button data-tab="history">기록</button>
+      </div>
+      <div class="row filter">
+        <input type="search" id="search" aria-label="목록 필터" placeholder="이름 또는 ID 검색">
+        <button id="add" data-icon="add" class="icon" title="큐브 추가"></button>
+      </div>
+      <div id="list" class="scroll"></div>
+    </nav>
+
+    <section id="workarea">
+      <div id="viewbar" class="row">
+        <span class="intro eyebrow">ARENA &nbsp; / &nbsp; STARTER SCENE</span>
+        <div class="editing group">
+          <button id="schematic" class="ghost" data-icon="box">장면</button>
+          <button id="rendered" class="ghost" data-icon="picture">실행 화면</button>
+        </div>
+        <div class="spacer"></div>
+        <button id="capture" class="ghost editing" data-icon="capture">캡처</button>
+        <button id="expand" class="ghost icon" data-icon="expand" title="화면 확대"></button>
+      </div>
+      <div id="stage">
+        <canvas id="viewport" aria-label="장면 구조. 드래그로 회전하고 휠로 확대할 수 있습니다." tabindex="0"></canvas>
+        <img id="frame" hidden alt="DX12 플레이어 실제 캡처">
+        <div class="intro splash">
+          <h1>액션 아레나</h1>
+          <p>시점과 렌더링 스타일을 조합해 첫 장면을 만드세요.</p>
+        </div>
+        <div class="cameraTools group">
+          <button id="fit" data-icon="box" class="ghost icon" title="기본 시점"></button>
+          <button id="top" data-icon="top" class="ghost icon" title="위에서 보기"></button>
+          <div class="divider"></div>
+          <button id="less" data-icon="minus" class="ghost icon" title="축소"></button>
+          <button id="more" data-icon="add" class="ghost icon" title="확대"></button>
+        </div>
+        <div id="viewportHint"></div>
+      </div>
+      <div class="viewinfo row">
+        <span id="viewLabel"></span>
+        <span id="viewMeta" class="mono"></span>
+      </div>
+      <form id="assistant" class="editing">
+        <div class="row">
+          <strong><i data-icon="spark"></i>Codex</strong>
+          <small>프리셋과 공용 피해량을 검증 후 적용합니다. Codex 사용량이 발생합니다.</small>
+          <button hidden id="aiReceipt" type="button" class="ghost">최근 결과</button>
+        </div>
+        <div class="row compose">
+          <textarea id="prompt" rows="2" placeholder="탑다운 툰 액션으로 바꾸고 피해량을 15로 설정해 줘" maxlength="4096" required aria-label="AI 변경 요청"></textarea>
+          <button class="primary" type="submit" data-icon="send" title="AI로 적용 (Ctrl+Enter)">AI로 적용</button>
+        </div>
+      </form>
+    </section>
+    <aside class="scroll">
+      <div id="welcome" class="intro">
+        <span class="eyebrow">NEW PROJECT</span>
+        <h2>새 프로젝트</h2>
+        <label for="name">프로젝트 이름</label>
+        <input type="text" id="name" value="MyArena" maxlength="48" autocomplete="off">
+        <small id="workspace" class="mono"></small>
+      </div>
+      <div id="sideTabs" class="editing tabs row">
+        <button id="settings">프로젝트</button>
+        <button id="selection">선택 항목</button>
+      </div>
+      <div id="inspector"></div>
+      <div id="recent" class="intro"></div>
+    </aside>
+  </main>
+
+  <footer role="status">
+    <i class="status"></i>
+    <span id="status">엔진에 연결하는 중</span>
+    <span class="spacer"></span>
+    <span id="runtime" class="mono"></span>
+  </footer>
+  <div id="notice" hidden role="alert">
+    <span></span>
+    <button data-icon="close" class="icon ghost" title="알림 닫기"></button>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialogTitle">
+    <div class="row">
+      <h2 id="dialogTitle"></h2>
+      <button id="close" data-icon="close" class="ghost icon" title="닫기"></button>
+    </div>
+    <div id="content"></div>
+  </dialog>
+</body>
+</html>

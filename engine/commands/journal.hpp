@@ -29,6 +29,8 @@ using PrepareChange = std::function<PreparedChange(const Json& candidate, const 
 ProjectSnapshot snapshot_project(const std::filesystem::path& project_dir);
 Json read_active_project(const std::filesystem::path& project_dir);
 std::uint64_t project_revision(const std::filesystem::path& project_dir);
+Json project_history(const std::filesystem::path& project_dir);
+Json plan_history(const std::filesystem::path& project_dir, std::string_view action, const modules::Catalog& catalog);
 Json resolve_active_project(const std::filesystem::path& project_dir, const modules::Catalog& catalog, bool publish_lock,
     std::uint64_t* revision = nullptr);
 void publish_build_receipt(const std::filesystem::path& project_dir, const modules::Catalog& catalog,
