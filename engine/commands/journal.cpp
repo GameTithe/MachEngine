@@ -7,6 +7,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <vector>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -202,6 +203,116 @@ std::optional<std::string> read_existing_lock(const Workspace& workspace)
     return bytes;
 }
 
+Json scene_digest(const Workspace& workspace)
+{
+    const auto scene = workspace.project.parent_path() / "primitive.scene.json";
+    return fs::exists(scene) ? Json(sha256(read_bytes(scene))) : Json(nullptr);
+}
+
+Json history_entry(const Json& project, const Json& scene, std::uint64_t revision,
+    std::string_view action, const Json& request_id)
+{
+    return {{"revision", revision}, {"action", action}, {"request_id", request_id},
+        {"profile", project.at("preset").at("id")}, {"project_sha256", sha256(serialized(project))},
+        {"scene_sha256", scene}};
+}
+
+struct History {
+    Json entries;
+    std::vector<std::size_t> path;
+    std::size_t cursor = 0;
+
+    bool can_undo() const { return cursor > 0; }
+    bool can_redo() const { return cursor + 1 < path.size(); }
+
+    const Json& target(std::string_view action) const
+    {
+        if (action == "undo" && can_undo()) return entries.at(path[cursor - 1]);
+        if (action == "redo" && can_redo()) return entries.at(path[cursor + 1]);
+        if (action != "undo" && action != "redo") {
+            throw ValidationError("E_ARGUMENT", "/history_action", "Expected undo or redo");
+        }
+        throw ValidationError("E_HISTORY_EMPTY", "/history_action", "No matching project revision to restore");
+    }
+};
+
+[[noreturn]] void invalid_history()
+{
+    throw ValidationError("E_JOURNAL", "/history", "Revision history or its project snapshot does not match the journal");
+}
+
+// Rebuild the edit path from committed events. A preview never consumes an undo or redo.
+History history_for(const Json& state, const ActiveProject& active, const Json& scene)
+{
+    History history;
+    auto& entries = history.entries;
+    entries = state.value("history", Json::array());
+    if (!entries.is_array() || (state.contains("profiles") && !state.at("profiles").is_object())) invalid_history();
+    const auto revision = revision_of(state);
+    const auto initial = history_entry(active.value, scene, revision, "initial", nullptr);
+    if (!entries.empty() && (!entries.back().is_object() || entries.back().value("revision", Json(nullptr)) != revision)) {
+        invalid_history();
+    }
+    // An old journal or a manual edit is a new baseline. Never overwrite work outside the recorded path.
+    if (entries.empty() || entries.back().value("project_sha256", Json(nullptr)) != initial.at("project_sha256") ||
+        entries.back().value("scene_sha256", Json(nullptr)) != scene) {
+        entries.push_back(initial);
+    }
+    auto& path = history.path;
+    auto& cursor = history.cursor;
+    try {
+        for (std::size_t index = 0; index < entries.size(); ++index) {
+            const auto& entry = entries.at(index);
+            const auto& action = entry.at("action");
+            if (!entry.at("revision").is_number_unsigned() || !entry.at("project_sha256").is_string() ||
+                !entry.at("profile").is_string()) invalid_history();
+            if (action == "initial") {
+                if (!entry.at("request_id").is_null() ||
+                    (index != 0 && revision_of(entry) != revision_of(entries.at(index - 1)))) invalid_history();
+                path.assign(1, index);
+                cursor = 0;
+                continue;
+            }
+            if (path.empty() || revision_of(entry) != revision_of(entries.at(index - 1)) + 1 ||
+                entry.at("scene_sha256") != entries.at(index - 1).at("scene_sha256")) invalid_history();
+            const auto& request = entry.at("request_id").get_ref<const std::string&>();
+            const auto& reply = state.at("requests").at(request).at("reply");
+            if (reply.at("revision") != entry.at("revision") || reply.at("project_sha256") != entry.at("project_sha256") ||
+                reply.value("history_action", Json("edit")) != action) invalid_history();
+            if (action == "edit") {
+                if (entry.at("project_sha256") != entries.at(path[cursor]).at("project_sha256")) {
+                    path.resize(cursor + 1);
+                    path.push_back(index);
+                    ++cursor;
+                }
+            } else if (action == "undo" && history.can_undo()) {
+                --cursor;
+            } else if (action == "redo" && history.can_redo()) {
+                ++cursor;
+            } else {
+                invalid_history();
+            }
+            const auto& reached = entries.at(path[cursor]);
+            if (reached.at("project_sha256") != entry.at("project_sha256") ||
+                (action != "edit" && reply.at("history_revision") != reached.at("revision"))) invalid_history();
+        }
+    } catch (const Json::exception&) {
+        invalid_history();
+    }
+    return history;
+}
+
+const Json& history_snapshot(const Json& state, const Json& target)
+{
+    const auto& digest = target.at("project_sha256").get_ref<const std::string&>();
+    if (!state.contains("profiles") || !state.at("profiles").contains(digest)) invalid_history();
+    const auto& snapshot = state.at("profiles").at(digest);
+    if (sha256(serialized(snapshot)) != digest) invalid_history();
+    modules::validate_document(snapshot, DocumentKind::project);
+    if (snapshot.at("preset").at("id") != target.at("profile")) invalid_history();
+    return snapshot;
+}
+
 Json binding_changes(const Json& before, const Json& after)
 {
     std::set<std::string> slots;
@@ -269,7 +380,8 @@ std::string plan_hash(Json plan)
 }
 
 Json make_plan(const ActiveProject& active, const Json& candidate, std::uint64_t revision,
-    const Json& old_lock, const Json& new_lock)
+    const Json& old_lock, const Json& new_lock, const std::optional<std::string>& lock_bytes,
+    const Json& scene, std::string_view history_action = {}, std::uint64_t history_revision = 0)
 {
     const auto& current = active.value;
     if (current.at("project_id") != candidate.at("project_id")) {
@@ -287,7 +399,6 @@ Json make_plan(const ActiveProject& active, const Json& candidate, std::uint64_t
     const auto old_project = sha256(active.bytes);
     const auto new_project = sha256(serialized(candidate));
     const auto candidate_lock = sha256(serialized(new_lock));
-    const auto identity = sha256(std::to_string(revision) + ':' + old_project + ':' + new_project + ':' + candidate_lock);
     const bool rebuild = native_packages(old_lock) != native_packages(new_lock);
     Json required_actions = {"resolve exact module graph", "validate project references"};
     if (rebuild) {
@@ -298,12 +409,18 @@ Json make_plan(const ActiveProject& active, const Json& candidate, std::uint64_t
         required_actions.push_back("verify a fresh Win32 Player before publication");
     }
     required_actions.push_back("apply and restart session");
-    Json plan{{"schema_version", 1}, {"status", "ready"}, {"plan_id", identity}, {"base_revision", revision},
+    Json plan{{"schema_version", 1}, {"status", "ready"}, {"base_revision", revision},
+        {"base_lock_sha256", lock_bytes ? Json(sha256(*lock_bytes)) : Json(nullptr)}, {"base_scene_sha256", scene},
         {"base_profile", current.at("preset").at("id")}, {"target_profile", candidate.at("preset").at("id")},
         {"base_profile_sha256", old_project}, {"candidate_profile_sha256", new_project}, {"candidate_lock_sha256", candidate_lock},
         {"candidate", candidate}, {"binding_changes", binding_changes(current.at("bindings"), candidate.at("bindings"))},
         {"added_modules", added}, {"removed_modules", removed}, {"minimum_reload_class_at_phase2", rebuild ? "rebuild" : "session"},
         {"required_actions", required_actions}};
+    if (!history_action.empty()) {
+        plan["history_action"] = history_action;
+        plan["history_revision"] = history_revision;
+    }
+    plan["plan_id"] = sha256(plan.dump());
     plan["plan_sha256"] = plan_hash(plan);
     return plan;
 }
@@ -345,6 +462,31 @@ std::uint64_t project_revision(const fs::path& project_dir)
     const Workspace workspace(project_dir);
     const ProjectLease lease(workspace);
     return revision_of(recover(workspace));
+}
+
+Json project_history(const fs::path& project_dir)
+{
+    const Workspace workspace(project_dir);
+    const ProjectLease lease(workspace);
+    const auto state = recover(workspace);
+    auto history = history_for(state, read_project(workspace), scene_digest(workspace));
+    return {{"revision", revision_of(state)}, {"can_undo", history.can_undo()}, {"can_redo", history.can_redo()},
+        {"entries", std::move(history.entries)}};
+}
+
+Json plan_history(const fs::path& project_dir, std::string_view action, const modules::Catalog& catalog)
+{
+    const Workspace workspace(project_dir);
+    const ProjectLease lease(workspace);
+    const auto state = recover(workspace);
+    const auto active = read_project(workspace);
+    const auto scene = scene_digest(workspace);
+    const auto history = history_for(state, active, scene);
+    const auto& target = history.target(action);
+    const auto& candidate = history_snapshot(state, target);
+    const auto old_lock = read_existing_lock(workspace);
+    return make_plan(active, candidate, revision_of(state), base_lock(old_lock, active, catalog, workspace),
+        modules::resolve(catalog, candidate), old_lock, scene, action, revision_of(target));
 }
 
 Json resolve_active_project(const fs::path& project_dir, const modules::Catalog& catalog, bool publish_lock,
@@ -397,8 +539,9 @@ Json plan_change(const fs::path& project_dir, const Json& candidate, const modul
     if (baseline && (baseline->revision != revision || baseline->document != active.value)) {
         throw ValidationError("E_STALE_REVISION", "/base_revision", "Project changed while preparing the profile selection");
     }
-    const auto lock = base_lock(read_existing_lock(workspace), active, catalog, workspace);
-    return make_plan(active, candidate, revision, lock, modules::resolve(catalog, candidate));
+    const auto old_lock = read_existing_lock(workspace);
+    return make_plan(active, candidate, revision, base_lock(old_lock, active, catalog, workspace),
+        modules::resolve(catalog, candidate), old_lock, scene_digest(workspace));
 }
 
 Json apply_change(const fs::path& project_dir, const Json& plan, std::string_view request_id,
@@ -437,7 +580,22 @@ Json apply_change(const fs::path& project_dir, const Json& plan, std::string_vie
     const auto new_lock = modules::resolve(catalog, candidate);
     modules::validate_document(new_lock, DocumentKind::lock);
     const auto old_lock = read_existing_lock(workspace);
-    if (plan != make_plan(active, candidate, base_revision, base_lock(old_lock, active, catalog, workspace), new_lock)) {
+    const auto scene = scene_digest(workspace);
+    if (plan.value("base_scene_sha256", Json(nullptr)) != scene) {
+        throw ValidationError("E_PLAN_CHANGED", "/base_scene_sha256", "Scene changed after planning");
+    }
+    auto history = history_for(state, active, scene);
+    const auto action = plan.value("history_action", "");
+    std::uint64_t target_revision = 0;
+    if (!action.empty()) {
+        const auto& target = history.target(action);
+        target_revision = revision_of(target);
+        if (history_snapshot(state, target).dump() != candidate.dump()) {
+            throw ValidationError("E_PLAN_CHANGED", "/candidate", "Candidate does not match the selected history entry");
+        }
+    }
+    if (plan != make_plan(active, candidate, base_revision, base_lock(old_lock, active, catalog, workspace),
+        new_lock, old_lock, scene, action, target_revision)) {
         throw ValidationError("E_PLAN_CHANGED", "/plan_sha256", "Candidate validation or the selected package graph changed");
     }
 
@@ -446,6 +604,10 @@ Json apply_change(const fs::path& project_dir, const Json& plan, std::string_vie
     const auto committed_revision = base_revision + 1;
     Json reply{{"request_id", id}, {"status", "committed"}, {"revision", committed_revision}, {"plan_sha256", payload_hash},
         {"project_sha256", sha256(project_bytes)}, {"lock_sha256", sha256(lock_bytes)}};
+    if (!action.empty()) {
+        reply["history_action"] = action;
+        reply["history_revision"] = target_revision;
+    }
     Json before{{"project", active.bytes}, {"lock", old_lock ? Json(*old_lock) : Json(nullptr)}};
     Json after{{"project", project_bytes}, {"lock", lock_bytes}};
     if (modules::is_action_profile(candidate.at("preset").at("id").get_ref<const std::string&>())) {
@@ -458,14 +620,21 @@ Json apply_change(const fs::path& project_dir, const Json& plan, std::string_vie
             throw ValidationError("E_BUILD_STALE", path_text(workspace.build), "Prepared Player does not match the candidate");
         }
         if (read_bytes(workspace.project) != active.bytes || read_existing_lock(workspace) != old_lock ||
+            scene_digest(workspace) != scene ||
             modules::resolve(catalog, candidate) != new_lock) {
-            throw ValidationError("E_PLAN_CHANGED", "/plan_sha256", "Project or selected modules changed during candidate verification");
+            throw ValidationError("E_PLAN_CHANGED", "/plan_sha256", "Project, scene or selected modules changed during candidate verification");
         }
         before["build"] = fs::exists(workspace.build) ? Json(read_bytes(workspace.build)) : Json(nullptr);
         after["build"] = serialized(prepared.build);
         reply["build"] = prepared.build;
         reply["player"] = prepared.player;
     }
+    // The same atomic revision write commits the receipts, snapshot table and edit path.
+    auto& profiles = state["profiles"];
+    profiles[history.entries.back().at("project_sha256").get<std::string>()] = active.value;
+    profiles[reply.at("project_sha256").get<std::string>()] = candidate;
+    history.entries.push_back(history_entry(candidate, scene, committed_revision, action.empty() ? "edit" : action, id));
+    state["history"] = std::move(history.entries);
     const Json receipt{{"payload_sha256", payload_hash}, {"reply", reply}};
     const Json pending{{"schema_version", 1}, {"request_id", id}, {"base_revision", base_revision}, {"receipt", receipt},
         {"before", std::move(before)}, {"after", std::move(after)}};
