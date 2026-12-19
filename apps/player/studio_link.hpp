@@ -8,8 +8,7 @@
 #endif
 #include <windows.h>
 
-#include "engine/contracts/arena_rules.hpp"
-#include "engine/contracts/melee_combat.hpp"
+#include "engine/contracts/arena_checkpoint.hpp"
 
 #include <array>
 #include <cstddef>
@@ -32,20 +31,7 @@ struct Capture {
     char error[96]{};
 };
 
-struct Checkpoint {
-    static constexpr std::uint32_t schema = 1;
-    std::uint32_t version{};
-    std::uint64_t tick{}, dash_ticks{};
-    std::array<char, 65> scene_hash{};
-    kernel::Uuid player, enemy;
-    kernel::Vec3 player_position{}, enemy_position{}, dash_velocity{};
-    unsigned dash_remaining{};
-    double yaw{}, pitch{}, zoom{};
-    arena::ScriptCheckpoint script;
-    arena::EnemyState enemy_state{};
-    combat::CombatCheckpoint combat;
-    std::array<combat::FighterCheckpoint, 2> fighters{};
-};
+using Checkpoint = arena::Checkpoint;
 
 struct Frame {
     std::uint64_t tick{}, round_tick{}, world_epoch{}, submitted_frames{}, resizes{};

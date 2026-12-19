@@ -2,12 +2,15 @@
 
 #include "apps/player/studio_link.hpp"
 #include "engine/commands/launch.hpp"
+#include "engine/modules/resolver.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <fstream>
 #include <functional>
+#include <future>
+#include <optional>
 #include <thread>
 
 namespace maha::studio {
@@ -15,7 +18,24 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 using modules::Json;
-using Launch = std::function<Json(const commands::StudioRun&)>;
+using Binding = std::atomic<std::shared_ptr<const save::Build>>;
+using Launch = std::function<Json(const commands::StudioRun&, Binding&)>;
+
+std::shared_ptr<const save::Build> save_identity(const Json& document, const Json& lock, const Json& receipt,
+                                                 std::uint64_t revision)
+{
+    const auto game = kernel::Uuid::parse(document.at("project_id").get_ref<const std::string&>());
+    if (!game || receipt.at("revision") != revision || receipt.at("lock_sha256") != modules::sha256(lock.dump())) {
+        throw modules::ValidationError("E_BUILD_STALE", "", "Save identity and Player build must refer to the same revision");
+    }
+    auto build = std::make_shared<save::Build>();
+    build->project = *game;
+    build->artifact_sha256 = receipt.at("artifact_sha256").get<std::string>();
+    for (const auto& entry : lock.at("modules")) {
+        build->versions.emplace(entry.at("id").get<std::string>(), entry.at("version").get<std::string>());
+    }
+    return build;
+}
 
 template<std::size_t N>
 std::string text(const char (&source)[N])
@@ -69,6 +89,24 @@ bool same_state(const detail::Checkpoint& source, const detail::Checkpoint& cand
 
 }
 
+struct PlaySession::Project {
+    std::filesystem::path root;
+    modules::Catalog catalog;
+
+    Json run(const commands::StudioRun& studio, Binding& identity) const
+    {
+        const auto active = commands::snapshot_project(root);
+        if (active.revision != studio.revision) {
+            throw modules::ValidationError("E_STALE_REVISION", "", "Project changed before entering play mode");
+        }
+        std::ifstream file(root / ".maha" / "build.json", std::ios::binary);
+        if (!file) throw modules::ValidationError("E_BUILD_STALE", "", "Build a development Player before playing");
+        const auto receipt = Json::parse(file);
+        identity.store(save_identity(active.document, modules::resolve(catalog, active.document), receipt, studio.revision));
+        return commands::run_player(root, catalog, {.studio = &studio});
+    }
+};
+
 struct PlaySession::Session {
     detail::Mapping channel;
     detail::View view;
@@ -79,6 +117,7 @@ struct PlaySession::Session {
     Json output;
     std::string worker_error;
     std::atomic_bool done{};
+    Binding identity;
     // Destroy this first. The worker reads the channel and writes its result until it exits.
     std::jthread worker;
 
@@ -91,7 +130,7 @@ struct PlaySession::Session {
         worker = std::jthread([this, launch = std::move(launch), revision](std::stop_token stop) {
             try {
                 const commands::StudioRun studio{channel.handle(), revision, stop};
-                output = launch(studio);
+                output = launch(studio, identity);
             } catch (const modules::ValidationError& failure) {
                 worker_error = player_diagnostic(failure);
             } catch (const std::exception& failure) {
@@ -136,27 +175,40 @@ struct PlaySession::Reload {
     std::string error;
     bool was_paused{};
     DWORD source_pid{}, target_pid{};
+    std::uint32_t serial{};
     std::uint64_t revision{}, tick{};
     Clock::time_point started{Clock::now()};
     Launch launch;
+    std::optional<detail::Checkpoint> restore;
     std::unique_ptr<Session> candidate;
 };
 
-PlaySession::PlaySession() = default;
+struct PlaySession::Persistence {
+    std::string phase;
+    std::string error;
+    std::uint64_t tick{};
+    bool was_paused{}, migrated{}, backup{};
+    Clock::time_point started{Clock::now()};
+    std::future<save::Result> job;
+};
+
+PlaySession::PlaySession(save::Slot slot) : slot_(std::move(slot)) {}
 PlaySession::~PlaySession() { stop(); }
 
 void PlaySession::start(void* parent, const std::filesystem::path& project, const modules::Catalog& catalog,
                         std::uint64_t revision)
 {
-    if (active() || reloading()) throw std::logic_error("Play session is already active");
+    if (active() || reloading() || persisting()) throw std::logic_error("Play session is already active");
     const auto window = static_cast<HWND>(parent);
     DWORD pid{};
     if (!window || GetWindowThreadProcessId(window, &pid) != GetCurrentThreadId() || pid != GetCurrentProcessId()) {
         throw std::invalid_argument("Play requires a window owned by the Studio UI thread");
     }
     reload_.reset();
-    session_ = std::make_unique<Session>(window, revision, [project, catalog](const commands::StudioRun& studio) {
-        return commands::run_player(project, catalog, {.studio = &studio});
+    persistence_.reset();
+    project_ = std::make_shared<Project>(project, catalog);
+    session_ = std::make_unique<Session>(window, revision, [source = project_](const commands::StudioRun& studio, Binding& identity) {
+        return source->run(studio, identity);
     }, detail::View{.focus = 1});
 }
 
@@ -164,17 +216,18 @@ void PlaySession::update(int x, int y, int width, int height)
 {
     if (active()) session_->poll(x, y, width, height);
     if (reloading()) update_reload(x, y, width, height);
+    if (persisting()) update_persistence();
     std::erase_if(retiring_, [](const auto& old) { return old->done.load(std::memory_order_acquire); });
 }
 
 void PlaySession::pause(bool paused)
 {
-    if (active() && !session_->stopping && !reloading()) session_->view.pause = paused;
+    if (active() && !session_->stopping && !reloading() && !persisting()) session_->view.pause = paused;
 }
 
 void PlaySession::step()
 {
-    if (paused() && session_->view.pause && !reloading()) ++session_->view.steps;
+    if (paused() && session_->view.pause && !reloading() && !persisting()) ++session_->view.steps;
 }
 
 void PlaySession::focus()
@@ -185,18 +238,30 @@ void PlaySession::focus()
 void PlaySession::begin_reload(const std::filesystem::path& root, const Json& candidate,
                                const Json& lock, const Json& receipt)
 {
-    if (!active() || session_->stopping || !session_->frame.tick || reloading()) {
+    if (!active() || session_->stopping || !session_->frame.tick || reloading() || persisting()) {
         throw std::logic_error("Reload requires a running or paused Game");
     }
-    retiring_.reserve(retiring_.size() + 1);
     auto reload = std::make_unique<Reload>();
-    reload->was_paused = session_->view.pause;
-    reload->source_pid = session_->frame.pid;
     reload->revision = receipt.at("revision").get<std::uint64_t>();
-    reload->launch = [root, candidate, lock, receipt](const commands::StudioRun& studio) {
+    reload->launch = [root, candidate, lock, receipt](const commands::StudioRun& studio, Binding& identity) {
+        identity.store(save_identity(candidate, lock, receipt, studio.revision));
         return commands::run_prepared(root, candidate, lock, receipt, studio);
     };
+    begin_swap(std::move(reload));
+}
+
+void PlaySession::begin_swap(std::unique_ptr<Reload> reload)
+{
+    retiring_.reserve(retiring_.size() + 1);
+    reload->was_paused = session_->view.pause;
+    reload->source_pid = session_->frame.pid;
     reload_ = std::move(reload);
+    freeze();
+    reload_->serial = reload_serial_;
+}
+
+void PlaySession::freeze()
+{
     ++reload_serial_;
     if (!reload_serial_) ++reload_serial_;
     session_->view.pause = true;
@@ -218,17 +283,20 @@ void PlaySession::update_reload(int x, int y, int width, int height)
         return reject_reload("Player did not restore and render in time");
     }
     const auto& source = session_->frame;
+    const auto& checkpoint = reload.restore ? *reload.restore : source.checkpoint;
     if (!reload.candidate) {
         if (source.frozen != reload_serial_) return;
         if (source.freeze_error[0]) return reject_reload(text(source.freeze_error));
         if (!source.paused || !source.tick || source.checkpoint.tick != source.tick ||
             source.checkpoint.version != detail::Checkpoint::schema) return reject_reload("Invalid source checkpoint");
-        reload.tick = source.tick;
+        if (checkpoint.scene_hash != source.checkpoint.scene_hash || checkpoint.player != source.checkpoint.player ||
+            checkpoint.enemy != source.checkpoint.enemy) return reject_reload("E_SAVE_SCENE: incompatible scene or actors");
+        reload.tick = checkpoint.tick;
         const detail::View stage{.width = static_cast<int>(source.width), .height = static_cast<int>(source.height),
             .pause = true, .staging = true, .freeze = reload_serial_};
         try {
             reload.candidate = std::make_unique<Session>(session_->channel->parent, reload.revision,
-                std::move(reload.launch), stage, &source.checkpoint);
+                std::move(reload.launch), stage, &checkpoint);
         } catch (const std::exception& error) {
             return reject_reload(error.what());
         }
@@ -241,9 +309,13 @@ void PlaySession::update_reload(int x, int y, int width, int height)
     const auto& frame = next.frame;
     if (frame.frozen != reload_serial_) return;
     if (frame.freeze_error[0]) return reject_reload(text(frame.freeze_error));
+    const auto candidate = next.identity.load(), current = session_->identity.load();
+    if (!candidate || !current || candidate->project != current->project) {
+        return reject_reload("E_SAVE_GAME: candidate belongs to another project");
+    }
     if (!frame.paused || frame.tick != reload.tick || !frame.submitted_frames || frame.validation_errors ||
         frame.visible || frame.focused || !frame.pid || frame.pid == reload.source_pid ||
-        !same_state(source.checkpoint, frame.checkpoint)) {
+        !same_state(checkpoint, frame.checkpoint)) {
         return reject_reload("Candidate did not preserve the declared state in its first DX12 frame");
     }
     reload.target_pid = frame.pid;
@@ -291,6 +363,104 @@ void PlaySession::reject_reload(std::string error)
 void PlaySession::cancel_reload()
 {
     if (reloading()) reject_reload({});
+}
+
+bool PlaySession::persisting() const
+{
+    return persistence_ && (persistence_->phase == "capturing" || persistence_->phase == "saving" ||
+        persistence_->phase == "loading" || persistence_->phase == "restoring");
+}
+
+void PlaySession::require_slot() const
+{
+    if (!active() || session_->stopping || !session_->frame.tick || !session_->identity.load() ||
+        reloading() || persisting()) {
+        throw std::logic_error("Quick save and load require a running or paused Game");
+    }
+}
+
+void PlaySession::quick_save()
+{
+    require_slot();
+    persistence_ = std::make_unique<Persistence>();
+    persistence_->phase = "capturing";
+    persistence_->was_paused = session_->view.pause;
+    freeze();
+}
+
+void PlaySession::quick_load()
+{
+    require_slot();
+    auto action = std::make_unique<Persistence>();
+    action->phase = "loading";
+    action->job = std::async(std::launch::async, [slot = slot_, build = session_->identity.load()] {
+        return slot.read(*build);
+    });
+    persistence_ = std::move(action);
+}
+
+void PlaySession::update_persistence()
+{
+    auto& action = *persistence_;
+    const auto release = [&] {
+        session_->view.freeze = 0;
+        session_->view.pause = action.was_paused;
+        session_->channel->request.write(session_->view);
+    };
+    const auto fail = [&](std::string message) {
+        if (action.phase == "capturing") release();
+        if (action.phase == "restoring") cancel_reload();
+        action.phase = "error";
+        action.error = std::move(message);
+    };
+    try {
+        if (action.phase == "capturing") {
+            if (!active() || session_->stopping) return fail("Game closed before capture");
+            if (Clock::now() - action.started > std::chrono::seconds(10)) return fail("Save capture timed out");
+            const auto& frame = session_->frame;
+            if (frame.frozen != reload_serial_) return;
+            if (frame.freeze_error[0]) return fail(text(frame.freeze_error));
+            if (!frame.paused || !frame.tick || frame.checkpoint.tick != frame.tick ||
+                frame.checkpoint.version != detail::Checkpoint::schema) return fail("Invalid save checkpoint");
+            action.tick = frame.tick;
+            action.job = std::async(std::launch::async,
+                [slot = slot_, build = session_->identity.load(), checkpoint = frame.checkpoint] {
+                    return slot.write(*build, checkpoint);
+                });
+            release();
+            action.phase = "saving";
+            return;
+        }
+        if (action.phase == "restoring") {
+            if (!reloading()) return fail(reload_->error.empty() ? "Quick load cancelled" : reload_->error);
+            if (!reload_ready()) return;
+            commit_reload();
+            action.phase = "loaded";
+            return;
+        }
+        if (action.job.wait_for(std::chrono::seconds::zero()) != std::future_status::ready) return;
+        const auto result = action.job.get();
+        action.tick = result.state.tick;
+        action.backup = result.backup;
+        action.migrated = result.migrated;
+        if (action.phase == "saving") {
+            action.phase = "saved";
+            return;
+        }
+        if (!active() || session_->stopping) return fail("Game closed before restore");
+        auto reload = std::make_unique<Reload>();
+        reload->revision = session_->channel->revision;
+        reload->restore = result.state;
+        reload->launch = [source = project_](const commands::StudioRun& studio, Binding& identity) {
+            return source->run(studio, identity);
+        };
+        begin_swap(std::move(reload));
+        action.phase = "restoring";
+    } catch (const modules::ValidationError& error) {
+        fail(error.code + ": " + error.what());
+    } catch (const std::exception& error) {
+        fail(error.what());
+    }
 }
 
 std::uint32_t PlaySession::request_capture()
@@ -345,7 +515,11 @@ Json PlaySession::state() const
         {"source_pid", reload_ ? reload_->source_pid : 0}, {"target_pid", reload_ ? reload_->target_pid : 0},
         {"tick", reload_ ? reload_->tick : 0}, {"revision", reload_ ? reload_->revision : 0},
         {"schema_version", detail::Checkpoint::schema}, {"retiring", retiring_.size()}};
-    if (reload_ && frame.frozen == reload_serial_ && frame.checkpoint.version) {
+    state["save"] = {{"phase", persistence_ ? persistence_->phase : "idle"}, {"busy", persisting()},
+        {"format", save::Slot::format}, {"tick", persistence_ ? persistence_->tick : 0},
+        {"migrated", persistence_ && persistence_->migrated}, {"backup", persistence_ && persistence_->backup},
+        {"error", persistence_ ? persistence_->error : ""}};
+    if (reload_ && frame.frozen == reload_->serial && frame.checkpoint.version) {
         const auto& saved = frame.checkpoint;
         state["reload"]["checkpoint"] = {
             {"tick", saved.tick}, {"round_tick", saved.script.tick}, {"combat_tick", saved.combat.tick},

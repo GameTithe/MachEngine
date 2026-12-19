@@ -1,6 +1,6 @@
 #include "apps/player/arena_round.hpp"
 #ifdef MAHA_DEVELOPMENT_OVERLAY
-#include "apps/player/studio_link.hpp"
+#include "engine/contracts/arena_checkpoint.hpp"
 #endif
 
 #include "engine/modules/module_host.hpp"
@@ -188,7 +188,7 @@ Json ArenaRound::evidence() const
 }
 
 #ifdef MAHA_DEVELOPMENT_OVERLAY
-void ArenaRound::checkpoint(studio::detail::Checkpoint& state) const
+void ArenaRound::checkpoint(arena::Checkpoint& state) const
 {
     const auto actors = frame(false);
     state.player = player_;
@@ -204,7 +204,7 @@ void ArenaRound::checkpoint(studio::detail::Checkpoint& state) const
     }
 }
 
-void ArenaRound::restore(const studio::detail::Checkpoint& state)
+void ArenaRound::restore(const arena::Checkpoint& state)
 {
     if (state.player != player_ || state.enemy != enemy_ || state.script.tick > state.tick ||
         state.combat.tick > state.script.tick || arena::name(state.enemy_state).empty() ||

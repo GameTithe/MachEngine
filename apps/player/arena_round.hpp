@@ -6,7 +6,7 @@
 #include "modules/maha.navigation.grid/grid.hpp"
 
 namespace maha::modules { class ModuleHost; }
-namespace maha::studio::detail { struct Checkpoint; }
+namespace maha::arena { struct Checkpoint; }
 
 namespace maha::runtime {
 
@@ -42,8 +42,8 @@ public:
 #ifdef MAHA_DEVELOPMENT_OVERLAY
     contracts::RenderDebugOverlay debug_overlay() const;
     arena::Frame current_frame() const { return frame(false); }
-    void checkpoint(studio::detail::Checkpoint& state) const;
-    void restore(const studio::detail::Checkpoint& state);
+    void checkpoint(arena::Checkpoint& state) const;
+    void restore(const arena::Checkpoint& state);
 #endif
     arena::RoundState state() const { return state_; }
     std::uint64_t tick() const { return script_->tick(); }

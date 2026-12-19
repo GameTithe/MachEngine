@@ -4,6 +4,7 @@
 #include "engine/commands/project.hpp"
 #include "engine/kernel/kernel.hpp"
 #include "engine/modules/resolver.hpp"
+#include "tests/save_fixture.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -29,12 +30,16 @@ void check(bool condition, const char* message)
 }
 
 struct Host {
-    HWND window = CreateWindowExW(0, L"STATIC", L"Studio game test", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+    HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"Studio game test",
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         0, 0, 1800, 1100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     int width{640}, height{360};
     maha::studio::PlaySession play;
 
-    Host() { check(window != nullptr, "Could not create Studio test window"); }
+    explicit Host(const maha::save::TestFolder& folder) : play(folder.slot())
+    {
+        check(window != nullptr, "Could not create Studio test window");
+    }
     ~Host()
     {
         play.stop();
@@ -49,7 +54,13 @@ struct Host {
             DispatchMessageW(&message);
         }
         play.update(47, 67, width, height);
-        return play.state();
+        const auto state = play.state();
+        check(!IsWindowVisible(window) && GetForegroundWindow() != window && !state.at("focused").get<bool>(),
+            "The test host must remain hidden and never take keyboard focus");
+        for (auto child = GetWindow(window, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+            check(!IsWindowVisible(child) && GetForegroundWindow() != child, "Player must stay in the hidden test host");
+        }
+        return state;
     }
 
     template<class Check>
@@ -78,6 +89,13 @@ struct Host {
         check(rect.left == 47 && rect.top == 67 && rect.right - rect.left == width && rect.bottom - rect.top == height,
             "Player did not match the requested Game panel");
         return child;
+    }
+
+    Json save_result(const char* expected)
+    {
+        auto state = wait("save operation", [&](const Json&) { return !play.persisting(); });
+        if (state.at("save").at("phase") != expected) throw std::runtime_error("Unexpected slot result: " + state.dump());
+        return state;
     }
 
     void capture(std::uint64_t tick)
@@ -179,6 +197,55 @@ void check_reload(Host& host, const fs::path& project, const Json& candidate, co
               << " at tick " << next["tick"] << '\n';
 }
 
+void check_cold_load(const maha::save::TestFolder& folder, const fs::path& project,
+                     const maha::modules::Catalog& catalog, std::uint64_t revision,
+                     const fs::path& path, const Json& saved)
+{
+    Host host(folder);
+    auto& play = host.play;
+    play.start(host.window, project, catalog, revision);
+    host.wait("fresh process", [](const Json& s) { return s["tick"] > 0; });
+    play.pause(true);
+    const auto fresh = host.wait("fresh pause", [](const Json& s) { return s["paused"].get<bool>(); });
+    const auto fresh_window = host.child(fresh);
+    const auto valid = Json::parse(std::ifstream(path));
+    auto reject = [&](const Json& invalid, const char* code) {
+        maha::modules::replace_file_atomically(path, invalid.dump());
+        play.quick_load();
+        const auto result = host.save_result("error");
+        check(result["save"]["error"].get<std::string>().contains(code) && result["pid"] == fresh["pid"] &&
+            result["tick"] == fresh["tick"] && IsWindow(fresh_window) && Json::parse(std::ifstream(path)) == invalid,
+            "Invalid quick load changed the current process, game or source bytes");
+    };
+    auto damaged = valid;
+    damaged["payload"]["tick"] = 0;
+    reject(damaged, "E_SAVE_HASH");
+    auto different = valid;
+    different["payload"]["scene_sha256"] = std::string(64, 'f');
+    different.erase("sha256");
+    different["sha256"] = maha::modules::sha256(different.dump());
+    reject(different, "E_SAVE_SCENE");
+    maha::modules::replace_file_atomically(path, valid.dump());
+    play.quick_load();
+    host.save_result("loaded");
+    const auto loaded = host.wait("loaded frame", [](const Json& s) {
+        return s["reload"]["retiring"] == 0 && s["visible"].get<bool>() && s["paused"].get<bool>();
+    });
+    check(!IsWindow(fresh_window) && loaded["pid"] != fresh["pid"] && loaded["revision"] == revision,
+        "Load did not activate the verified Player for the published revision");
+    for (const auto* key : {"tick", "round_tick", "player_id", "enemy_id", "player_position", "enemy_position",
+                            "player_hp", "enemy_hp", "cooldown_ticks", "phase"}) {
+        check(loaded[key] == saved[key], "Cold load lost a declared game value");
+    }
+    std::cout << "Cold load " << saved["pid"] << " -> " << loaded["pid"] << " tick " << loaded["tick"]
+              << " HP " << loaded["player_hp"] << " checkpoint " << loaded["reload"]["checkpoint"] << '\n';
+    host.capture(loaded["tick"].get<std::uint64_t>());
+    play.step();
+    host.wait("step after cold load", [&](const Json& s) { return s["tick"] == loaded["tick"].get<std::uint64_t>() + 1; });
+    play.stop();
+    host.wait("stop loaded Player", [](const Json& s) { return !s["active"].get<bool>(); });
+}
+
 }
 
 int wmain(int argc, wchar_t** argv)
@@ -211,7 +278,8 @@ try {
         scene["entities"].at(0)["components"]["transform"]["translation"][0] = -3.0;
         maha::modules::replace_file_atomically(path, scene.dump());
     }
-    Host host;
+    const maha::save::TestFolder folder;
+    Host host(folder);
     auto& play = host.play;
     check(!play.active() && !play.request_capture(), "Unexpected initial Play state");
     play.start(host.window, project, catalog, initial.revision + 1);
@@ -255,17 +323,33 @@ try {
         "Hidden Game panel retained a visible child or accepted capture");
     host.width = 640;
     host.height = 360;
-    play.focus();
     host.wait("show", [](const Json& s) { return s["visible"].get<bool>() && s["width"] == 640; });
     play.pause(false);
     host.wait("resume", [&](const Json& s) { return s["mode"] == "playing" && s["tick"] >= paused_tick + 6; });
     check_reload(host, project, candidate, lock, receipt, changed_scene);
+    play.quick_save();
+    host.save_result("saved");
+    host.wait("automatic resume after save", [](const Json& s) { return s["mode"] == "playing"; });
+    play.pause(true);
+    host.wait("save paused", [](const Json& s) { return s["paused"].get<bool>(); });
+    play.quick_save();
+    const auto saved = host.save_result("saved");
+    check(saved["save"]["backup"] == true && saved["save"]["tick"] == saved["tick"] && play.paused(),
+        "Second save lost the previous slot or changed pause state");
+    const auto game = maha::kernel::Uuid::parse(initial.document.at("project_id").get<std::string>()).value();
+    const auto path = folder.game(game) / "save.json";
+    const auto envelope = Json::parse(std::ifstream(path));
+    check(envelope["game_build"] == receipt["artifact_sha256"] && envelope["game_id"] == game.str() &&
+        envelope["modules"].contains(candidate["bindings"]["camera.primary"].get<std::string>()),
+        "Save used another project's or pre-reload build identity");
+    std::cout << "Isolated slot " << path << '\n';
     play.stop();
     state = host.wait("stop", [](const Json& s) { return !s["active"].get<bool>(); });
     check(state["mode"] == "stopped" && !IsWindow(child) && state["gpu"]["errors"] == 0 &&
         fs::is_regular_file(fs::u8path(state.at("run_log").get<std::string>())), "Unclean Player exit");
     if (argc == 2) check(state.at("render_style").at("provider") == "maha.render.pbr", "Wrong post-activation style");
     std::cout << "Stopped " << state.dump() << '\n';
+    check_cold_load(folder, project, catalog, initial.revision, path, saved);
 
     play.start(host.window, project, catalog, initial.revision);
     state = host.wait("new Play", [](const Json& s) { return s["tick"] >= 1; });
@@ -301,7 +385,7 @@ try {
     const auto final = maha::commands::snapshot_project(project);
     check(initial.revision == final.revision && initial.document == final.document, "Playing mutated the edit world");
     std::cout << "Pass: embedded DX12, stale rejection, pause/step, resize, capture, hide/show, rejected/cancelled reload, "
-                 "state transfer, damage, stop, replay, Escape\n";
+                 "state transfer, damage, isolated saves, cold load, stop, replay, Escape, nonactivating host\n";
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
