@@ -15,6 +15,8 @@ const instructions = [
     "Use absolute local XYZ coordinates in meters, Z up, rotation XYZW as a unit quaternion, color RGBA from 0 to 1.",
     "Preserve unspecified components. Parent null means root. Select null clears selection. Focus frames an entity.",
     "Scene and profile edits update the draft. Save persists it. Play also saves. Use refresh only on a clean draft.",
+    "Use prefab only for an explicit prefab operation on the selected entity.",
+    "Use asset_reimport only for one listed asset. Copy its asset_id and key as expected_key. Never supply a path.",
     "Use panel for visibility, tool for the editor gizmo. Use camera for the editor view only, positive pitch looks down.",
     "Use profile for game camera, render style or melee damage. Keep unrequested camera/style parts of the current preset.",
     "Return the resulting damage integer. For each unrequested profile field return null. Respect disabled controls.",
@@ -25,8 +27,9 @@ function modelContext(state: RecordValue) {
         throw new AgentError("E_PROTOCOL", "Missing MachStudio scene");
     }
     // Keep connection data, version guards and future native-only fields out of model input.
-    const fields = ["project", "revision", "preset", "parameters", "selected", "mode", "panels", "controls",
-        "tool", "grid", "snap", "camera", "runtime", "history", "modules", "diagnostics", "busy", "job", "dirty"];
+    const fields = ["project", "revision", "edit_revision", "preset", "parameters", "selected", "mode", "panels", "controls",
+        "viewport", "tool", "grid", "snap", "camera", "runtime", "history", "modules", "diagnostics", "assets",
+        "busy", "job", "dirty"];
     const context = Object.fromEntries(fields.filter(key => Object.hasOwn(state, key)).map(key => [key, state[key]]));
     context.scene = { entities: state.scene.entities };
     if (Buffer.byteLength(JSON.stringify(context)) > 256 * 1024) {

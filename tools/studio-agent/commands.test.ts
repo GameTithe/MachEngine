@@ -47,12 +47,30 @@ test("bad guards, paths, scripts, malformed and extra fields never form a native
         { op: "panel", panel: "files", visible: true }, { op: "tool", tool: "execute" },
         { op: "profile" }, { op: "profile", preset: "other" }, { op: "profile", damage: 1.2 },
         { op: "profile", damage: 0 }, { op: "profile", damage: 10001 }, { op: "select", entity: 123 },
+        { op: "camera", value: { pitch_deg: -91 } }, { op: "camera", value: { distance_m: 2001 } },
         { op: "camera", value: {} }, { op: "camera", value: { distance_m: 0 } },
         { op: "camera", value: { yaw_deg: Infinity } }, { op: "camera", value: { target: [0, 1] } },
         JSON.parse('{"op":"save","__proto__":{"enabled":true}}'),
     ];
     for (const command of invalid) {
         assert.throws(() => checkedAction(action(command)), { code: "E_ARGUMENT" }, JSON.stringify(command));
+    }
+});
+
+test("AI can reimport an observed asset key and use prefab commands on the current entity only", () => {
+    const key = "c".repeat(64);
+    const editor = { ...state, assets: [{ asset_id: other, key }] };
+    const command = { op: "asset_reimport", asset_id: other, expected_key: key };
+    assert.deepEqual(checkedProposal({ command }, editor), command);
+    assert.throws(() => checkedProposal({ command }, state), { code: "E_SELECTION" });
+    assert.throws(() => checkedProposal({ command: { ...command, expected_key: "d".repeat(64) } }, editor),
+        { code: "E_SELECTION" });
+    assert.throws(() => checkedAction(action({ ...command, source: "other.gltf" })), { code: "E_ARGUMENT" });
+    for (const name of ["create", "instantiate", "reapply", "revert", "detach"]) {
+        const prefab = { op: "prefab", action: name, entity };
+        assert.deepEqual(checkedProposal({ command: prefab }, editor), prefab);
+        assert.throws(() => checkedProposal({ command: { ...prefab, entity: other } }, editor), { code: "E_SELECTION" });
+        assert.throws(() => checkedAction(action({ ...prefab, value: {} })), { code: "E_ARGUMENT" });
     }
 });
 

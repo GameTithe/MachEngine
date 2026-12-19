@@ -1,4 +1,4 @@
-import { AgentError, object, revision, type RecordValue } from "../agent/protocol.ts";
+import { AgentError, hashString, object, revision, type RecordValue } from "../agent/protocol.ts";
 
 // Keep tool discovery, Codex structured output and the runtime allowlist in sync.
 type Field = { schema: RecordValue; accepts: (input: unknown) => boolean };
@@ -42,10 +42,12 @@ const positive: Field = {
     schema: { type: "number", exclusiveMinimum: 0 },
     accepts: value => typeof value === "number" && Number.isFinite(value) && value > 0,
 };
-const unit: Field = {
-    schema: { type: "number", minimum: 0, maximum: 1 },
-    accepts: value => typeof value === "number" && value >= 0 && value <= 1,
-};
+function range(minimum: number, maximum: number): Field {
+    return {
+        schema: { type: "number", minimum, maximum },
+        accepts: value => typeof value === "number" && value >= minimum && value <= maximum,
+    };
+}
 const damage: Field = {
     schema: { type: "integer", minimum: 1, maximum: 10_000 },
     accepts: value => revision(value) && value >= 1 && value <= 10_000,
@@ -87,10 +89,14 @@ const commands = [
     shape({ field: literals("translation"), op: scene, entity, value: vector(3) }),
     shape({ field: literals("scale"), op: scene, entity, value: vector(3, positive) }),
     shape({ field: literals("rotation"), op: scene, entity, value: vector(4) }),
-    shape({ field: literals("color"), op: scene, entity, value: vector(4, unit) }),
+    shape({ field: literals("color"), op: scene, entity, value: vector(4, range(0, 1)) }),
     shape({ field: literals("parent"), op: scene, entity, value: nullableId }),
     shape({ op: literals("select"), entity: nullableId }),
     shape({ op: literals("focus"), entity }),
+    shape({ op: literals("prefab"), action: literals("create", "instantiate", "reapply", "revert", "detach"), entity }),
+    shape({ op: literals("asset_reimport"), asset_id: entity, expected_key: {
+        schema: { type: "string", pattern: "^[a-f0-9]{64}$" }, accepts: hashString,
+    } }),
     shape({ op: literals("panel"), panel, visible: flag }),
     shape({ op: literals("tool"), tool: literals("select", "move", "rotate", "scale") }),
     shape({ op: literals("grid", "snap"), enabled: flag }),
@@ -99,7 +105,9 @@ const commands = [
 
 const camera = (partial: boolean) => shape({
     op: literals("camera"),
-    value: shape({ target: vector(3), yaw_deg: number, pitch_deg: number, distance_m: positive }, partial),
+    value: shape({
+        target: vector(3, range(-1e7, 1e7)), yaw_deg: number, pitch_deg: range(-90, 90), distance_m: range(0.12, 2000),
+    }, partial),
 });
 const context: Field = {
     schema: { type: "string", pattern: "^[!-~]{1,256}$" },
@@ -148,9 +156,13 @@ export function checkedProposal(value: unknown, state: RecordValue): RecordValue
     }
     if (command.op === "answer" || command.op === "reject") return command;
     checkedAction({ ...guard(state), command });
-    if (command.op === "scene" && command.field !== "create"
+    if ((command.op === "prefab" || (command.op === "scene" && command.field !== "create"))
         && (!state.selected || command.entity !== state.selected)) {
         throw new AgentError("E_SELECTION", "Select the object to edit first");
+    }
+    if (command.op === "asset_reimport" && (!Array.isArray(state.assets) || !state.assets.some(item =>
+        object(item) && item.asset_id === command.asset_id && item.key === command.expected_key))) {
+        throw new AgentError("E_SELECTION", "Only a listed asset and its current key can be reimported");
     }
     const ids = [command.entity, command.field === "parent" ? command.value : null];
     const entities = object(state.scene) ? state.scene.entities : null;

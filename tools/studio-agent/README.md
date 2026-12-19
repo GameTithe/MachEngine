@@ -37,6 +37,20 @@ $state = (node $cli state | ConvertFrom-Json).result
 
 질문은 `answered`와 `answer`를 반환한다. 명령은 구조와 대상 ID를 검사하고 첫 조회의 버전으로 편집기에 보낸다. 기존 장면 객체를 수정하는 자연어 요청은 선택된 한 객체에만 적용할 수 있다. 사용량은 `result.provider.usage`로 확인한다. 모델 호출 뒤 실패한 경우 확인된 사용량은 `provider`에 남긴다.
 
+## 프리팹과 에셋
+
+선택 객체의 프리팹 작업은 `{"op":"prefab","action":"create","entity":"<UUID>"}` 형식을 사용한다. `action`은 `create`, `instantiate`, `reapply`, `revert`, `detach` 중 하나다. 에셋은 `state.assets`에서 확인한 ID와 현재 키를 `{"op":"asset_reimport","asset_id":"<UUID>","expected_key":"<SHA-256>"}`에 담는다. 두 명령 모두 `expected_revision`, `expected_context`와 함께 전달한다. AI는 에셋 경로를 직접 지정할 수 없다.
+
+기존 에셋을 옮겼거나 가져오기 설정을 바꿀 때는 엔진 CLI에서 프로젝트 상대 경로와 기존 ID를 지정한다.
+
+```powershell
+$db = (maha asset list --project .\MyProject --json | ConvertFrom-Json).result
+$hero = $db.assets | Where-Object source -EQ 'assets/old-hero.glb'
+maha asset reimport --project .\MyProject --id $hero.asset_id --source assets/hero.glb --variants assets/hero.variants.json --style toon --expected-key $hero.key --expected-revision $db.revision --json
+```
+
+처음 가져올 때는 `--source`만으로 ID를 발급받을 수 있다. `--id`로 다시 가져오면 생략한 설정은 이전 기록을 유지한다. `--clear-variants`는 기존 재질 설정 파일 연결을 해제한다. 이전 변환기가 설정 파일 경로를 기록하지 않았고 해시로 찾을 수 없으면 `--variants`로 지정한다. `asset list`에서 `stale`과 `reason`으로 원본·외부 텍스처·설정·변환기 변경을 확인한다. 대상 에셋만 다시 변환하므로 같은 외부 파일을 쓰는 다른 에셋은 별도로 가져온다.
+
 ## MCP
 
 [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)를 지원하는 클라이언트에서 `node`를 실행 파일로 지정하고 `<저장소 절대 경로>/tools/studio-agent/mcp.ts`, `--pipe`, `<세션 ID>`를 각각 인자로 전달한다.

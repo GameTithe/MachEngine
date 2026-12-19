@@ -1,5 +1,6 @@
 #include "engine/commands/journal.hpp"
 #include "engine/commands/authoring.hpp"
+#include "engine/commands/assetdb.hpp"
 #include "engine/commands/prefab.hpp"
 #include "engine/contracts/melee_combat.hpp"
 #include "engine/commands/launch.hpp"
@@ -43,7 +44,7 @@ struct Arguments {
             }
             if (value == L"--json") continue;
             if (value == L"--headless" || value == L"--gpu-debug" || value == L"--reuse-native" ||
-                value == L"--debug-overlay" || value == L"--software-dx12") {
+                value == L"--debug-overlay" || value == L"--software-dx12" || value == L"--clear-variants") {
                 if (!options.emplace(value, L"true").second) {
                     throw ValidationError("E_ARGUMENT", utf8(value), "Option is repeated");
                 }
@@ -181,6 +182,36 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
             });
         }
         return module;
+    }
+    if (command == L"asset" && verb == L"list") {
+        args.check(2, {L"--project"});
+        auto result = list_assets(args.required_path(L"--project"));
+        revision = result.at("revision");
+        return result;
+    }
+    if (command == L"asset" && verb == L"reimport") {
+        args.check(2, {L"--project", L"--id", L"--source", L"--style", L"--target", L"--variants",
+                       L"--clear-variants", L"--expected-key", L"--expected-revision"});
+        Json input = Json::object();
+        const auto copy = [&](std::wstring_view flag, std::string_view key) {
+            if (args.options.contains(flag)) input[key] = utf8(args.get(flag));
+        };
+        copy(L"--id", "asset_id");
+        copy(L"--source", "source");
+        copy(L"--style", "style");
+        copy(L"--target", "target");
+        copy(L"--variants", "variants");
+        copy(L"--expected-key", "expected_key");
+        if (args.options.contains(L"--clear-variants")) {
+            if (input.contains("variants")) throw ValidationError("E_ARGUMENT", "--variants", "Choose variants or clear them");
+            input["variants"] = nullptr;
+        }
+        if (args.options.contains(L"--expected-revision")) {
+            input["expected_revision"] = unsigned_argument(args.get(L"--expected-revision"), "--expected-revision");
+        }
+        auto result = reimport_asset(args.required_path(L"--project"), input);
+        revision = result.at("revision");
+        return result;
     }
     if (command == L"project" && verb == L"validate") {
         args.check(2, {L"--project"});
