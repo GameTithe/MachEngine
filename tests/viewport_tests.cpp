@@ -1,0 +1,219 @@
+#include "apps/studio/viewport.hpp"
+
+#include "engine/commands/authoring.hpp"
+
+#include <cmath>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+
+using maha::studio::Viewport;
+using maha::studio::ViewportEvent;
+using Json = nlohmann::json;
+constexpr auto actor = "73000000-0000-4000-8000-000000000001";
+constexpr auto other = "73000000-0000-4000-8000-000000000010";
+constexpr auto obstacle = "73000000-0000-4000-8000-000000000110";
+constexpr auto mesh = "73000000-0000-4000-8000-000000000111";
+
+void require(bool condition, std::string_view message)
+{
+    if (!condition) throw std::runtime_error(std::string(message));
+}
+
+template<class Fn>
+void expect_rejected(Fn fn)
+{
+    try {
+        fn();
+    } catch (const maha::modules::ValidationError&) {
+        return;
+    }
+    throw std::runtime_error("Invalid viewport input was accepted");
+}
+
+const Json& find(const Json& list, const char* key, const char* id)
+{
+    for (const auto& obj : list) if (obj.at(key) == id) return obj;
+    throw std::runtime_error("Missing viewport entry " + std::string(id));
+}
+
+ImVec2 point(const Json& value) { return {value.at(0).get<float>(), value.at(1).get<float>()}; }
+
+struct Window {
+    Window()
+    {
+        ImGui::CreateContext();
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = {1200, 800};
+        io.ConfigInputTrickleEventQueue = false;
+        unsigned char* data{};
+        int width{}, height{};
+        io.Fonts->GetTexDataAsRGBA32(&data, &width, &height);
+        io.Fonts->SetTexID(ImTextureID{1});
+    }
+
+    ~Window() { ImGui::DestroyContext(); }
+
+    Viewport viewport;
+    std::string selected, tool{"select"};
+    ImVec2 size{900, 570};
+
+    ViewportEvent frame(ImVec2 mouse = {-1, -1}, int down = -1, bool editable = true)
+    {
+        auto& io = ImGui::GetIO();
+        io.AddMousePosEvent(mouse.x, mouse.y);
+        for (int button = 0; button < 3; ++button) io.AddMouseButtonEvent(button, down == button);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos({12, 23});
+        ImGui::SetNextWindowSize({1100, 740});
+        ImGui::Begin("Scene", nullptr, ImGuiWindowFlags_NoDecoration);
+        auto event = viewport.draw(ImTextureID{2}, size, selected, tool, editable);
+        ImGui::End();
+        ImGui::Render();
+        require(ImGui::GetDrawData()->TotalVtxCount > 20, "Missing scene overlay");
+        if (event.selection) selected = *event.selection;
+        return event;
+    }
+
+    ViewportEvent drag(const char* mode, const char* axis, bool cancel = false)
+    {
+        tool = mode;
+        frame();
+        const auto handle = find(viewport.state().at("handles"), "axis", axis);
+        require(handle.at("visible"), "Handle must be visible");
+        const auto start = point(handle.at("screen"));
+        const auto end = start + point(handle.at("direction")) * 47;
+        auto press = frame(start, 0);
+        require(!press.selection && press.field.empty(), "Gizmo press must not commit");
+        auto move = frame(end, 0);
+        const auto state = viewport.state();
+        require(!move.selection && move.field.empty() && state.at("drag_axis") == axis &&
+            !state.at("preview").is_null(), "Gizmo must preview without applying");
+        if (cancel) ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);
+        auto release = frame(end);
+        if (cancel) ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
+        require(frame().field.empty(), "Gizmo committed more than once");
+        return release;
+    }
+};
+
+void run(const std::filesystem::path& root)
+{
+    auto source = maha::commands::snapshot_project(root);
+    auto& inspected = source.document;
+    inspected["revision"] = source.revision;
+    std::ifstream scene(maha::commands::action_scene(root, inspected), std::ios::binary);
+    inspected["scene"] = Json::parse(scene);
+
+    Window w;
+    auto& viewport = w.viewport;
+    viewport.load(root, inspected);
+    w.frame();
+    w.frame();
+    const auto initial = viewport.state();
+    const auto& frame = viewport.snapshot();
+    require(!frame.draws.empty() && !frame.mesh_draws.empty() && frame.mesh_draws.front().pose &&
+            frame.project_revision == source.revision, "Missing primitive, skinned mesh, or revision");
+    require(viewport.shaders().requires_toon || viewport.shaders().requires_ibl, "Missing scene style");
+    require(find(initial.at("items"), "id", actor).at("visible") &&
+            find(initial.at("items"), "id", other).at("visible"), "Home must frame both actors");
+    const auto pixel = point(find(initial.at("items"), "id", actor).at("center"));
+    const auto hit = w.frame(pixel, 0);
+    require(hit.selection == actor, "Pick the actor in front of the ground");
+    w.frame(pixel);
+    const auto camera = initial.at("camera");
+    w.frame(pixel, 1);
+    w.frame(pixel + ImVec2(20, 30), 1);
+    w.frame();
+    require(viewport.state().at("camera").at("yaw_deg") != camera.at("yaw_deg"), "Right-button orbit failed");
+    w.frame(pixel, 2);
+    w.frame(pixel + ImVec2(12, -15), 2);
+    w.frame();
+    require(viewport.state().at("camera").at("target") != camera.at("target"), "Middle-button pan failed");
+    ImGui::GetIO().AddMouseWheelEvent(0, 1);
+    w.frame(pixel);
+    require(viewport.state().at("camera").at("distance_m") < camera.at("distance_m"), "Wheel zoom failed");
+    viewport.focus(actor);
+    require(viewport.state().at("camera").at("distance_m") < camera.at("distance_m"), "Frame selected failed");
+    viewport.reset();
+    require(viewport.state().at("camera") == camera, "Camera reset failed");
+    expect_rejected([&] { viewport.set_camera({{"yaw_deg", 180}, {"distance_m", 0}}); });
+    expect_rejected([&] { viewport.set_camera({{"target", {1,2}}}); });
+    expect_rejected([&] { viewport.set_camera({{"pitch_deg", -100}}); });
+    require(viewport.state().at("camera") == camera, "Invalid camera partially applied");
+
+    const auto original = frame.mesh_draws.front().world.rows;
+    viewport.preview(actor, "translation", {-2.0, 0.0, 0.0});
+    require(frame.mesh_draws.front().world.rows != original, "No actor preview");
+    viewport.cancel_preview();
+    require(frame.mesh_draws.front().world.rows == original, "Cancel did not restore actor");
+    const auto tint = frame.mesh_draws.front().tint;
+    viewport.preview(actor, "color", {0.9, 0.3, 0.2, 1.0});
+    require(frame.mesh_draws.front().tint[0] == 0.9f, "No color preview");
+    expect_rejected([&] { viewport.preview(actor, "scale", {1, 0, 1}); });
+    viewport.cancel_preview();
+    require(frame.mesh_draws.front().tint == tint, "Cancel did not restore color");
+    viewport.snap = true;
+    const auto move = w.drag("move", "x");
+    require(move.entity == actor && move.field == "translation" && move.value[0] > -3.25 &&
+        std::remainder(move.value[0].get<double>() + 3.25, 0.5) == 0, "Grid snapping failed");
+    viewport.cancel_preview();
+    const auto scale = w.drag("scale", "z");
+    require(scale.field == "scale" && scale.value[2] > 1 && scale.value[0] == 1, "Local scale failed");
+    viewport.cancel_preview();
+    const auto rotation = w.drag("rotate", "z");
+    require(rotation.field == "rotation" && rotation.value[2] > 0 &&
+        std::abs(std::hypot(rotation.value[2].get<double>(), rotation.value[3].get<double>()) - 1) < 1e-9,
+        "Local rotation failed");
+    viewport.cancel_preview();
+    require(w.drag("move", "y", true).field.empty() && viewport.state().at("preview").is_null(),
+        "Escape must discard the gesture");
+    w.frame({}, -1, false);
+    require(viewport.state().at("handles").empty(), "Read-only viewport exposed handles");
+
+    viewport.preview(obstacle, "translation", {0, 5.25, 1.15});
+    require(find(viewport.state().at("items"), "id", mesh).at("position")[1] == 5.25, "Child failed to follow parent");
+    viewport.cancel_preview();
+    auto variant = inspected;
+    variant["bindings"]["render.style"] = "maha.render.pbr";
+    for (auto& entity : variant["scene"]["entities"]) {
+        if (entity.at("id") == obstacle) {
+            auto& t = entity["components"]["transform"];
+            t["translation"] = {0, 0, 1.15};
+            t["rotation"] = {0, 0, std::sqrt(0.5), std::sqrt(0.5)};
+            t["scale"] = {2.0, 3.0, 1.0};
+            entity["components"].erase("collider");
+        }
+    }
+    viewport.load(root, variant);
+    require(viewport.shaders().requires_ibl && viewport.snapshot().lighting.ibl, "Missing PBR IBL");
+    w.selected = mesh;
+    const auto local = w.drag("move", "x");
+    require(local.field == "translation" && std::abs(local.value[0].get<double>()) < 1e-9 && local.value[1] < 0,
+        "World drag must convert to rotated, non-uniform parent space");
+    const auto world = find(viewport.state().at("items"), "id", mesh).at("position");
+    require(std::abs(world[0].get<double>() + local.value[1].get<double>() * 3) < 1e-9, "Wrong parent scale");
+    viewport.cancel_preview();
+    variant["bindings"]["render.style"] = "unknown";
+    expect_rejected([&] { viewport.load(root, variant); });
+    require(viewport.shaders().requires_ibl && viewport.snapshot().lighting.ibl, "Failed load discarded working scene");
+    require(maha::commands::project_revision(root) == source.revision, "Preview changed the project");
+}
+
+}
+
+int main(int argc, char** argv)
+{
+    try {
+        require(argc == 2, "Expected one CLI-created action project directory");
+        run(std::filesystem::u8path(argv[1]));
+        std::cout << "Studio viewport passed\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
