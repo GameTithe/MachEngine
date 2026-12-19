@@ -40,6 +40,7 @@ public:
     modules::Json evidence() const;
 #ifdef MAHA_DEVELOPMENT_OVERLAY
     contracts::RenderDebugOverlay debug_overlay() const;
+    arena::Frame current_frame() const { return frame(false); }
 #endif
     arena::RoundState state() const { return state_; }
     std::uint64_t tick() const { return script_->tick(); }

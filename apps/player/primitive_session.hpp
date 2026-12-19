@@ -10,6 +10,7 @@ namespace maha::runtime {
 
 modules::Json run_primitive(const modules::Json& request, const std::filesystem::path& request_directory,
                             std::span<const std::string> activated, const modules::Json& bindings,
-                            const modules::ModuleHost& host, std::chrono::steady_clock::time_point startup);
+                            const modules::ModuleHost& host, std::chrono::steady_clock::time_point startup,
+                            void* studio_channel = nullptr);
 
 }

@@ -55,6 +55,11 @@
 #define NOMINMAX
 #include <windows.h>
 
+#if defined(MAHA_DEVELOPMENT_OVERLAY) && defined(MAHA_PLAYER_HAS_ARENA)
+#define MAHA_STUDIO_PLAYER
+#include "apps/player/studio_view.hpp"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -117,11 +122,12 @@ struct Display {
     unsigned height;
 };
 
-Display create_display(bool visible, bool debug, std::wstring_view title, [[maybe_unused]] bool benchmark, bool software_dx12)
+Display create_display(bool visible, bool debug, std::wstring_view title, [[maybe_unused]] bool benchmark, bool software_dx12,
+                       [[maybe_unused]] void* parent = nullptr)
 {
 #ifdef MAHA_DEVELOPMENT_OVERLAY
     auto window = benchmark ? require(platform::Window::create_client(title, Benchmark::width, Benchmark::height))
-                            : require(platform::Window::create(title, 960, 640, visible));
+                            : require(platform::Window::create(title, 960, 640, visible && !parent, parent));
 #else
     auto window = require(platform::Window::create(title, 960, 640, visible));
 #endif
@@ -342,7 +348,14 @@ struct CharacterSession {
 
     bool poll_pointer(HWND window, std::uint32_t width, std::uint32_t height)
     {
-        require(actions.push(input::Device::mouse, "LEFT", (GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? 1.0 : 0.0));
+        bool pressed = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+#ifdef MAHA_STUDIO_PLAYER
+        if (pressed && (GetWindowLongPtrW(window, GWL_STYLE) & WS_CHILD)) {
+            POINT cursor{};
+            pressed = GetCursorPos(&cursor) && WindowFromPoint(cursor) == window;
+        }
+#endif
+        require(actions.push(input::Device::mouse, "LEFT", pressed ? 1.0 : 0.0));
 #ifdef MAHA_PLAYER_HAS_TOP_DOWN
         if (camera_provider == camera::top_down_module) {
             if ((GetAsyncKeyState(VK_ADD) & 0x8000) != 0) zoom_m -= 0.1;
@@ -492,7 +505,8 @@ struct CharacterSession {
             }
         } else {
             const auto window = display_window ? static_cast<HWND>(display_window->native_handle()) : nullptr;
-            const bool focused = window && GetForegroundWindow() == window;
+            const bool focused = window && GetForegroundWindow() == GetAncestor(window, GA_ROOT)
+                && GetFocus() == window && IsWindowVisible(window);
             actions.set_context(focused, false);
             if (arena) restart_key(focused && (GetAsyncKeyState('R') & 0x8000) != 0);
             if (focused) {
@@ -661,7 +675,7 @@ script::ModuleSource navigation_source(const NavigationGoal& plan)
 
 Json run_primitive(const Json& request, const fs::path& request_directory, std::span<const std::string> activated,
                    [[maybe_unused]] const Json& bindings, [[maybe_unused]] const modules::ModuleHost& host,
-                   [[maybe_unused]] std::chrono::steady_clock::time_point startup)
+                   [[maybe_unused]] std::chrono::steady_clock::time_point startup, [[maybe_unused]] void* studio_channel)
 {
     const auto scene = path_from(request, "scene", request_directory);
     const auto configured_speed = request.value("movement_speed", 1.0);
@@ -865,10 +879,21 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     }
 #endif
 
+    HWND parent{};
+#ifdef MAHA_STUDIO_PLAYER
+    std::optional<StudioView> studio;
+    if (studio_channel) {
+        if (headless || capture || measured || stop_at || !arena_round) {
+            throw ValidationError("E_PLAY_MODE", "", "Studio requires an interactive arena");
+        }
+        studio.emplace(studio_channel, revision, character->player, arena_settings->enemy);
+        parent = studio->parent();
+    }
+#endif
     std::optional<Display> display;
     if (!headless || capture || debug || debug_overlay || software_dx12) {
         const auto* title = has_character ? L"MachEngine - Character Motor" : L"MachEngine - Foundation";
-        display.emplace(create_display(!headless, debug, title, measured, software_dx12));
+        display.emplace(create_display(!headless, debug, title, measured, software_dx12, parent));
         if (scene_style) {
             require(display->renderer.install_style_pipeline(render::scene_render_graph(), scene_style->shaders));
         }
@@ -899,6 +924,9 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
             break;
         }
 #endif
+#ifdef MAHA_STUDIO_PLAYER
+        if (studio && !studio->update(static_cast<HWND>(display->window.native_handle()))) break;
+#endif
         if (display && !pump_display(*display)) {
             if (measured) throw ValidationError("E_BENCHMARK_INTERRUPTED", "benchmark_seconds", "Benchmark window was closed early");
             break;
@@ -918,6 +946,23 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
         }
 #endif
         std::uint64_t steps = 1;
+#ifdef MAHA_STUDIO_PLAYER
+        if (studio && (!studio->visible() || !display->width || !display->height)) {
+            display->window.take_relative_mouse();
+            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            now = platform::monotonic_now();
+            continue;
+        }
+        if (studio && studio->paused()) {
+            now = platform::monotonic_now();
+            display->window.take_relative_mouse();
+            if (character->camera_view) {
+                StudioView::resize_paused_camera(*character->camera_view, display->width, display->height);
+            }
+            steps = studio->take_step() || !character->camera_view ? 1 : 0;
+            require(clock.step(steps));
+        } else
+#endif
         if (headless) {
             require(clock.step(1));
         } else {
@@ -1033,6 +1078,9 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
             if (debug_overlay && arena_round) snapshot.overlay = arena_round->debug_overlay();
 #endif
             require(display->renderer.draw(snapshot, !headless && !measured));
+#ifdef MAHA_STUDIO_PLAYER
+            if (studio) studio->publish(display->renderer, snapshot, *arena_round, display->width, display->height);
+#endif
 #ifdef MAHA_DEVELOPMENT_OVERLAY
             if (benchmark) benchmark->submitted(frame_started);
             if (snapshot.overlay) displayed_overlay = snapshot.overlay;

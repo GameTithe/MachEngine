@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <filesystem>
 #include <iostream>
 #include <string_view>
@@ -42,13 +43,30 @@ try {
 #endif
     using namespace maha::modules;
     namespace fs = std::filesystem;
-    if (argc < 1 || argc > 3) throw std::invalid_argument("Expected a resolved module lock and optional session request");
+    void* studio_channel{};
+#if defined(MAHA_DEVELOPMENT_OVERLAY) && defined(MAHA_PLAYER_HAS_ARENA)
+    if (argc == 4) {
+        // An inherited mapping is a capability. A project or session file cannot opt into embedding.
+        const std::wstring_view value(argv[3]);
+        if (value.empty() || value.size() > 20 || value.find_first_not_of(L"0123456789") != value.npos) {
+            throw std::invalid_argument("Invalid Studio channel");
+        }
+        studio_channel = reinterpret_cast<void*>(static_cast<std::uintptr_t>(std::stoull(argv[3])));
+        if (!studio_channel || studio_channel == INVALID_HANDLE_VALUE) throw std::invalid_argument("Invalid Studio channel");
+    }
+#endif
+    if (argc < 1 || (argc > 3 && !studio_channel)) {
+        throw std::invalid_argument("Expected a resolved module lock and optional session request");
+    }
     const auto package_root = argc == 1 ? executable_directory() : fs::path{};
     const auto lock = read_document(argc == 1 ? package_root / "modules.lock.json" : fs::path(argv[1]),
                                     DocumentKind::lock);
     const auto& profile = lock.at("project_profile").get_ref<const std::string&>();
     const bool scene = is_scene_profile(profile);
-    if (!scene && argc == 3) throw std::invalid_argument("A scene profile is required for a session request");
+    if (!scene && argc >= 3) throw std::invalid_argument("A scene profile is required for a session request");
+#if defined(MAHA_DEVELOPMENT_OVERLAY) && defined(MAHA_PLAYER_HAS_ARENA)
+    if (studio_channel && !is_action_profile(profile)) throw std::invalid_argument("Expected an action project");
+#endif
     if (argc == 1 && (!scene || lock.at("status") != "built")) {
         throw std::invalid_argument("Default launch requires a built scene package");
     }
@@ -77,12 +95,12 @@ try {
             !host.invoke(host.owner_of("maha.render.dx12"), "gpu.device")) {
             throw std::runtime_error("The primitive session requires active Luau and DX12 modules");
         }
-        const auto request_file = argc == 3 ? fs::absolute(argv[2])
+        const auto request_file = argc >= 3 ? fs::absolute(argv[2])
             : (argc == 1 ? package_root : executable_directory()) / "session.json";
         std::ifstream input(request_file, std::ios::binary);
         if (!input) throw std::runtime_error("Missing primitive session request");
         result = maha::runtime::run_primitive(Json::parse(input), request_file.parent_path(), modules,
-                                              lock.at("bindings"), host, startup);
+                                              lock.at("bindings"), host, startup, studio_channel);
 #else
         throw std::runtime_error("The selected Player does not include the primitive session");
 #endif

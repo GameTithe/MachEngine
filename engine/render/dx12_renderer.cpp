@@ -185,8 +185,7 @@ struct MappedReadback {
     }
 };
 
-void write_bmp(const std::filesystem::path& path, const std::byte* data, std::size_t pitch,
-               unsigned width, unsigned height)
+auto bmp_headers(unsigned width, unsigned height)
 {
     BITMAPFILEHEADER file_header{};
     BITMAPINFOHEADER info{};
@@ -200,7 +199,13 @@ void write_bmp(const std::filesystem::path& path, const std::byte* data, std::si
     file_header.bfType = 0x4D42;
     file_header.bfOffBits = sizeof(file_header) + sizeof(info);
     file_header.bfSize = file_header.bfOffBits + info.biSizeImage;
+    return std::pair{file_header, info};
+}
 
+void write_bmp(const std::filesystem::path& path, const std::byte* data, std::size_t pitch,
+               unsigned width, unsigned height)
+{
+    const auto [file_header, info] = bmp_headers(width, height);
     std::ofstream output(path, std::ios::binary | std::ios::trunc);
     if (!output) fail("E_DX12_CAPTURE", "could not open BMP destination");
     output.write(reinterpret_cast<const char*>(&file_header), sizeof(file_header));
@@ -846,7 +851,8 @@ struct Dx12Renderer::State {
         return result;
     }
 
-    void capture(const std::filesystem::path& path)
+    template<class Sink>
+    void capture(Sink consume)
     {
         check_thread();
         if (!has_image) fail("E_DX12_CAPTURE", "render at least one frame before capturing");
@@ -877,7 +883,7 @@ struct Dx12Renderer::State {
         void* mapped{};
         check(readback->Map(0, &read, &mapped), "map GPU read-back", device.Get());
         map.data = static_cast<const std::byte*>(mapped);
-        write_bmp(path, map.data + layout.Offset, layout.Footprint.RowPitch, width, height);
+        consume(map.data + layout.Offset, layout.Footprint.RowPitch, width, height);
     }
 };
 
@@ -950,13 +956,52 @@ Result<SkinReadback> Dx12Renderer::readback_skin(std::uint64_t expected_tick, st
 
 Result<void> Dx12Renderer::capture_bmp(const std::filesystem::path& destination)
 {
-    auto result = attempt(state_->stopped, [&] { state_->capture(destination); });
+    auto result = attempt(state_->stopped, [&] {
+        state_->capture([&](const std::byte* data, std::size_t pitch, unsigned width, unsigned height) {
+            write_bmp(destination, data, pitch, width, height);
+        });
+    });
     if (!result && result.error().code == "E_DX12_CAPTURE") {
         const auto path = destination.u8string();
         result.error().path.assign(path.begin(), path.end());
     }
     return result;
 }
+
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+Result<Dx12Preview> Dx12Preview::capture_bmp(Dx12Renderer& renderer, std::span<std::byte> output,
+                                            unsigned max_width, unsigned max_height)
+{
+    Dx12Preview preview;
+    const auto status = attempt(renderer.state_->stopped, [&] {
+        if (!max_width || !max_height) fail("E_DX12_CAPTURE", "Empty preview bounds");
+        renderer.state_->capture([&](const std::byte* data, std::size_t pitch, unsigned width, unsigned height) {
+            const auto scale = std::min({1.0, double(max_width) / width, double(max_height) / height});
+            preview.width = std::max(1u, static_cast<unsigned>(std::round(width * scale)));
+            preview.height = std::max(1u, static_cast<unsigned>(std::round(height * scale)));
+            const auto [header, info] = bmp_headers(preview.width, preview.height);
+            if (header.bfSize > output.size()) fail("E_DX12_CAPTURE", "Preview buffer is too small");
+            std::memcpy(output.data(), &header, sizeof(header));
+            std::memcpy(output.data() + sizeof(header), &info, sizeof(info));
+            auto* pixel = output.data() + header.bfOffBits;
+            for (unsigned y = 0; y < preview.height; ++y) {
+                const auto* row = data + pitch * (y * height / preview.height);
+                for (unsigned x = 0; x < preview.width; ++x) {
+                    const auto* source = row + (x * width / preview.width) * 4;
+                    pixel[0] = source[2];
+                    pixel[1] = source[1];
+                    pixel[2] = source[0];
+                    pixel[3] = source[3];
+                    pixel += 4;
+                }
+            }
+            preview.bytes = header.bfSize;
+        });
+    });
+    if (!status) return std::unexpected(status.error());
+    return preview;
+}
+#endif
 
 Result<void> Dx12Renderer::wait_idle()
 {

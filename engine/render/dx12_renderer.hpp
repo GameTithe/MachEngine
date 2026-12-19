@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -79,9 +80,18 @@ public:
     std::vector<kernel::Diagnostic> validation_errors() const;
 
 private:
+    friend struct Dx12Preview;
     struct State;
     explicit Dx12Renderer(std::unique_ptr<State> state);
     std::unique_ptr<State> state_;
 };
+
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+struct Dx12Preview {
+    unsigned width{}, height{}, bytes{};
+    static kernel::Result<Dx12Preview> capture_bmp(Dx12Renderer& renderer, std::span<std::byte> output,
+                                                   unsigned max_width, unsigned max_height);
+};
+#endif
 
 }
