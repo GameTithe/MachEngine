@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import type { CodexInvoker } from "./codex_process.ts";
-import { parseChange, proposeChange, ProviderError } from "./provider.ts";
+import { parseAction, parseChange, proposeAction, proposeChange, ProviderError } from "./provider.ts";
 
 const threadId = "0199679f-48d0-7611-8941-27cac84ca1bf";
 const proposal = { operation: "multiply_movement_speed", multiplier: 2 };
@@ -86,6 +86,48 @@ test("rejects changes outside the movement contract", () => {
     ]) {
         assert.throws(() => parseChange(value));
     }
+});
+
+const arena = {
+    preset: "action.third_person.pbr", presets: ["action.third_person.pbr", "action.top_down.toon"],
+    damage: { min: 1, max: 10000, default: 10, value: 15 },
+};
+
+test("uses the inspected preset choices and melee bounds for a single structured proposal", async () => {
+    const proposal = { operation: "configure_action", preset: "action.top_down.toon", damage: 30 };
+    const result = await proposeAction({ ...request(), context: arena, prompt: "탑다운 툰에 공격력 두 배" },
+        async (args, options) => {
+            if (args.includes("login")) return login();
+            const input = JSON.parse(options.input!);
+            assert.deepEqual(input.context, arena);
+            assert.equal(input.task, "탑다운 툰에 공격력 두 배");
+            const schema = JSON.parse(await readFile(resolve(options.cwd, args[args.indexOf("--output-schema") + 1]), "utf8"));
+            assert.equal(schema.additionalProperties, false);
+            assert.deepEqual(schema.required, ["operation", "preset", "damage"]);
+            assert.deepEqual(schema.properties.preset.enum, [...arena.presets, null]);
+            assert.equal(schema.properties.damage.minimum, 1);
+            assert.equal(schema.properties.damage.maximum, 10000);
+            await writeFile(resolve(options.cwd, args[args.indexOf("--output-last-message") + 1]), JSON.stringify(proposal));
+            return { code: 0, stderr: "", stdout: events({ type: "thread.started", thread_id: threadId },
+                { type: "turn.completed", usage }) };
+        });
+    assert.deepEqual(result.change, proposal);
+    assert.equal(result.evidence.usage.output_tokens, usage.output_tokens);
+});
+
+test("rejects unknown presets, arbitrary paths, mixed rejections and invalid melee damage", () => {
+    const proposal = { operation: "configure_action", preset: null, damage: 20 };
+    for (const fields of [
+        { operation: "reject" }, { operation: "run" }, { path: "script.luau" },
+        { preset: "action.first_person.toon" }, { preset: "../other" }, { damage: null },
+        { damage: -1 }, { damage: 1.25 }, { damage: 10001 }, { damage: "1" },
+    ]) {
+        assert.throws(() => parseAction({ ...proposal, ...fields }, arena),
+            (e: unknown) => e instanceof ProviderError && e.code === "E_PROTOCOL");
+    }
+    assert.deepEqual(parseAction(proposal, arena), proposal);
+    const reject = { operation: "reject", preset: null, damage: null };
+    assert.deepEqual(parseAction(reject, arena), reject);
 });
 
 test("keeps known thread and usage on invalid output without retrying a completed turn", async () => {

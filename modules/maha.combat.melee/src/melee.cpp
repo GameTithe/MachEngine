@@ -57,7 +57,7 @@ std::uint64_t duration(const Rules& rules)
 
 bool valid(const Rules& rules)
 {
-    return rules.damage > 0 && rules.damage <= 10000 && rules.active_ticks > 0
+    return rules.damage > 0 && rules.damage <= maximum_damage && rules.active_ticks > 0
         && duration(rules) <= 36000 && rules.immunity_ticks <= 36000
         && std::isfinite(rules.reach_m) && rules.reach_m > 0 && rules.reach_m <= 10;
 }

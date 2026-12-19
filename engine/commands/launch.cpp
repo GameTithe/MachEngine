@@ -1,4 +1,5 @@
 #include "engine/commands/launch.hpp"
+#include "engine/commands/authoring.hpp"
 
 #include "engine/assets/ready.hpp"
 #include "engine/assets/render_asset.hpp"
@@ -23,7 +24,6 @@
 #include <cstddef>
 #include <fstream>
 #include <iostream>
-#include <iterator>
 #include <memory>
 #include <optional>
 #include <set>
@@ -76,9 +76,9 @@ private:
     bool registered_{};
 };
 
-DWORD wait_for_agent(HANDLE process, const fs::path& cancel_file)
+DWORD wait_for_agent(HANDLE process, const fs::path& cancel_file, DWORD budget)
 {
-    auto deadline = GetTickCount64() + 180'000;
+    auto deadline = GetTickCount64() + budget;
     bool cancelling = false;
     for (;;) {
         const DWORD result = WaitForSingleObject(process, 100);
@@ -91,8 +91,8 @@ DWORD wait_for_agent(HANDLE process, const fs::path& cancel_file)
                 throw ValidationError("E_CANCELLED", "", "Cannot forward the cancellation request to AgentHost");
             }
             cancelling = true;
-            // AgentHost may finish a 30-second apply, then use a separate 30-second recovery window.
-            deadline = now + 65'000;
+            // The in-flight apply and its recovery may each require a native build.
+            deadline = now + (budget > 180'000 ? 780'000 : 65'000);
         } else if (now >= deadline) {
             return result;
         }
@@ -109,7 +109,14 @@ std::string read_all(const fs::path& path)
 {
     std::ifstream input(path, std::ios::binary);
     if (!input) throw ValidationError("E_IO", path_text(path), "Cannot read file");
-    return {std::istreambuf_iterator<char>(input), {}};
+    // Inspect verifies the Player executable too. Read in blocks even on Debug builds.
+    std::string bytes;
+    std::array<char, 65536> buffer;
+    while (input.read(buffer.data(), buffer.size()) || input.gcount() > 0) {
+        bytes.append(buffer.data(), static_cast<std::size_t>(input.gcount()));
+    }
+    if (!input.eof() || input.bad()) throw ValidationError("E_IO", path_text(path), "Incomplete file read");
+    return bytes;
 }
 
 std::wstring quote_argument(std::wstring_view argument)
@@ -219,7 +226,7 @@ DWORD run_process(const fs::path& executable, const std::vector<std::wstring>& a
         TerminateProcess(handle.get(), 1);
         throw ValidationError("E_PROCESS", "", "Cannot start isolated AgentHost process");
     }
-    const auto wait = agent_input ? wait_for_agent(handle.get(), log.parent_path() / "cancel")
+    const auto wait = agent_input ? wait_for_agent(handle.get(), log.parent_path() / "cancel", process_timeout)
                                   : WaitForSingleObject(handle.get(), process_timeout);
     if (wait == WAIT_TIMEOUT) {
         if (!agent_input) {
@@ -307,16 +314,20 @@ struct AgentFiles {
         {"E_PROTOCOL", "Codex did not return a valid proposal"},
         {"E_CANCELLED", "AgentHost request was cancelled"},
         {"E_TIMEOUT", "AgentHost request timed out"},
-        {"E_UNSUPPORTED", "AgentHost only supports primitive movement speed changes"},
-        {"E_ARGUMENT", "Expected a request ID and a short movement request"},
-        {"E_PERMISSION", "The selected Player did not authorize this movement change"},
-        {"E_SETTINGS", "The proposed movement value is outside the valid range"},
-        {"E_CANDIDATE", "The Player rejected the proposed movement change"},
+        {"E_UNSUPPORTED", "The requested change is outside the selected profile's capabilities"},
+        {"E_UNCHANGED", "The project already has the requested settings"},
+        {"E_ARGUMENT", "Expected a request ID and a short change request"},
+        {"E_PERMISSION", "The selected Player did not authorize this change"},
+        {"E_SETTINGS", "The proposed setting is outside the valid range"},
+        {"E_CANDIDATE", "The Player rejected the proposed change"},
         {"E_REQUEST_REUSED", "This request ID is already in use"},
         {"E_REQUEST_ID", "Invalid AgentHost request ID"},
         {"E_STALE_REVISION", "The project changed during the AgentHost request"},
+        {"E_PLAN_CHANGED", "The project inputs changed after the proposal"},
+        {"E_PROCESS", "A build or Player process failed during verification"},
+        {"E_ACTION_SMOKE", "The candidate did not render the expected DX12 frames"},
         {"E_BUSY", "The project is busy with another transaction"},
-        {"E_BUILD_STALE", "Build the current primitive project before using AgentHost"},
+        {"E_BUILD_STALE", "The current build does not match the project"},
     };
     for (const auto& [known, message] : diagnostics) {
         if (known == value) throw ValidationError(std::string(known), path_text(journal), std::string(message));
@@ -383,7 +394,7 @@ Json primitive_request(const fs::path& root, const ProjectSnapshot& project, con
 {
     const auto local_scene = root / "primitive.scene.json";
     const auto& profile = project.document.at("preset").at("id").get_ref<const std::string&>();
-    const auto scene = modules::is_action_profile(profile) || fs::exists(local_scene) ? local_scene :
+    const auto scene = modules::is_action_profile(profile) ? action_scene(root, project.document) : fs::exists(local_scene) ? local_scene :
         source_root / "tests" / "fixtures" / "foundation" / "primitive.scene.json";
     const auto& settings = project.document.at("settings");
     if (modules::is_action_profile(profile) && (!settings.contains("arena") || !settings.at("arena").is_object())) {
@@ -723,6 +734,23 @@ Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active,
 
 }
 
+Json inspect_build(const fs::path& project, const ProjectSnapshot& active, const Json& lock)
+{
+    // A broken or obsolete receipt should not prevent opening the project to rebuild it.
+    try {
+        if (!fs::is_regular_file(project / ".maha" / "build.json")) return nullptr;
+        const auto player = cached_player(project);
+        if (!matches_build(player, active, lock)) return nullptr;
+        return {{"build_id", player.receipt.at("build_id")}, {"engine_build_id", player.receipt.at("engine_build_id")}};
+    } catch (const ValidationError&) {
+        return nullptr;
+    } catch (const Json::exception&) {
+        return nullptr;
+    } catch (const fs::filesystem_error&) {
+        return nullptr;
+    }
+}
+
 Json build_player(const fs::path& project, const modules::Catalog& catalog, std::string_view configuration)
 {
     const auto root = fs::absolute(project);
@@ -818,6 +846,7 @@ PreparedChange prepare_action_change(const fs::path& project, const modules::Cat
         shared.value("visible_mesh_draws", std::uint64_t{}) == 0 || arena.value("process_id", std::uint32_t{}) == 0) {
         throw ValidationError("E_ACTION_SMOKE", log, "Candidate did not render and capture two DX12 arena frames");
     }
+    validate_action_candidate(root, candidate);
     if (modules::resolve(catalog, candidate) != lock) {
         throw ValidationError("E_BUILD_STALE", path_text(built_lock), "Selected module content changed during candidate preparation");
     }
@@ -967,10 +996,11 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     return provenance;
 }
 
-Json ask_player(const fs::path& project, std::wstring_view prompt, std::string_view request_id)
+Json ask_player(const fs::path& project, std::wstring_view prompt, std::string_view request_id,
+                bool software_dx12, std::wstring_view expected_revision)
 {
     if (prompt.empty() || prompt.size() > 4096) {
-        throw ValidationError("E_ARGUMENT", "", "Expected a movement request of at most 4096 characters");
+        throw ValidationError("E_ARGUMENT", "", "Expected a change request of at most 4096 characters");
     }
     if (request_id.empty() || request_id.size() > 100 || !std::ranges::all_of(request_id, [](char c) {
         return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
@@ -984,8 +1014,13 @@ Json ask_player(const fs::path& project, std::wstring_view prompt, std::string_v
     }
     const auto root = fs::absolute(project);
     const auto active = snapshot_project(root);
-    if (active.document.at("preset").at("id") != "foundation.primitive") {
-        throw ValidationError("E_UNSUPPORTED", "", "AgentHost requires foundation.primitive");
+    const auto& profile = active.document.at("preset").at("id").get_ref<const std::string&>();
+    const bool action = modules::is_action_profile(profile);
+    if (!action && profile != "foundation.primitive") {
+        throw ValidationError("E_UNSUPPORTED", "", "AgentHost requires a primitive or action project");
+    }
+    if (software_dx12 && !action) {
+        throw ValidationError("E_ARGUMENT", "--software-dx12", "An action profile is required");
     }
 
     const AgentFiles files;
@@ -1005,9 +1040,14 @@ Json ask_player(const fs::path& project, std::wstring_view prompt, std::string_v
     const std::string_view input(reinterpret_cast<const char*>(prompt_bytes.data()), prompt_bytes.size());
     DWORD status{};
     try {
-        status = run_process(node, {script.native(), L"--cli", executable.data(), L"--project", root.native(),
-            L"--request-id", fs::u8path(request_id).native(), L"--cancel-file", (files.directory / "cancel").native()},
-            root, output, {}, input);
+        std::vector<std::wstring> arguments{script.native(), L"--cli", executable.data(), L"--project", root.native(),
+            L"--request-id", fs::u8path(request_id).native(), L"--cancel-file", (files.directory / "cancel").native()};
+        if (software_dx12) arguments.push_back(L"--software-dx12");
+        if (!expected_revision.empty()) {
+            arguments.push_back(L"--expected-revision");
+            arguments.emplace_back(expected_revision);
+        }
+        status = run_process(node, arguments, root, output, {}, input, action ? 960'000 : 180'000);
     } catch (const ValidationError& error) {
         throw ValidationError(error.code, path_text(failure_path()), error.what());
     }

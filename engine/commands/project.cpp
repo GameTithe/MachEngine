@@ -1,4 +1,6 @@
 #include "engine/commands/project.hpp"
+#include "engine/commands/authoring.hpp"
+#include "engine/contracts/melee_combat.hpp"
 
 #include "engine/commands/journal.hpp"
 #include "engine/commands/launch.hpp"
@@ -147,6 +149,20 @@ Json package_summary(const modules::Package& package)
     };
 }
 
+Json project_from_preset(const Json& preset, std::string_view name)
+{
+    return {
+        {"schema_version", 1},
+        {"project_id", kernel::Uuid::generate().str()},
+        {"name", name},
+        {"target", preset.at("target")},
+        {"preset", {{"id", preset.at("id")}, {"version", preset.at("version")}}},
+        {"modules", preset.at("modules")},
+        {"bindings", preset.at("bindings")},
+        {"settings", preset.at("settings")},
+    };
+}
+
 }
 
 Json create_project(const fs::path& project_directory, const fs::path& preset_file, const modules::Catalog& catalog)
@@ -164,16 +180,7 @@ Json create_project(const fs::path& project_directory, const fs::path& preset_fi
 
     const bool existing_empty = empty_or_missing(destination);
     const auto preset = modules::read_document(preset_file, modules::DocumentKind::preset);
-    Json manifest{
-        {"schema_version", 1},
-        {"project_id", kernel::Uuid::generate().str()},
-        {"name", utf8_path(destination.filename())},
-        {"target", preset.at("target")},
-        {"preset", {{"id", preset.at("id")}, {"version", preset.at("version")}}},
-        {"modules", preset.at("modules")},
-        {"bindings", preset.at("bindings")},
-        {"settings", preset.at("settings")},
-    };
+    const auto manifest = project_from_preset(preset, utf8_path(destination.filename()));
     modules::validate_document(manifest, modules::DocumentKind::project, utf8_path(destination / project_file));
     static_cast<void>(modules::resolve(catalog, manifest));
 
@@ -197,6 +204,56 @@ Json list_modules(const modules::Catalog& catalog)
         diagnostics.push_back({{"code", diagnostic.code}, {"path", diagnostic.location}, {"message", diagnostic.message}});
     }
     return {{"modules", std::move(packages)}, {"diagnostics", std::move(diagnostics)}};
+}
+
+Json inspect_project(const fs::path& root, const modules::Catalog& catalog)
+{
+    Json installed = Json::array(), presets = Json::array(), unavailable = Json::array();
+    for (const auto& [id, package] : catalog.packages) {
+        const auto status = package.manifest.value("implementation_status", "planned");
+        if (status == "implemented" || status == "validated") installed.push_back(id);
+    }
+    for (const auto id : modules::action_profiles) {
+        const auto file = fs::u8path(MAHA_SOURCE_ROOT) / "presets" / (std::string(id) + ".preset.json");
+        try {
+            const auto preset = modules::read_document(file, modules::DocumentKind::preset);
+            if (preset.at("id").get_ref<const std::string&>() != id) {
+                throw ValidationError("E_PROFILE_PRESET", "/id", "Preset ID mismatch");
+            }
+            auto lock = modules::resolve(catalog, project_from_preset(preset, id));
+            presets.push_back({{"id", id}, {"bindings", preset.at("bindings")}, {"target", preset.at("target")},
+                               {"activation_order", lock.at("activation_order")}});
+        } catch (const ValidationError& error) {
+            unavailable.push_back({{"id", id}, {"code", error.code}, {"message", error.what()}});
+        }
+    }
+    Json result{{"installed", std::move(installed)}, {"presets", std::move(presets)}, {"unavailable", std::move(unavailable)}};
+    if (root.empty()) return result;
+
+    const auto active = snapshot_project(root);
+    const auto& project = active.document;
+    const auto& profile = project.at("preset").at("id").get_ref<const std::string&>();
+    const auto& settings = project.at("settings");
+    result.update({{"revision", active.revision}, {"project_id", project.at("project_id")}, {"name", project.at("name")},
+                   {"preset", profile}, {"bindings", project.at("bindings")}, {"settings", settings},
+                   {"lock", modules::resolve(catalog, project)}, {"target", project.at("target")}});
+    if (modules::is_action_profile(profile)) {
+        validate_action_candidate(root, project);
+        std::ifstream input(action_scene(root, project), std::ios::binary);
+        result["scene"] = Json::parse(input);
+        const auto rules = settings.at("combat").value("rules", Json::object());
+        constexpr auto damage = combat::Rules{}.damage;
+        result["parameters"]["damage"] = {{"min", 1}, {"max", combat::maximum_damage},
+            {"default", damage}, {"value", rules.value("damage", Json(damage))}};
+    }
+    result["build"] = inspect_build(root, active, result.at("lock"));
+    auto history = project_history(root);
+    if (history.at("revision") != active.revision ||
+        history.at("entries").back().at("project_sha256") != modules::sha256(project.dump(2) + '\n')) {
+        throw ValidationError("E_STALE_REVISION", "/revision", "Project changed during inspection");
+    }
+    result["history"] = std::move(history);
+    return result;
 }
 
 Json inspect_module(const modules::Catalog& catalog, std::string_view id)

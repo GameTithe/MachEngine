@@ -1,4 +1,6 @@
 #include "engine/commands/journal.hpp"
+#include "engine/commands/authoring.hpp"
+#include "engine/contracts/melee_combat.hpp"
 #include "engine/commands/launch.hpp"
 #include "engine/commands/project.hpp"
 #include "engine/kernel/kernel.hpp"
@@ -86,7 +88,7 @@ struct Arguments {
 
 fs::path preset_path(fs::path path)
 {
-    if (!path.has_parent_path() && !fs::exists(path)) {
+    if (!path.has_parent_path() && (maha::modules::is_action_profile(utf8(path.native())) || !fs::exists(path))) {
         return fs::u8path(MAHA_SOURCE_ROOT) / "presets" / (path.native() + L".preset.json");
     }
     return path;
@@ -174,6 +176,12 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
     const auto catalog_root = args.get(L"--catalog");
     const auto catalog = load_catalog(catalog_root.empty() ? fs::u8path(MAHA_SOURCE_ROOT) / "modules"
                                                            : fs::path(catalog_root));
+    if (command == L"project" && verb == L"inspect") {
+        args.check(2, {L"--project"});
+        auto result = inspect_project(args.options.contains(L"--project") ? args.required_path(L"--project") : fs::path{}, catalog);
+        if (result.contains("revision")) revision = result.at("revision");
+        return result;
+    }
     if (command == L"project" && verb == L"create") {
         args.check(3, {L"--preset", L"--target"});
         if (args.get(L"--target", L"windows-x64") != L"windows-x64") {
@@ -270,22 +278,66 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         return result;
     }
     if (command == L"ask") {
-        args.check(2, {L"--project"});
+        args.check(2, {L"--project", L"--software-dx12", L"--expected-revision"});
         if (args.options.contains(L"--catalog")) {
             throw ValidationError("E_ARGUMENT", "--catalog", "AgentHost uses the repository module catalog");
         }
-        auto result = ask_player(args.required_path(L"--project"), verb, request_id);
+        if (args.options.contains(L"--expected-revision")) unsigned_argument(args.get(L"--expected-revision"), "--expected-revision");
+        auto result = ask_player(args.required_path(L"--project"), verb, request_id,
+            args.options.contains(L"--software-dx12"), args.get(L"--expected-revision"));
         revision = result.at("revision");
         return result;
     }
+    const auto finish_plan = [&](Json plan) {
+        revision = plan.at("base_revision");
+        if (args.options.contains(L"--output-plan")) {
+            const auto path = args.required_path(L"--output-plan");
+            if (fs::exists(path)) throw ValidationError("E_PLAN_EXISTS", "--output-plan", "Choose a new plan path");
+            auto staging = path;
+            staging += "." + maha::kernel::Uuid::generate().str();
+            replace_file_atomically(staging, plan.dump(2) + '\n');
+            try {
+                publish_path_no_replace(staging, path);
+            } catch (...) {
+                std::error_code ignored;
+                fs::remove(staging, ignored);
+                throw;
+            }
+        }
+        return plan;
+    };
+    if (command == L"history" && verb == L"list") {
+        args.check(2, {L"--project"});
+        auto history = project_history(args.required_path(L"--project"));
+        revision = history.at("revision");
+        return history;
+    }
+    if (command == L"history" && (verb == L"undo" || verb == L"redo")) {
+        args.check(2, {L"--project", L"--output-plan"});
+        const auto project = args.required_path(L"--project");
+        auto plan = plan_history(project, utf8(verb), catalog);
+        if (is_action_profile(plan.at("target_profile").get_ref<const std::string&>())) {
+            validate_action_candidate(project, plan.at("candidate"));
+        }
+        return finish_plan(std::move(plan));
+    }
+    if (command == L"scene" && verb == L"plan") {
+        args.check(2, {L"--project", L"--entity", L"--field", L"--value", L"--output-plan"});
+        const auto value = Json::parse(utf8(args.get(L"--value")), nullptr, false);
+        if (value.is_discarded()) throw ValidationError("E_ARGUMENT", "--value", "Expected a JSON value");
+        return finish_plan(plan_scene(args.required_path(L"--project"), catalog,
+            utf8(args.get(L"--entity")), utf8(args.get(L"--field")), value));
+    }
     if (command == L"profile" && verb == L"plan") {
-        args.check(2, {L"--project", L"--candidate", L"--preset", L"--set"});
+        args.check(2, {L"--project", L"--candidate", L"--preset", L"--set", L"--output-plan"});
         const auto project = args.required_path(L"--project");
         const bool external = args.options.contains(L"--candidate");
         const bool named = args.options.contains(L"--preset");
-        const bool camera = args.options.contains(L"--set");
-        if (external + named + camera != 1) {
-            throw ValidationError("E_ARGUMENT", "/profile", "Choose one of --candidate, --preset or --set");
+        const bool setting_requested = args.options.contains(L"--set");
+        constexpr std::wstring_view damage_key = L"combat.rules.damage=";
+        if (external == (named || setting_requested) ||
+            (named && setting_requested && !args.get(L"--set").starts_with(damage_key))) {
+            throw ValidationError("E_ARGUMENT", "/profile", "Choose --candidate, --preset, --set or a preset with damage");
         }
         const auto active = snapshot_project(project);
         auto candidate = active.document;
@@ -293,13 +345,13 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
             candidate = read_document(args.required_path(L"--candidate"), DocumentKind::project);
         } else if (named) {
             candidate = select_preset(active.document, read_document(preset_path(args.required_path(L"--preset")), DocumentKind::preset));
-        } else {
+        }
+        if (setting_requested) {
             const auto setting = args.get(L"--set");
-            constexpr std::wstring_view damage_key = L"combat.rules.damage=";
             if (setting.starts_with(damage_key)) {
                 const auto damage = unsigned_argument(setting.substr(damage_key.size()), "--set");
                 if (!is_action_profile(candidate.at("preset").at("id").get_ref<const std::string&>()) ||
-                    !candidate.at("settings").contains("combat") || damage == 0 || damage > 10000) {
+                    !candidate.at("settings").contains("combat") || damage == 0 || damage > maha::combat::maximum_damage) {
                     throw ValidationError("E_ARGUMENT", "--set", "Choose damage from 1 to 10000 for an action profile");
                 }
                 candidate["settings"]["combat"]["rules"]["damage"] = damage;
@@ -315,8 +367,7 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         if (is_action_profile(candidate.at("preset").at("id").get_ref<const std::string&>())) {
             validate_action_candidate(project, candidate);
         }
-        revision = result.at("base_revision");
-        return result;
+        return finish_plan(std::move(result));
     }
     if (command == L"change" && verb == L"apply") {
         args.check(2, {L"--project", L"--plan", L"--expected-revision", L"--software-dx12"});

@@ -10,6 +10,8 @@ namespace maha::combat {
 
 inline constexpr std::string_view module_id = "maha.combat.melee";
 
+inline constexpr std::uint32_t maximum_damage = 10000;
+
 struct Rules {
     std::uint32_t damage{10};
     std::uint32_t windup_ticks{6};

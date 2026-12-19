@@ -161,7 +161,7 @@ Json CombatSession::snapshot() const
         actors.push_back({{"id", actor.entity.str()}, {"health", actor.health}, {"cooldown_until", actor.cooldown_until},
             {"immune_until", actor.immune_until}, {"attack_instance_id", actor.attack_instance ? Json(*actor.attack_instance) : Json(nullptr)}});
     }
-    Json result{{"tick", melee_->tick()}, {"rules_revision", melee_->rules_revision()}, {"actors", std::move(actors)},
+    Json result{{"damage", rules_.damage}, {"tick", melee_->tick()}, {"rules_revision", melee_->rules_revision()}, {"actors", std::move(actors)},
         {"events", std::move(events)}, {"dropped_events", dropped_events_}};
     if (visual_) {
         const auto pose = require(visual_->sample(melee_->tick()));

@@ -52,13 +52,17 @@ async function fixture(t: TestContext, fault?: Fault) {
         if (cmd === "profile") {
             const base = await readFile(profilePath);
             const candidate = JSON.parse(await readFile(readOption("--candidate"), "utf8"));
-            return { result: {
+            const result = {
                 candidate, status: "ready", base_revision: revision, base_profile: preset, target_profile: preset,
                 plan_sha256: hash(candidate.settings.movement_speed + ":" + revision),
                 candidate_profile_sha256: hash(JSON.stringify(candidate)), base_profile_sha256: hash(base),
+                base_lock_sha256: revision ? hash("lock" + revision) : null, base_scene_sha256: null,
+                candidate_lock_sha256: hash("lock" + (revision + 1)),
                 minimum_reload_class_at_phase2: "session", added_modules: fault === "plan" ? ["maha.other"] : [],
                 removed_modules: [], binding_changes: [],
-            }, project_revision: revision };
+            };
+            await writeFile(readOption("--output-plan"), JSON.stringify(result));
+            return { result, project_revision: revision };
         }
         if (cmd === "change") {
             const plan = JSON.parse(await readFile(readOption("--plan"), "utf8"));
@@ -69,8 +73,9 @@ async function fixture(t: TestContext, fault?: Fault) {
             const applied = JSON.stringify(plan.candidate);
             await writeFile(profilePath, applied);
             ++revision;
+            await writeFile(join(project, "modules.lock.json"), "lock" + revision);
             const reply = { request_id: id, status: "committed", revision, plan_sha256: plan.plan_sha256,
-                project_sha256: hash(applied) };
+                project_sha256: hash(applied), lock_sha256: plan.candidate_lock_sha256 };
             receipts[id] = { payload_sha256: plan.plan_sha256, reply };
             await writeFile(statePath, JSON.stringify({ schema_version: 1, revision, requests: receipts }));
             if (fault === "cancel" && revision === 1) stop.abort();
