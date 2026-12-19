@@ -17,8 +17,9 @@ target_link_libraries(studio_viewport PUBLIC studio_imgui maha_asset_ready maha_
     maha_module_host MahaModule_maha_dassets MahaModule_maha_danimation maha_animation_core
     MahaModule_maha_drender_dpbr MahaModule_maha_drender_dtoon)
 
+add_subdirectory("${PROJECT_SOURCE_DIR}/engine/save" "${CMAKE_CURRENT_BINARY_DIR}/save")
 add_library(studio_play STATIC play_session.cpp)
-target_link_libraries(studio_play PUBLIC maha_commands user32)
+target_link_libraries(studio_play PUBLIC maha_commands maha_save_slot user32)
 
 add_library(studio_compositor STATIC compositor.cpp)
 target_compile_definitions(studio_compositor PRIVATE MAHA_DEVELOPMENT_OVERLAY)
@@ -37,6 +38,14 @@ target_link_libraries(MachStudio PRIVATE studio_editor shell32 dwmapi)
 set_target_properties(MachStudio PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/$<CONFIG>")
 
 if(BUILD_TESTING)
+    add_executable(studio_save_tests "${PROJECT_SOURCE_DIR}/tests/studio_save.cpp")
+    target_link_libraries(studio_save_tests PRIVATE maha_save_slot)
+    add_test(NAME studio_save COMMAND studio_save_tests)
+    if(MAHA_NODE_COMMAND)
+        add_test(NAME studio_native COMMAND "${MAHA_NODE_COMMAND}" "${PROJECT_SOURCE_DIR}/tests/studio_native.mjs"
+            "$<TARGET_FILE:MachStudio>" "$<TARGET_FILE:maha>")
+        set_tests_properties(studio_native PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE)
+    endif()
     add_executable(studio_prefab_tests "${PROJECT_SOURCE_DIR}/tests/prefab_tests.cpp")
     target_link_libraries(studio_prefab_tests PRIVATE maha_commands)
     add_executable(studio_viewport_tests "${PROJECT_SOURCE_DIR}/tests/viewport_tests.cpp")

@@ -19,6 +19,8 @@ struct Draft {
     void change(const fs::path& root, const modules::Catalog& catalog, const Json& command);
 };
 
+using StagePlayer = std::function<void(const Json&, const Json&, const Json&)>;
+
 struct Document {
     fs::path root;
     commands::ProjectSnapshot base;
@@ -33,6 +35,7 @@ struct Document {
     void accept(Draft draft, std::string_view op);
     Json inspect(const Draft& draft) const;
     Json history() const;
-    Document publish(const modules::Catalog& catalog, std::string_view action, const std::string& request_id) const;
+    Document publish(const modules::Catalog& catalog, std::string_view action, const std::string& request_id,
+                     const StagePlayer& stage = {}) const;
 };
 }

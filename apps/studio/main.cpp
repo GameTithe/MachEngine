@@ -179,7 +179,16 @@ int run(HINSTANCE instance, const Options& options)
             checked(renderer.resize(width, height));
             compositor.resized();
         }
-        editor.update();
+        if (options.hidden) {
+            // A headless test can end its own editor over the inherited pipe, without exposing a desktop close command.
+            const auto input = GetStdHandle(STD_INPUT_HANDLE);
+            DWORD bytes{};
+            if (GetFileType(input) == FILE_TYPE_PIPE && PeekNamedPipe(input, nullptr, 0, nullptr, &bytes, nullptr) && bytes) {
+                char key{};
+                if (ReadFile(input, &key, 1, &bytes, nullptr) && key == 'q') editor.request_close();
+            }
+        }
+        editor.update(window.minimized);
         if (editor.done()) break;
         if (window.minimized) {
             std::this_thread::sleep_for(50ms);

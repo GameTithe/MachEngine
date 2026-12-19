@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import { spawn, execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { editor } from "../tools/studio-agent/client.ts";
+import { guard } from "../tools/studio-agent/commands.ts";
+
+const exe = resolve(process.argv[2]), cli = resolve(process.argv[3]);
+const root = mkdtempSync(join(process.cwd(), "studio-native-"));
+const workspace = join(root, "테스트 작업공간");
+const project = join(workspace, "Arena");
+const named = name => join(root, name);
+const save = (name, obj) => writeFileSync(named(name + ".json"), JSON.stringify(obj, null, 2));
+const inspect = () => JSON.parse(execFileSync(cli, ["project","inspect","--project",project,"--json"],
+    { windowsHide: true, encoding: "utf8", maxBuffer: 32 << 20 })).result;
+const entity = (s, id) => s.scene.entities.find(e => e.id === id);
+const session = randomUUID();
+const bridge = editor(session, 20_000);
+const state = () => bridge({op:"state"});
+const child = spawn(exe, ["--hidden", "--workspace", workspace, "--pipe", session,
+    ...(process.env.MAHA_STUDIO_DEBUG ? ["--gpu-debug"] : [])],
+    { windowsHide:true, stdio:["pipe","inherit","inherit"] });
+const closed = once(child, "exit");
+const act = (s,command) => bridge({ op:"action",...guard(s),command });
+const command = async action => act(await state(),action);
+const until = async (predicate, timeout=25_000) => {
+    const end = Date.now() + timeout;
+    let current;
+    while (Date.now() < end) {
+        assert.equal(child.exitCode, null, "Studio exited");
+        try {
+            current = await state();
+            if (predicate(current)) return current;
+        } catch(e) {
+            if (e.code !== "E_STUDIO_UNAVAILABLE" || current) throw e;
+        }
+        await delay(130);
+    }
+    throw Error("Studio timed out: " + JSON.stringify({job:current?.job,mode:current?.mode,events:current?.diagnostics}));
+};
+async function job(action, expected="succeeded") {
+    const result = await command(action);
+    assert.equal(result.status,"accepted",JSON.stringify(result));
+    const s = await until(s => s.job.id === result.job && s.job.status !== "running", 600_000);
+    assert.equal(s.job.status,expected,JSON.stringify(s.job));
+    return s;
+}
+
+async function capture(name) {
+    const image = await bridge({op:"screenshot"});
+    assert.equal(image.mimeType,"image/png");
+    const bytes = Buffer.from(image.data, "base64");
+    assert.equal(bytes.subarray(0,8).toString("hex"), "89504e470d0a1a0a");
+    assert.ok(bytes.readUInt32BE(16) >= 1024 && bytes.readUInt32BE(20) >= 600);
+    writeFileSync(named(name + ".png"),bytes);
+    return bytes;
+}
+
+async function test() {
+    console.log("MachStudio integration evidence",root,"PID",child.pid);
+    const start = await until(s => s.panels.scene.visible && s.panels.assets.visible && s.renderer.submitted_frames > 5,60_000);
+    save("initial",start);
+    assert.equal(start.revision,0);
+    assert.ok(start.renderer.skinned_draws > 0 && !start.renderer.software);
+    assert.equal(start.renderer.errors,0);
+    assert.ok(start.controls.some(c => c.id === "transform.translation.X" && c.enabled));
+    assert.ok(start.viewport.items.some(i => i.id === start.selected && i.pick_screen));
+    assert.ok((await bridge({op:"commands"})).commands.some(c => c.op === "script"));
+    const initial = await capture("edit");
+    await act(start,{op:"tool",tool:"rotate"});
+    await assert.rejects(act(start,{op:"select",entity:null}),{code:"E_STALE_CONTEXT"});
+    const newest = await state();
+    await assert.rejects(bridge({op:"action",...guard(newest),expected_revision:1,command:{op:"undo"}}),
+        {code:"E_STALE_REVISION"});
+    await assert.rejects(act(newest,{op:"scene",field:"delete",entity:start.selected,value:true}),
+        {code:"E_ENTITY_REFERENCED"});
+    await command({op:"panel",panel:"inspector",visible:false});
+    assert.ok(!(await state()).controls.some(c => c.panel === "inspector"));
+    await command({op:"panel",panel:"inspector",visible:true});
+    await until(s=>s.panels.inspector.visible);
+    await command({op:"scene",field:"create",value:[0,0,.5]});
+    const cube = (await state()).selected;
+    assert.notEqual(cube,start.selected);
+    await command({op:"scene",field:"name",entity:cube,value:"저장할 상자"});
+    await command({op:"scene",field:"translation",entity:cube,value:[1,2,.5]});
+    await command({op:"scene",field:"scale",entity:cube,value:[1,1.5,1]});
+    await command({op:"scene",field:"parent",entity:cube,value:"73000000-0000-4000-8000-000000000100"});
+    const parented = await state();
+    assert.deepEqual(parented.viewport.items.find(e=>e.id===cube).position,[1,2,.5]);
+    await command({op:"scene",field:"delete",entity:cube,value:true});
+    assert.equal(entity(await state(),cube),undefined);
+    await command({op:"undo"});
+    assert.deepEqual(entity(await state(),cube),entity(parented,cube));
+    await command({op:"redo"});
+    assert.equal(entity(await state(),cube),undefined);
+    await command({op:"undo"});
+    await command({op:"scene",field:"parent",entity:cube,value:null});
+    await command({op:"prefab",entity:cube,action:"create"});
+    const instance = (await command({op:"prefab",entity:cube,action:"instantiate"})).selected;
+    assert.notEqual(cube,instance);
+    const color = [.9,.2,.1,1];
+    await command({op:"scene",field:"color",entity:instance,value:color});
+    await command({op:"scene",field:"translation",entity:cube,value:[0,1,.5]});
+    await assert.rejects(command({op:"scene",field:"color",entity:cube,value:[0,0,1,1]}),
+        {code:"E_PREFAB_CONFLICT"});
+    const draft = await state();
+    assert.equal(entity(draft,instance).prefab.role,"instance");
+    assert.deepEqual(entity(draft,instance).components.mesh_renderer.color,color);
+    assert.equal(draft.revision,0);
+    assert.ok(draft.dirty && draft.history.can_undo);
+    assert.equal(entity(inspect(),cube),undefined);
+    await assert.rejects(command({op:"refresh"}),{code:"E_UNSAVED"});
+    const saved = await job({op:"save"});
+    assert.equal(saved.revision,1);
+    assert.ok(!saved.dirty && saved.history.can_undo);
+    const onDisk = inspect();
+    assert.equal(onDisk.revision,1);
+    assert.deepEqual(entity(onDisk,cube).components,entity(draft,cube).components);
+    assert.deepEqual(entity(onDisk,instance).components,entity(draft,instance).components);
+    assert.equal(entity(onDisk,cube).name,"저장할 상자");
+    const asset = saved.assets[0];
+    await job({op:"asset_reimport",asset_id:asset.asset_id,expected_key:asset.key});
+    await assert.rejects(command({op:"asset_reimport",asset_id:asset.asset_id,expected_key:"0".repeat(64)}),
+        {code:"E_ASSET_STALE"});
+    const bad = await job({op:"script",expected_sha256:saved.script.sha256,
+        source:"--!strict\nreturn { combat_update = function(frame: CombatFrame): CombatDecision return frame.unknown end }"},"failed");
+    assert.equal(bad.job.code,"E_SCRIPT_TYPE");
+    assert.equal(bad.revision,1);
+    assert.equal(bad.script.sha256,saved.script.sha256);
+    assert.equal(inspect().build.build_id,onDisk.build.build_id);
+    await command({op:"play"});
+    await until(s=>s.mode==="playing" && s.runtime.tick > 2);
+    await command({op:"pause"});
+    const paused = await until(s=>s.mode==="paused");
+    const tick = paused.runtime.tick;
+    await delay(230);
+    assert.equal((await state()).runtime.tick,tick);
+    assert.notDeepEqual(initial,await capture("paused"));
+    assert.ok(paused.controls.some(c=>c.id==="quick_save" && c.enabled));
+    const checkpoint = await job({op:"quick_save"});
+    assert.equal(checkpoint.runtime.save.phase,"saved");
+    assert.equal(checkpoint.runtime.save.tick,tick);
+    await command({op:"step"});
+    await until(s=>s.runtime.tick === tick+1);
+    const advanced = await job({op:"quick_load"});
+    assert.equal(advanced.runtime.save.phase,"loaded");
+    assert.equal(advanced.mode,"paused");
+    assert.notEqual(advanced.runtime.pid,paused.runtime.pid);
+    assert.equal(advanced.runtime.tick,tick);
+    assert.equal(advanced.runtime.player_hp,paused.runtime.player_hp);
+    save("restored",advanced);
+    await assert.rejects(command({op:"scene",entity:cube,field:"delete",value:true}),{code:"E_BUSY"});
+    await command({op:"panel",panel:"modules",visible:true});
+    await until(s=>s.panels.modules.visible && s.controls.some(c=>c.id==="action.top_down.pbr"));
+    const switched = await job({op:"profile",preset:"action.top_down.pbr",damage:17});
+    assert.equal(switched.runtime.reload.phase,"applied");
+    assert.equal(switched.mode,"paused");
+    assert.notEqual(switched.runtime.pid,advanced.runtime.pid);
+    assert.equal(switched.runtime.tick,advanced.runtime.tick);
+    assert.equal(switched.runtime.player_hp,advanced.runtime.player_hp);
+    assert.equal(switched.runtime.damage,17);
+    assert.equal(switched.revision,2);
+    await capture("reload");
+    save("reload",switched);
+    await command({op:"resume"});
+    await until(s=>s.mode==="playing" && s.runtime.tick>tick+3);
+    await command({op:"stop"});
+    const stopped = await until(s=>s.mode==="stopped");
+    assert.deepEqual(stopped.scene,switched.scene);
+    assert.equal(stopped.runtime.gpu.errors,0);
+    assert.equal(stopped.renderer.errors,0);
+    const undone = await job({op:"undo"});
+    assert.equal(undone.preset,start.preset);
+    assert.equal(undone.revision,3);
+    const redone = await job({op:"redo"});
+    assert.equal(redone.preset,"action.top_down.pbr");
+    assert.equal(redone.revision,4);
+    assert.equal(redone.history.can_redo,false);
+    assert.equal(redone.renderer.errors,0);
+    assert.equal(inspect().revision,4);
+    assert.equal(JSON.parse(readFileSync(join(project,".maha","build.json"))).revision,4);
+    save("final", redone);
+    child.stdin.write("q");
+    const [status] = await Promise.race([closed,delay(10_000,[null],{ref:false})]);
+    assert.equal(status,0,"Studio shutdown or GPU validation failure");
+    console.log("MachStudio passed",redone.renderer.adapter,redone.revision,"revisions");
+}
+
+try {
+    await test();
+} finally {
+    if (child.exitCode === null) child.kill();
+}

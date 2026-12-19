@@ -119,6 +119,7 @@ void Theme::apply(float dpi)
         };
         regular = font("C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/malgun.ttf");
         bold = font("C:/Windows/Fonts/seguisb.ttf", "C:/Windows/Fonts/malgunbd.ttf");
+        mono = font("C:/Windows/Fonts/consola.ttf", "C:/Windows/Fonts/malgun.ttf");
         io.FontDefault = regular;
     }
     ImGuiStyle& style = ImGui::GetStyle();
@@ -293,14 +294,14 @@ void Editor::toolbar()
         auto next = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x;
         ImGui::SameLine(std::max(next + 22*s, width*.5f - 104*s));
         const bool paused = runtime_.at("mode") == "paused";
-        const bool active = play_.active();
+        const bool active = play_.active() && !busy();
         const bool playing = runtime_.at("mode") == "playing";
-        button("play", paused ? "계속" : "플레이",Glyph::play,can_edit() || paused,
+        button("play", paused ? "계속" : "플레이",Glyph::play,can_edit() || (paused && !busy()),
             {{"op", paused ? "resume" : "play"}},true,91,paused ? "계속  F5" : "저장 후 플레이  F5");
         ImGui::SameLine(0,4*s);
-        button("pause","",Glyph::pause,playing,{{"op","pause"}},false,34,"일시정지  F6");
+        button("pause","",Glyph::pause,playing && !busy(),{{"op","pause"}},false,34,"일시정지  F6");
         ImGui::SameLine(0,4*s);
-        button("step","",Glyph::step,paused,{{"op","step"}},false,34,"한 틱 실행  F7");
+        button("step","",Glyph::step,paused && !busy(),{{"op","step"}},false,34,"한 틱 실행  F7");
         ImGui::SameLine(0,4*s);
         button("stop","",Glyph::stop,active,{{"op","stop"}},false,34,"정지  Shift+F5");
         const auto profile = profile_label(draft().project.at("preset").at("id").get<std::string>());
@@ -332,7 +333,7 @@ void Editor::statusbar()
     if (open) {
         const auto width = ImGui::GetWindowWidth();
         const bool error = !events_.empty() && events_.back().at("code") != "";
-        const auto fg = error ? red : busy() || dirty_ ? amber : accent;
+        const auto fg = error ? red : busy() || unsaved() ? amber : accent;
         const auto origin = ImGui::GetCursorScreenPos();
         ImGui::GetWindowDrawList()->AddCircleFilled(origin + ImVec2(5*s,8*s), 3.5f*s, fg);
         ImGui::Dummy({11*s,16*s});
@@ -340,9 +341,9 @@ void Editor::statusbar()
         std::string status;
         if (busy()) {
             const auto sec = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started_).count();
-            status = std::format("{}   ·   프로젝트 확인 중   {}초", job_.at("op").get<std::string>(), sec);
+            status = std::format("{}   ·   {}   {}초", job_.at("op").get<std::string>(), job_.at("detail").get<std::string>(), sec);
         } else if (error) status = events_.back().at("code").get<std::string>() + "  " + events_.back().at("message").get<std::string>();
-        else status = std::format("{}   ·   r{}   ·   객체 {}개", play_.active() ? "실행 중" : dirty_ ? "저장 전 변경" : "저장됨",
+        else status = std::format("{}   ·   r{}   ·   객체 {}개", play_.active() ? "실행 중" : unsaved() ? "저장 전 변경" : "저장됨",
             revision(), draft().scene.at("entities").size());
         const auto stats = renderer_.stats();
         auto right = std::format("DX12    {}      /      {:.0f} FPS      /      AI  ·  {}",
@@ -391,7 +392,7 @@ void Editor::dockspace()
         ImGui::DockBuilderDockWindow(panel("hierarchy").title, left);
         ImGui::DockBuilderDockWindow(panel("inspector").title, right);
         ImGui::DockBuilderDockWindow(panel("assistant").title, ai);
-        for (auto tab : {"assets","modules","console","history"}) ImGui::DockBuilderDockWindow(panel(tab).title, lower);
+        for (auto tab : {"assets","modules","script","console","history"}) ImGui::DockBuilderDockWindow(panel(tab).title, lower);
         ImGui::DockBuilderFinish(id);
         reset_layout_ = false;
     }
@@ -404,6 +405,7 @@ void Editor::shortcuts()
     if (ImGui::GetIO().WantTextInput || modifying_ || popup() || ImGui::IsAnyItemActive()) return;
     const auto pressed = [](ImGuiKeyChord chord) { return ImGui::IsKeyChordPressed(chord); };
     if (play_.active()) {
+        if (busy()) return;
         if (pressed(ImGuiMod_Shift | ImGuiKey_F5)) submit({{"op","stop"}});
         else if (pressed(ImGuiKey_F6) && !play_.paused()) submit({{"op","pause"}});
         else if (pressed(ImGuiKey_F5) && play_.paused()) submit({{"op","resume"}});
@@ -472,20 +474,21 @@ void Editor::dialog()
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, {.5f,.5f});
     if (ImGui::BeginPopupModal("MachStudio 종료", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         if (busy()) ImGui::TextUnformatted("진행 중인 프로젝트 작업을 마친 뒤 종료할 수 있습니다.");
-        else if (dirty_) ImGui::TextUnformatted("저장하지 않은 변경이 있습니다.");
+        else if (unsaved()) ImGui::TextUnformatted("저장하지 않은 변경이 있습니다.");
         else if (assistant_.valid()) ImGui::TextUnformatted("진행 중인 AI 요청을 취소하고 종료할까요?");
         else ImGui::TextUnformatted("편집기를 종료할까요?");
         gap(5);
-        if (dirty_ && !busy()) {
+        if (unsaved() && !busy()) {
             if (button("close.save","저장 후 종료",Glyph::save,true,{},true)) {
                 close_after_job_ = true;
                 ask_stop_.request_stop();
-                start_work("save");
+                if (script_changed_) apply_script();
+                else start_work("save");
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();
         }
-        if (button("close.discard",dirty_ ? "저장하지 않고 종료" : "종료",Glyph::none,!busy())) {
+        if (button("close.discard",unsaved() ? "저장하지 않고 종료" : "종료",Glyph::none,!busy())) {
             closing_ = true;
             ask_stop_.request_stop();
             play_.stop();
@@ -528,6 +531,7 @@ void Editor::draw()
             if (current_panel_ == "inspector") inspector();
             if (current_panel_ == "assets") assets();
             if (current_panel_ == "modules") modules_panel();
+            if (current_panel_ == "script") script_panel();
             if (current_panel_ == "console") console();
             if (current_panel_ == "history") history();
             if (current_panel_ == "assistant") assistant();

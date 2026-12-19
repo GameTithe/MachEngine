@@ -2,6 +2,7 @@
 
 #include "engine/commands/launch.hpp"
 #include "engine/commands/assetdb.hpp"
+#include "engine/commands/combat_script.hpp"
 #include "engine/commands/project.hpp"
 #include "engine/commands/prefab.hpp"
 #include "engine/kernel/kernel.hpp"
@@ -105,6 +106,7 @@ Document Document::load(const fs::path& root, const modules::Catalog& catalog, s
     doc.root = fs::absolute(root).lexically_normal();
     doc.base = commands::snapshot_project(doc.root);
     doc.saved = commands::inspect_project(doc.root, catalog);
+    doc.saved["script"] = commands::combat_script(doc.base.document, catalog);
     doc.saved["assets"] = commands::list_assets(doc.root).at("assets");
     const auto& saved = doc.saved;
     if (!saved.contains("scene")) throw ValidationError("E_PROFILE", "", "Studio requires a 3D action project");
@@ -164,7 +166,8 @@ Json Document::history() const
     return history;
 }
 
-Document Document::publish(const modules::Catalog& catalog, std::string_view action, const std::string& request_id) const
+Document Document::publish(const modules::Catalog& catalog, std::string_view action, const std::string& request_id,
+                           const StagePlayer& stage) const
 {
     const auto fresh = commands::snapshot_project(root);
     if (fresh.revision != base.revision || fresh.document != base.document)
@@ -176,7 +179,9 @@ Document Document::publish(const modules::Catalog& catalog, std::string_view act
             throw ValidationError("E_STALE_REVISION", "", "Project changed before applying this operation");
         commands::apply_change(root, plan, request_id, catalog, nullptr,
             [&](const Json& candidate, const Json& lock, std::uint64_t revision) {
-                return commands::prepare_action_change(root, catalog, candidate, lock, revision);
+                auto verified = commands::prepare_action_change(root, catalog, candidate, lock, revision);
+                if (stage) stage(candidate, lock, verified.build);
+                return verified;
             });
     } else if (action == "build" || action == "play") {
         commands::build_player(root, catalog, "development");

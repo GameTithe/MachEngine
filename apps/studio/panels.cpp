@@ -71,10 +71,14 @@ void Editor::scene()
         ImGui::SameLine();
         tint(ink, std::format("Tick {}    HP {}    Enemy {}",
             runtime_.at("tick").get<std::uint64_t>(),runtime_.at("player_hp").get<int>(),runtime_.at("enemy_hp").get<int>()));
-        if (available() > 220*s) {
+        if (region.x > 540*s) {
             ImGui::SameLine();
-            tint(muted, "   /   게임 클릭으로 조작  ·  Esc 해제");
+            tint(muted, "   /   클릭으로 조작  ·  Esc 정지");
         }
+        if (region.x > 420*s) ImGui::SameLine();
+        button("quick_save","게임 저장",Glyph::save,can_configure(),{{"op","quick_save"}},false,0,"현재 진행 상태를 저장합니다");
+        ImGui::SameLine(0,4*s);
+        button("quick_load","불러오기",Glyph::folder,can_configure(),{{"op","quick_load"}},false,0,"저장한 상태로 돌아갑니다");
         const auto p = ImGui::GetCursorScreenPos() + ImVec2(0,4*s);
         const auto size = ImGui::GetContentRegionAvail() - ImVec2(0,4*s);
         if (size.x > 20 && size.y > 20) {
@@ -343,8 +347,10 @@ void Editor::inspector()
     }
     if (play_.active() && (runtime_.at("player_id") == selected() || runtime_.at("enemy_id") == selected())) {
         const bool player = runtime_.at("player_id") == selected();
-        tint(amber, "PLAY   HP " + runtime_.at(player ? "player_hp" : "enemy_hp").dump() + "   ·   " +
-            runtime_.at(player ? "player_position" : "enemy_position").dump());
+        const auto& point = runtime_.at(player ? "player_position" : "enemy_position");
+        if (point.is_array() && point.size() == 3) tint(amber,
+            std::format("PLAY   HP {}   ·   ({:.2f}, {:.2f}, {:.2f})",runtime_.at(player ? "player_hp" : "enemy_hp").dump(),
+                point[0].get<double>(),point[1].get<double>(),point[2].get<double>()));
     }
     ImGui::BeginDisabled(!can_edit());
     ImGui::SeparatorText("Transform");
@@ -547,13 +553,24 @@ void Editor::modules_panel()
     strong(theme_,"카메라와 렌더링");
     ImGui::SameLine();
     tint(muted,std::format("   /   {}개 설치됨",document_.saved.at("installed").size()));
+    if (play_.active()) {
+        tint(amber, "플레이 중에는 선택한 설정을 검증하고 현재 라운드를 이어서 실행합니다.");
+        ImGui::SetNextItemWidth(155*s);
+        ImGui::BeginDisabled(!can_configure());
+        ImGui::DragInt("공격력##play",&damage_edit_,.5f,1,10000,"%d",ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::IsItemDeactivatedAfterEdit() && damage() != damage_edit_)
+            submit({{"op","profile"},{"damage",damage_edit_}});
+        record("play.damage","공격력",can_configure(),{},damage_edit_,"integer");
+        if (ImGui::IsItemActive()) modifying_ = true;
+        ImGui::EndDisabled();
+    }
     const Json* shown = nullptr;
     unsigned i{};
     for (const auto& p : presets) {
         const auto id = p.at("id").get<std::string>();
         if (i++ && available() > 355*s && ImGui::GetItemRectMax().x-ImGui::GetWindowPos().x + 146*s < ImGui::GetWindowContentRegionMax().x)
             ImGui::SameLine();
-        button(id.c_str(),profile_label(id).c_str(),Glyph::none,can_edit(),{{"op","profile"},{"preset",id}},profile == id,138);
+        button(id.c_str(),profile_label(id).c_str(),Glyph::none,can_configure() && (!play_.active() || profile != id),{{"op","profile"},{"preset",id}},profile == id,138);
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) shown = &p;
         else if (!shown && profile == id) shown = &p;
     }
@@ -613,6 +630,70 @@ void Editor::console()
             ImGui::TableNextColumn(); ImGui::TextWrapped("%s",entry.at("message").get_ref<const std::string&>().c_str());
         }
         ImGui::EndTable();
+    }
+}
+
+void Editor::apply_script()
+{
+    start_work("script",{},{},{{"op","script"},{"expected_sha256",document_.saved.at("script").at("sha256")},
+                               {"source",script_text_}});
+}
+
+void Editor::script_panel()
+{
+    const auto s = theme_.scale;
+    const auto& script = document_.saved.at("script");
+    const bool custom = script.at("origin") == "project";
+    const bool enabled = !busy() && !play_.active() && !dirty_ && !closing_;
+    const auto& original = script.at("source").get_ref<const std::string&>();
+    ImGui::AlignTextToFramePadding();
+    strong(theme_,"melee.luau");
+    ImGui::SameLine();
+    badge(script_changed_ ? "수정 중" : custom ? "프로젝트" : "모듈 기본값",script_changed_ ? amber : accent);
+    if (available() > 480*s) ImGui::SameLine();
+    if (button("script.apply","검증 후 적용",Glyph::play,enabled && script_changed_,{},true)) apply_script();
+    ImGui::SameLine();
+    if (button("script.revert","수정 취소",Glyph::undo,enabled && script_changed_)) {
+        script_text_ = original;
+        script_changed_ = false;
+        touch();
+    }
+    ImGui::SameLine();
+    button("script.reset","기본값 복원",Glyph::reload,enabled && !script_changed_ && custom,
+        {{"op","script"},{"expected_sha256",script.at("sha256")},{"source",nullptr}});
+    if (!enabled && !busy()) tint(amber,"게임을 정지하고 장면을 저장한 뒤 스크립트를 편집할 수 있습니다.");
+    if (job_.value("op","") == "script" && job_.at("status") == "failed") {
+        ImGui::PushStyleColor(ImGuiCol_Text,red);
+        ImGui::TextWrapped("%s  %s",job_.at("code").get_ref<const std::string&>().c_str(),
+            job_.at("detail").get_ref<const std::string&>().c_str());
+        ImGui::PopStyleColor();
+    }
+    const auto size = ImGui::GetContentRegionAvail();
+    const auto guide = size.x > 700*s ? 295*s : 0.f;
+    ImGui::BeginDisabled(!enabled);
+    ImGui::PushFont(theme_.mono,16);
+    const auto changed = ImGui::InputTextMultiline("##combat-script",&script_text_,
+        {std::max(100.f,size.x-guide),std::max(120.f,size.y)},ImGuiInputTextFlags_AllowTabInput);
+    ImGui::PopFont();
+    if (changed) {
+        script_changed_ = script_text_ != original;
+        touch();
+    }
+    if (ImGui::IsItemActive()) modifying_ = true;
+    record("script.source","combat_update",enabled,{},{{"bytes",script_text_.size()},{"changed",script_changed_}},"code");
+    ImGui::EndDisabled();
+    if (guide) {
+        ImGui::SameLine();
+        ImGui::BeginChild("api",{0,0});
+        tint(aqua,"CombatFrame  →  CombatDecision");
+        ImGui::TextWrapped("Luau 타입과 실제 Player에서 180틱을 검사한 뒤 프로젝트에 저장합니다.");
+        for (const auto& [name,value] : script.at("types").items()) {
+            if (ImGui::TreeNode(name.c_str())) {
+                ImGui::TextWrapped("%s",value.dump(2).c_str());
+                ImGui::TreePop();
+            }
+        }
+        ImGui::EndChild();
     }
 }
 

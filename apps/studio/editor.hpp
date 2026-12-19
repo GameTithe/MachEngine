@@ -28,6 +28,7 @@ struct Theme {
     float scale{1};
     ImFont* regular{};
     ImFont* bold{};
+    ImFont* mono{};
     void apply(float dpi);
 };
 
@@ -36,7 +37,7 @@ public:
     Editor(void* window, fs::path workspace, fs::path project, std::string pipe, Theme& theme,
            render::Dx12Renderer& renderer, Compositor& compositor);
     ~Editor();
-    void update();
+    void update(bool minimized);
     void reset_layout() { reset_layout_ = true; }
     void draw();
     void after_present(unsigned width, unsigned height);
@@ -61,7 +62,7 @@ private:
     std::uint64_t serial_{}, edit_revision_{};
     bool done_{}, close_requested_{}, closing_{}, reset_layout_{}, reveal_{}, pending_new_{};
     bool modifying_{}, invalid_preview_{}, dirty_{}, play_after_job_{}, close_after_job_{};
-    std::array<Panel, 8> panels_{{
+    std::array<Panel, 9> panels_{{
         {"hierarchy", "계층 구조###hierarchy", "계층 구조"},
         {"scene", "장면###scene", "장면"},
         {"inspector", "인스펙터###inspector", "인스펙터"},
@@ -69,6 +70,7 @@ private:
         {"modules", "모듈###modules", "모듈"},
         {"console", "콘솔###console", "콘솔"},
         {"history", "히스토리###history", "히스토리"},
+        {"script", "Luau###script", "Luau"},
         {"assistant", "AI 어시스턴트###assistant", "AI 어시스턴트"},
     }};
     std::string focus_panel_, current_panel_, filter_, new_name_, new_preset_{"action.third_person.toon"};
@@ -78,8 +80,13 @@ private:
     std::optional<Json> local_;
     std::vector<fs::path> projects_;
     Json controls_, job_, events_ = Json::array(), view_state_, runtime_;
+    struct ReloadGate;
+    std::shared_ptr<ReloadGate> gate_;
+    std::string script_text_;
+    bool script_changed_{};
     std::future<Document> work_;
-    std::shared_ptr<Query> capture_;
+    std::shared_ptr<Query> capture_, observation_;
+    unsigned frames_{};
     std::uint32_t capture_id_{};
     std::chrono::steady_clock::time_point capture_start_{}, started_{};
     std::string prompt_, last_prompt_, answer_, assistant_error_;
@@ -92,8 +99,10 @@ private:
     void touch() { ++serial_; }
     std::string context() const;
     std::uint64_t revision() const { return document_.base.revision; }
-    bool busy() const { return work_.valid(); }
-    bool can_edit() const { return !busy() && !play_.active() && !closing_; }
+    bool busy() const { return work_.valid() || play_.persisting(); }
+    bool can_edit() const { return !busy() && !play_.active() && !closing_ && !script_changed_; }
+    bool can_configure() const;
+    bool unsaved() const { return dirty_ || script_changed_; }
     const Draft& draft() const { return document_.current; }
     const std::string& selected() const { return draft().selected; }
     const Json* selection() const { return find_entity(draft().scene, selected()); }
@@ -102,8 +111,11 @@ private:
     void fail(const std::exception& e);
     void load_view(const Document& document, const Draft& next);
     void install(Document next);
-    void start_work(std::string op, const fs::path& path = {}, const std::string& preset = {}, Json asset = {});
+    void start_work(std::string op, const fs::path& path = {}, const std::string& preset = {}, Json arguments = {});
     void poll_work();
+    void poll_reload();
+    void script_panel();
+    void apply_script();
     void poll_assistant();
     void start_play();
     void scan_projects();
