@@ -1,0 +1,62 @@
+# MachStudio의 AI 연결
+
+Node.js 24에서 실행한다. 실행 중인 Windows MachStudio의 세션 ID를 `--pipe` 또는 `MAHA_STUDIO_PIPE`로 지정한다. 영어 대소문자, 숫자와 하이픈만 허용한다. 실행 시 별도 npm 패키지가 필요하지 않다.
+
+## 상태 확인과 명령
+
+저장소 루트에서 PowerShell로 실행한다. 예시의 `12345`를 편집기에 표시된 세션 ID로 바꾼다.
+
+```powershell
+$env:MAHA_STUDIO_PIPE = '12345'
+$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$cli = 'tools/studio-agent/cli.ts'
+node $cli commands
+$state = (node $cli state | ConvertFrom-Json).result
+@{
+    expected_revision = $state.revision
+    expected_context = $state.context
+    command = @{ op = 'panel'; panel = 'inspector'; visible = $true }
+} | ConvertTo-Json -Compress | node $cli action
+```
+
+편집 명령에는 프로젝트 revision과 해당 세션의 선택·도구·초안 등이 반영된 context가 모두 필요하다. 장면과 프로필 편집은 메모리 초안을 바꾼다. `save`로 저장하며 `play`도 저장 후 시작한다. `refresh`는 수정하지 않은 프로젝트에서 사용한다. 보낸 뒤 연결이 끊기면 실행 여부가 불확실하므로 새 `state`를 확인한다. `accepted` 응답은 `state.job`에서 완료 여부를 확인한다.
+
+`state`, `commands`, `screenshot`, `action`은 모델 호출 없이 동작한다. `screenshot`은 `result.mimeType`과 `result.data`에 PNG와 base64 데이터를 반환한다. 저장 경로를 받지 않는다. 각 명령은 로컬 Windows 파이프에 UTF-8 JSON 한 줄을 보내고 응답 한 줄을 읽는다. 요청은 64 KiB, 응답은 32 MiB까지 처리한다. 실패는 종료 코드 1과 `{"ok":false,"error":{"code":"...","message":"..."}}`로 돌려준다.
+
+## 자연어 질문과 편집
+
+`ask`는 개발자 PC의 Codex CLI와 ChatGPT 로그인을 사용하며 실제 모델 사용량이 발생한다. `MAHA_CODEX_MODEL`과 `MAHA_CODEX_EXECUTABLE` 설정은 기존 `tools/agent`와 공유한다.
+
+```powershell
+'지금 어떤 객체가 선택돼 있고 어떤 도구가 켜져 있어?' | node $cli ask
+$state = (node $cli state | ConvertFrom-Json).result
+'선택한 상자를 빨간색으로 바꿔 줘' | node $cli ask --revision $state.revision --context $state.context
+```
+
+한 번에 한 가지 편집 또는 질문을 요청한다. 요청문은 표준 입력으로 받는다. 버전 인자를 둘 다 주면 모델을 호출하기 전에도 현재 상태와 비교한다. 모델에는 질문과 장면·패널·컨트롤·모듈·진단 등 선택한 상태 항목을 전송한다. 프로젝트에 민감한 내용이 있는지 먼저 확인한다. 스크린샷과 파이프 ID는 전송하지 않는다. 입력은 최대 4,096자, 모델에 보내는 상태는 256 KiB까지다.
+
+질문은 `answered`와 `answer`를 반환한다. 명령은 구조와 대상 ID를 검사하고 첫 조회의 버전으로 편집기에 보낸다. 기존 장면 객체를 수정하는 자연어 요청은 선택된 한 객체에만 적용할 수 있다. 사용량은 `result.provider.usage`로 확인한다. 모델 호출 뒤 실패한 경우 확인된 사용량은 `provider`에 남긴다.
+
+## MCP
+
+[MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)를 지원하는 클라이언트에서 `node`를 실행 파일로 지정하고 `<저장소 절대 경로>/tools/studio-agent/mcp.ts`, `--pipe`, `<세션 ID>`를 각각 인자로 전달한다.
+
+| 도구 | 동작 |
+| --- | --- |
+| `studio_state` | 장면, 선택, UI와 작업 상태 조회 |
+| `studio_commands` | 네이티브 명령 목록 조회 |
+| `studio_screenshot` | 편집기 PNG를 이미지 블록으로 반환 |
+| `studio_action` | `action`과 동일한 버전 두 개와 명령 한 개를 검사하고 전송 |
+
+명령 구조는 `tools/list`에 포함된다. MCP 연결은 자체적으로 모델을 호출하지 않는다. 연결한 클라이언트가 프로젝트 데이터와 편집 화면을 읽고 편집 명령을 실행할 수 있으므로 신뢰하는 클라이언트만 연결한다.
+
+## 검증
+
+```powershell
+npm.cmd --prefix tools/agent ci --ignore-scripts --no-audit --no-fund
+npm.cmd --prefix tools/studio-agent run check
+npm.cmd --prefix tools/studio-agent test
+npm.cmd --prefix tools/studio-agent run test:native
+```
+
+기본 테스트는 별도 Windows 파이프 서버와 주입한 Codex 응답으로 경계 조건을 검사한다. `test:native`는 `MAHA_STUDIO_PIPE`에 지정한 실제 편집기에서 프로젝트를 열어 둔 상태로 실행한다. 선택과 패널을 바꾸지 않은 채 CLI 및 MCP 상태, 명령 목록, PNG와 만료된 context 거부를 검사한다. 실제 모델은 두 테스트 모두 호출하지 않는다.

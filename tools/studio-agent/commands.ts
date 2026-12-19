@@ -1,0 +1,161 @@
+import { AgentError, object, revision, type RecordValue } from "../agent/protocol.ts";
+
+// Keep tool discovery, Codex structured output and the runtime allowlist in sync.
+type Field = { schema: RecordValue; accepts: (input: unknown) => boolean };
+
+function shape(fields: Record<string, Field>, allowSubset = false): Field {
+    const names = Object.keys(fields);
+    return {
+        schema: {
+            type: "object", additionalProperties: false,
+            properties: Object.fromEntries(names.map(name => [name, fields[name].schema])),
+            ...(allowSubset ? { minProperties: 1 } : { required: names }),
+        },
+        accepts(value) {
+            if (!object(value)) return false;
+            const keys = Object.keys(value);
+            return (allowSubset ? keys.length > 0 : keys.length === names.length)
+                && keys.every(key => Object.hasOwn(fields, key) && fields[key].accepts(value[key]));
+        },
+    };
+}
+
+function oneOf(...choices: Field[]): Field {
+    return { schema: { anyOf: choices.map(field => field.schema) }, accepts: value => choices.some(f => f.accepts(value)) };
+}
+
+function literals(...values: string[]): Field {
+    return { schema: { type: "string", enum: values }, accepts: value => typeof value === "string" && values.includes(value) };
+}
+
+function text(max: number): Field {
+    return {
+        schema: { type: "string", minLength: 1, maxLength: max },
+        accepts: value => typeof value === "string" && value.trim().length > 0 && value.isWellFormed()
+            && [...value].length <= max && !/[\u0000-\u001f]/.test(value),
+    };
+}
+
+const flag: Field = { schema: { type: "boolean" }, accepts: value => typeof value === "boolean" };
+const number: Field = { schema: { type: "number" }, accepts: Number.isFinite };
+const positive: Field = {
+    schema: { type: "number", exclusiveMinimum: 0 },
+    accepts: value => typeof value === "number" && Number.isFinite(value) && value > 0,
+};
+const unit: Field = {
+    schema: { type: "number", minimum: 0, maximum: 1 },
+    accepts: value => typeof value === "number" && value >= 0 && value <= 1,
+};
+const damage: Field = {
+    schema: { type: "integer", minimum: 1, maximum: 10_000 },
+    accepts: value => revision(value) && value >= 1 && value <= 10_000,
+};
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const entity: Field = {
+    schema: { type: "string", pattern: uuid.source },
+    accepts: value => typeof value === "string" && uuid.test(value),
+};
+function nullable(field: Field): Field {
+    const { schema } = field;
+    return {
+        schema: { ...schema, type: [schema.type, "null"],
+            ...(Array.isArray(schema.enum) ? { enum: [...schema.enum, null] } : {}) },
+        accepts: value => value === null || field.accepts(value),
+    };
+}
+const nullableId = nullable(entity);
+
+function vector(length: number, item = number): Field {
+    return {
+        schema: { type: "array", items: item.schema, minItems: length, maxItems: length },
+        accepts: value => Array.isArray(value) && value.length === length && value.every(item.accepts),
+    };
+}
+
+const preset = literals(...["first_person", "third_person", "top_down"]
+    .flatMap(camera => ["pbr", "toon"].map(style => "action." + camera + "." + style)));
+const scene = literals("scene");
+const profile = literals("profile");
+const panel = literals("hierarchy", "inspector", "assets", "console", "history", "modules", "assistant", "scene");
+const commands = [
+    shape({ field: literals("create"), op: scene, value: vector(3) }),
+    shape({ field: literals("duplicate"), op: scene, entity }),
+    shape({ field: literals("delete"), op: scene, entity, value: {
+        schema: { type: "boolean", enum: [true] }, accepts: value => value === true,
+    } }),
+    shape({ field: literals("name"), op: scene, entity, value: text(80) }),
+    shape({ field: literals("translation"), op: scene, entity, value: vector(3) }),
+    shape({ field: literals("scale"), op: scene, entity, value: vector(3, positive) }),
+    shape({ field: literals("rotation"), op: scene, entity, value: vector(4) }),
+    shape({ field: literals("color"), op: scene, entity, value: vector(4, unit) }),
+    shape({ field: literals("parent"), op: scene, entity, value: nullableId }),
+    shape({ op: literals("select"), entity: nullableId }),
+    shape({ op: literals("focus"), entity }),
+    shape({ op: literals("panel"), panel, visible: flag }),
+    shape({ op: literals("tool"), tool: literals("select", "move", "rotate", "scale") }),
+    shape({ op: literals("grid", "snap"), enabled: flag }),
+    shape({ op: literals("undo", "redo", "save", "play", "stop", "pause", "resume", "step", "build", "refresh", "reset_view") }),
+];
+
+const camera = (partial: boolean) => shape({
+    op: literals("camera"),
+    value: shape({ target: vector(3), yaw_deg: number, pitch_deg: number, distance_m: positive }, partial),
+});
+const context: Field = {
+    schema: { type: "string", pattern: "^[!-~]{1,256}$" },
+    accepts: value => typeof value === "string" && /^[!-~]{1,256}$/.test(value),
+};
+
+const action = shape({
+    expected_revision: { schema: { type: "integer", minimum: 0 }, accepts: revision },
+    expected_context: context, command: oneOf(...commands, camera(true),
+        shape({ op: profile, damage }), shape({ op: profile, preset }), shape({ op: profile, preset, damage })),
+});
+export const actionSchema = action.schema;
+
+export type Guard = { expected_revision: number; expected_context: string };
+export type Action = Guard & { command: RecordValue };
+
+export function checkedAction(value: unknown): Action {
+    if (!action.accepts(value)) throw new AgentError("E_ARGUMENT", "Expected a guarded MachStudio editor command");
+    const { command } = value as Action;
+    if (command.op === "scene" && (
+        (command.field === "parent" && command.entity === command.value)
+        || (command.field === "rotation" && (command.value as number[]).every(n => n === 0))
+    )) throw new AgentError("E_ARGUMENT", "Invalid parent or orientation");
+    return value as Action;
+}
+
+export function guard(state: RecordValue): Guard {
+    if (!revision(state.revision) || !context.accepts(state.context)) {
+        throw new AgentError("E_PROTOCOL", "MachStudio did not supply a revision and editor context");
+    }
+    return { expected_revision: state.revision, expected_context: state.context as string };
+}
+
+// Codex requires every property of a structured object to be present.
+const proposal = shape({ command: oneOf(...commands, camera(false),
+    shape({ op: profile, damage: nullable(damage), preset: nullable(preset) }),
+    shape({ op: literals("answer"), text: text(512) }), shape({ op: literals("reject") })) });
+export const proposalSchema = proposal.schema;
+
+export function checkedProposal(value: unknown, state: RecordValue): RecordValue {
+    if (!proposal.accepts(value)) throw new AgentError("E_PROTOCOL", "Invalid editor proposal");
+    const command = { ...(value as { command: RecordValue }).command };
+    if (command.op === "profile") {
+        if (command.damage === null) delete command.damage;
+        if (command.preset === null) delete command.preset;
+    }
+    if (command.op === "answer" || command.op === "reject") return command;
+    checkedAction({ ...guard(state), command });
+    if (command.op === "scene" && command.field !== "create"
+        && (!state.selected || command.entity !== state.selected)) {
+        throw new AgentError("E_SELECTION", "Select the object to edit first");
+    }
+    const ids = [command.entity, command.field === "parent" ? command.value : null];
+    const entities = object(state.scene) ? state.scene.entities : null;
+    if (ids.some(id => id && (!Array.isArray(entities) || !entities.some(item => object(item) && item.id === id)))) {
+        throw new AgentError("E_SELECTION", "Unknown scene entity");
+    }
+    return command;
+}

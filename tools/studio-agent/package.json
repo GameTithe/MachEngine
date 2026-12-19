@@ -1,0 +1,11 @@
+{
+  "name": "maha-studio-agent",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test": "node --test assistant.test.ts commands.test.ts wire.test.ts",
+    "test:native": "node --test native.test.ts",
+    "check": "node ../agent/node_modules/typescript/bin/tsc --noEmit"
+  }
+}
