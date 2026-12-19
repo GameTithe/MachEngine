@@ -76,9 +76,16 @@ function vector(length: number, item = number): Field {
 
 const preset = literals(...["first_person", "third_person", "top_down"]
     .flatMap(camera => ["pbr", "toon"].map(style => "action." + camera + "." + style)));
+const digest: Field = { schema: { type: "string", pattern: "^[a-f0-9]{64}$" }, accepts: hashString };
+const script = literals("script");
+const source = nullable({
+    schema: { type: "string", minLength: 10, maxLength: 8192 },
+    accepts: value => typeof value === "string" && value.isWellFormed() && Buffer.byteLength(value) <= 8192
+        && /^--!strict\r?\n/.test(value) && !/--!(nocheck|nonstrict)|[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value),
+});
 const scene = literals("scene");
 const profile = literals("profile");
-const panel = literals("hierarchy", "inspector", "assets", "console", "history", "modules", "assistant", "scene");
+const panel = literals("hierarchy", "inspector", "assets", "console", "history", "modules", "assistant", "scene", "script");
 const commands = [
     shape({ field: literals("create"), op: scene, value: vector(3) }),
     shape({ field: literals("duplicate"), op: scene, entity }),
@@ -94,9 +101,7 @@ const commands = [
     shape({ op: literals("select"), entity: nullableId }),
     shape({ op: literals("focus"), entity }),
     shape({ op: literals("prefab"), action: literals("create", "instantiate", "reapply", "revert", "detach"), entity }),
-    shape({ op: literals("asset_reimport"), asset_id: entity, expected_key: {
-        schema: { type: "string", pattern: "^[a-f0-9]{64}$" }, accepts: hashString,
-    } }),
+    shape({ op: literals("asset_reimport"), asset_id: entity, expected_key: digest }),
     shape({ op: literals("panel"), panel, visible: flag }),
     shape({ op: literals("tool"), tool: literals("select", "move", "rotate", "scale") }),
     shape({ op: literals("grid", "snap"), enabled: flag }),
@@ -117,6 +122,7 @@ const context: Field = {
 const action = shape({
     expected_revision: { schema: { type: "integer", minimum: 0 }, accepts: revision },
     expected_context: context, command: oneOf(...commands, camera(true),
+        shape({ op: script, expected_sha256: digest, source }),
         shape({ op: profile, damage }), shape({ op: profile, preset }), shape({ op: profile, preset, damage })),
 });
 export const actionSchema = action.schema;
@@ -142,14 +148,29 @@ export function guard(state: RecordValue): Guard {
 }
 
 // Codex requires every property of a structured object to be present.
-const proposal = shape({ command: oneOf(...commands, camera(false),
-    shape({ op: profile, damage: nullable(damage), preset: nullable(preset) }),
-    shape({ op: literals("answer"), text: text(512) }), shape({ op: literals("reject") })) });
+const choices = [...commands, camera(false), shape({ op: profile, damage: nullable(damage), preset: nullable(preset) }),
+    shape({ op: literals("answer"), text: text(512) }), shape({ op: literals("reject") })];
+const proposal = shape({ command: oneOf(...choices) });
+const proposalWithScript = shape({ command: oneOf(...choices, shape({ op: script, source })) });
 export const proposalSchema = proposal.schema;
+export const scriptProposalSchema = proposalWithScript.schema;
 
-export function checkedProposal(value: unknown, state: RecordValue): RecordValue {
-    if (!proposal.accepts(value)) throw new AgentError("E_PROTOCOL", "Invalid editor proposal");
+export function checkedProposal(value: unknown, state: RecordValue, allowScript = false): RecordValue {
+    const format = allowScript ? proposalWithScript : proposal;
+    if (!format.accepts(value)) throw new AgentError("E_PROTOCOL", "Invalid editor proposal");
     const command = { ...(value as { command: RecordValue }).command };
+    if (command.op === "script") {
+        const script = state.script;
+        if (!object(script) || script.id !== "melee_rules" || !hashString(script.sha256)
+            || typeof state.script_draft === "string" || state.mode !== "stopped"
+            || state.dirty !== false || state.busy !== false) {
+            throw new AgentError("E_UNSUPPORTED", "Stop play and save the draft before changing a combat rule");
+        }
+        if (command.source === script.source || (command.source === null && script.origin === "module")) {
+            throw new AgentError("E_UNSUPPORTED", "The proposed combat rule is unchanged");
+        }
+        command.expected_sha256 = script.sha256;
+    }
     if (command.op === "profile") {
         if (command.damage === null) delete command.damage;
         if (command.preset === null) delete command.preset;

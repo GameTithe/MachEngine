@@ -92,6 +92,20 @@ return { info = bad })")};
     const auto unavailable = script::Runtime::create(*play, world_api, script_only);
     check(!unavailable && unavailable.error().code == "E_SCRIPT_TYPE", "unselected API escaped analysis");
 
+    const std::array<std::string, 2> combat_api{"maha.script.luau", "maha.combat.melee"};
+    for (const auto* expression : {"io.open", "http.request", "os.execute", "loadstring", "getfenv", "maha.move"}) {
+        const std::array denied{module(std::string("local value = ") + expression + "\nreturn { value = value }")};
+        const auto result = script::Runtime::create(*play, denied, combat_api);
+        check(!result && result.error().code == "E_SCRIPT_TYPE", "combat rule can access an undeclared host API");
+    }
+    // Check the actual VM globals too, even when a dynamic lookup bypasses static type information.
+    const std::array restricted{module(R"(local globals: any = _G
+assert(globals.io == nil and globals.http == nil and globals.package == nil)
+assert(globals.os.execute == nil and globals.os.getenv == nil and globals.os.remove == nil)
+assert(globals.loadstring == nil and globals.getfenv == nil and globals.setfenv == nil)
+return {})")};
+    take(script::Runtime::create(*play, restricted, combat_api));
+
     const std::array permitted{
         module(R"(local dep = require("dep")
 local validated: number = dep.speed

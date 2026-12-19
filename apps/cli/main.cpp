@@ -1,6 +1,7 @@
 #include "engine/commands/journal.hpp"
 #include "engine/commands/authoring.hpp"
 #include "engine/commands/assetdb.hpp"
+#include "engine/commands/combat_script.hpp"
 #include "engine/commands/prefab.hpp"
 #include "engine/contracts/melee_combat.hpp"
 #include "engine/commands/launch.hpp"
@@ -44,7 +45,8 @@ struct Arguments {
             }
             if (value == L"--json") continue;
             if (value == L"--headless" || value == L"--gpu-debug" || value == L"--reuse-native" ||
-                value == L"--debug-overlay" || value == L"--software-dx12" || value == L"--clear-variants") {
+                value == L"--debug-overlay" || value == L"--software-dx12" ||
+                value == L"--clear-variants" || value == L"--reset") {
                 if (!options.emplace(value, L"true").second) {
                     throw ValidationError("E_ARGUMENT", utf8(value), "Option is repeated");
                 }
@@ -318,6 +320,29 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         if (is_action_profile(plan.at("target_profile").get_ref<const std::string&>())) {
             validate_action_candidate(project, plan.at("candidate"));
         }
+        return finish_plan(std::move(plan));
+    }
+    if (command == L"script" && verb == L"inspect") {
+        args.check(2, {L"--project"});
+        const auto active = snapshot_project(args.required_path(L"--project"));
+        revision = active.revision;
+        return combat_script(active.document, catalog);
+    }
+    if (command == L"script" && verb == L"plan") {
+        args.check(2, {L"--project", L"--source", L"--reset", L"--expected-sha256", L"--output-plan"});
+        const bool reset = args.options.contains(L"--reset");
+        if (reset == args.options.contains(L"--source")) {
+            throw ValidationError("E_ARGUMENT", "--source", "Choose one Luau source file or --reset");
+        }
+        const auto project = args.required_path(L"--project");
+        const auto active = snapshot_project(project);
+        auto candidate = active.document;
+        const Json expected = args.options.contains(L"--expected-sha256") ? Json(utf8(args.get(L"--expected-sha256")))
+            : combat_script(candidate, catalog).at("sha256");
+        const Json source = reset ? Json(nullptr) : Json(read_combat_script(args.required_path(L"--source")));
+        edit_combat_script(candidate, catalog, {{"op", "script"}, {"expected_sha256", expected}, {"source", source}});
+        auto plan = plan_change(project, candidate, catalog, &active);
+        validate_action_candidate(project, candidate);
         return finish_plan(std::move(plan));
     }
     if (command == L"prefab" && verb == L"plan") {

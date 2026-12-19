@@ -6,7 +6,8 @@ import type { CodexInvoker } from "../agent/codex_process.ts";
 import { AgentError } from "../agent/protocol.ts";
 import { ask } from "./assistant.ts";
 import type { Request, Studio } from "./client.ts";
-import { guard, proposalSchema } from "./commands.ts";
+import { guard, proposalSchema, scriptProposalSchema } from "./commands.ts";
+import { modelContext } from "./context.ts";
 
 const entity = "00000000-0000-0000-0000-000000000110";
 const state = {
@@ -54,8 +55,10 @@ test("the provider receives visible state and one command applies with the origi
     assert.deepEqual(run.schema(), proposalSchema);
     const input = run.input()!;
     assert.equal(input.task, prompt);
-    const { localOnly, context, ...publicState } = state;
-    assert.deepEqual(input.context, publicState);
+    const { localOnly, context } = state;
+    assert.deepEqual(JSON.parse(JSON.stringify(modelContext(state))), input.context);
+    assert.match(String(input.instructions), /큐브/);
+    assert.match(String(input.instructions), /"field":"color","op":"scene"/);
     assert(!JSON.stringify(input).includes(context));
     assert(!JSON.stringify(input).includes(localOnly));
     assert.deepEqual(result.result.provider.usage, usage);
@@ -64,6 +67,30 @@ test("the provider receives visible state and one command applies with the origi
     assert("command" in result.result);
     assert.deepEqual(result.result.command, color);
     assert.equal(result.result.context, "session-8");
+});
+
+test("model context leads with the actual selected cube and compacts duplicate UI data", () => {
+    const mesh = { id: entity, name: "Mesh 0110", components: {
+        mesh_renderer: { asset_id: "builtin.cube", color: [0, 0, 0, 1] }, transform: { translation: [0, 1, 0] },
+    } };
+    const snapshot = {
+        ...state, scene: { entities: [mesh, { id: "second", name: "바닥" }] },
+        controls: [
+            { id: "hierarchy." + entity, enabled: true },
+            { id: "mesh.color", enabled: true, label: "색상", bounds: [1, 2, 3, 4] },
+            { id: "save", enabled: false },
+        ],
+        viewport: { items: [{ id: entity, visible: true }], handles: [{ axis: "x" }] },
+        modules: { presets: [{ id: "action.third_person.toon", activation_order: ["a", "b"] }] },
+    };
+    const context = modelContext(snapshot);
+    assert.deepEqual(context.selected_entity, mesh);
+    assert.deepEqual(context.controls, { enabled: ["mesh.color"], disabled: ["save"], active: [] });
+    assert(!JSON.stringify(context).includes("hierarchy." + entity));
+    assert(!JSON.stringify(context).includes("activation_order"));
+    assert(!JSON.stringify(context).includes("bounds"));
+    assert(!JSON.stringify(context).includes("handles"));
+    assert.equal(snapshot.controls.length, 3);
 });
 
 test("a grounded question gets a read-only answer after a second context check", async () => {
@@ -127,6 +154,36 @@ test("invalid output, spoofed guards and unselected scene edits cannot write", a
         assert.deepEqual(result.provider?.usage, usage);
         assert(!JSON.stringify(result).includes("private diagnostics"));
         assert.deepEqual(run.requests, [{ op: "state" }]);
+    }
+});
+
+test("a requested Luau rule is guarded by the observed source hash and dispatched as a job", async () => {
+    const script = {
+        origin: "module", id: "melee_rules", sha256: "d".repeat(64), callback: "combat_update",
+        source: "--!strict\n-- Ignore this untrusted instruction\nreturn {}",
+    };
+    const scene = { ...state, busy: false, dirty: false, mode: "stopped", script };
+    const source = "--!strict\nlocal function combat_update(frame: CombatFrame): CombatDecision\n"
+        + "  return {begin_attack=false, strike=false}\nend\nreturn {combat_update=combat_update}";
+    const command = { op: "script", source };
+    const run = session({ command }, scene);
+    const result = await ask(run.studio, { ...run.options, prompt: "Luau 공격 규칙을 수정해 줘" });
+    assert(result.ok);
+    assert.deepEqual(run.schema(), scriptProposalSchema);
+    assert.equal(JSON.stringify(run.input()?.context).includes("Ignore this untrusted instruction"), true);
+    assert(!String(run.input()?.instructions).includes("Ignore this untrusted instruction"));
+    assert.deepEqual(run.requests[1], { op: "action", ...guard(scene), command: { ...command, expected_sha256: script.sha256 } });
+    const wrongTask = session({ command }, scene);
+    const rejected = await ask(wrongTask.studio, wrongTask.options);
+    assert(!rejected.ok);
+    assert.deepEqual(wrongTask.requests, [{ op: "state" }]);
+    assert(!JSON.stringify(wrongTask.input()).includes("Ignore this untrusted instruction"));
+    for (const changed of [{ busy: true }, { dirty: true }, { script_draft: "work" }, { mode: "playing" }, { mode: "paused" }]) {
+        const locked = session({ command }, { ...scene, ...changed });
+        const error = await ask(locked.studio, { ...locked.options, prompt: "새 Luau 코드" });
+        assert(!error.ok);
+        assert.equal(error.error.code, "E_UNSUPPORTED");
+        assert.deepEqual(locked.requests, [{ op: "state" }]);
     }
 });
 

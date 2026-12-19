@@ -51,6 +51,29 @@ maha asset reimport --project .\MyProject --id $hero.asset_id --source assets/he
 
 처음 가져올 때는 `--source`만으로 ID를 발급받을 수 있다. `--id`로 다시 가져오면 생략한 설정은 이전 기록을 유지한다. `--clear-variants`는 기존 재질 설정 파일 연결을 해제한다. 이전 변환기가 설정 파일 경로를 기록하지 않았고 해시로 찾을 수 없으면 `--variants`로 지정한다. `asset list`에서 `stale`과 `reason`으로 원본·외부 텍스처·설정·변환기 변경을 확인한다. 대상 에셋만 다시 변환하므로 같은 외부 파일을 쓰는 다른 에셋은 별도로 가져온다.
 
+## Luau 근접 전투 규칙
+
+`action.*` 프로젝트의 모든 전투 캐릭터는 자신의 체력과 공격 상태를 같은 `combat_update` 함수에 전달한다. 예를 들어 ‘체력이 30 이하인 캐릭터는 근접 공격을 시작하거나 타격할 수 없게 Luau 규칙을 바꿔 줘’라고 요청할 수 있다. 피해량만 바꿀 때는 `profile` 명령을 사용한다.
+
+`ask`는 전투나 스크립트를 가리키는 표현이 있을 때 현재 규칙 원문, 편집 중인 스크립트와 타입 정보를 모델에 보낸다. 다른 요청에는 규칙의 출처와 함수 이름 등을 포함한 요약을 보낸다. 선택한 객체는 컴포넌트를 모두 유지하고 그 밖의 객체와 컨트롤, 이력은 요약한다. `state`와 MCP의 `studio_state`에는 전체 편집기 상태가 포함된다.
+
+AI는 재생과 다른 작업이 멈추고 저장할 장면이나 프로필 및 미제출 스크립트 초안이 없을 때 규칙을 교체할 수 있다. 편집기는 수정한 규칙을 프로젝트의 `settings.combat.script`에 저장한다. 원본 모듈 파일은 그대로 둔다. 직접 명령을 보낼 때는 `expected_revision`과 `expected_context`에 더해 `{"op":"script","expected_sha256":"<state.script.sha256>","source":"<전체 Luau 모듈>"}`을 전달한다. 원본 규칙으로 되돌릴 때는 `source`를 `null`로 둔다. AI와 MCP에는 파일 경로를 전달할 수 없다.
+
+엔진 CLI에서는 다음과 같이 기본 규칙을 바꾸고 후보를 적용할 수 있다. 새 `action.third_person.toon` 프로젝트를 만든 뒤 PowerShell 7에서 실행하는 예다.
+
+```powershell
+$project = '.\MyProject'
+$scriptInfo = maha script inspect --project $project --json | ConvertFrom-Json
+$gate = $scriptInfo.result.source.Replace('frame.health == 0', 'frame.health <= 30')
+Set-Content .\gate.luau -Value $gate -Encoding utf8NoBOM -NoNewline
+maha script plan --project $project --source .\gate.luau --expected-sha256 $scriptInfo.result.sha256 --output-plan .\gate.plan.json --json
+if ($LASTEXITCODE -eq 0) {
+    maha change apply --project $project --plan .\gate.plan.json --expected-revision $scriptInfo.project_revision --request-id ([guid]::NewGuid()) --json
+}
+```
+
+`script plan`은 첫 줄의 `--!strict`, 최대 8,192바이트인 소스와 원본 해시를 확인해 후보를 만든다. `--source` 대신 `--reset`을 쓰면 기본 규칙으로 복귀하는 후보가 된다. `change apply`는 실제 Player에서 타입과 외부 모듈 접근, 실행 한도와 전투 판정을 검증한다. 180틱 중 실패가 발생하면 기존 프로젝트와 실행본은 유지된다. 성공한 작업은 `history undo`로 되돌릴 계획을 만든 뒤 `change apply`로 적용할 수 있다. 180틱 이후나 다른 입력에서의 동작은 추가 플레이 테스트가 필요하다.
+
 ## MCP
 
 [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)를 지원하는 클라이언트에서 `node`를 실행 파일로 지정하고 `<저장소 절대 경로>/tools/studio-agent/mcp.ts`, `--pipe`, `<세션 ID>`를 각각 인자로 전달한다.
@@ -73,4 +96,4 @@ npm.cmd --prefix tools/studio-agent test
 npm.cmd --prefix tools/studio-agent run test:native
 ```
 
-기본 테스트는 별도 Windows 파이프 서버와 주입한 Codex 응답으로 경계 조건을 검사한다. `test:native`는 `MAHA_STUDIO_PIPE`에 지정한 실제 편집기에서 프로젝트를 열어 둔 상태로 실행한다. 선택과 패널을 바꾸지 않은 채 CLI 및 MCP 상태, 명령 목록, PNG와 만료된 context 거부를 검사한다. 실제 모델은 두 테스트 모두 호출하지 않는다.
+기본 테스트는 별도 Windows 파이프 서버와 주입한 Codex 응답으로 경계 조건을 검사한다. `test:native`는 `MAHA_STUDIO_PIPE`에 지정한 실제 편집기에서 프로젝트를 열어 둔 상태로 실행한다. 선택과 패널을 바꾸지 않은 채 CLI 및 MCP 상태, 명령 목록, PNG와 만료된 context 거부를 검사한다. 두 테스트는 모델을 호출하지 않는다. 엔진의 `script_editor` CTest는 CLI와 DX12 Player로 기본 규칙, 새 규칙, 재시작, 오류 거부 뒤 기존 동작과 실행 취소를 확인한다.

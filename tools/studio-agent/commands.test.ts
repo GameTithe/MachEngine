@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkedAction, checkedProposal, guard, proposalSchema } from "./commands.ts";
+import { checkedAction, checkedProposal, guard, proposalSchema, scriptProposalSchema } from "./commands.ts";
 
 const entity = "00000000-0000-0000-0000-000000000110";
 const other = "00000000-0000-0000-0000-000000000111";
@@ -74,8 +74,17 @@ test("AI can reimport an observed asset key and use prefab commands on the curre
     }
 });
 
+test("a script command accepts only a bounded strict module or explicit reset with a known hash", () => {
+    const command = { op: "script", expected_sha256: "a".repeat(64), source: "--!strict\nreturn {}" };
+    assert.deepEqual(checkedAction(action(command)), action(command));
+    checkedAction(action({ ...command, source: null }));
+    for (const change of [
+        { source: "" }, { source: "--!strict\n--!nocheck\nreturn {}" }, { expected_sha256: "" },
+        { source: "--!strict\n" + "가".repeat(3000) }, { source: "--!strict\n\0" }, { file: "other.luau" },
+    ]) assert.throws(() => checkedAction(action({ ...command, ...change })), { code: "E_ARGUMENT" });
+});
+
 test("Codex sees only complete, closed object variants with distinct discriminators", () => {
-    const schema = JSON.parse(JSON.stringify(proposalSchema));
     const visit = (node: any) => {
         if (!node || typeof node !== "object") return;
         if (node.type === "object") {
@@ -84,14 +93,18 @@ test("Codex sees only complete, closed object variants with distinct discriminat
         }
         Object.values(node).forEach(visit);
     };
-    visit(schema);
-    const firstKeys = new Set<string>();
-    for (const variant of schema.properties.command.anyOf) {
-        const key = variant.required[0];
-        for (const value of variant.properties[key].enum) {
-            assert(!firstKeys.has(key + value));
-            firstKeys.add(key + value);
+    for (const raw of [proposalSchema, scriptProposalSchema]) {
+        const schema = JSON.parse(JSON.stringify(raw));
+        visit(schema);
+        const firstKeys = new Set<string>();
+        for (const variant of schema.properties.command.anyOf) {
+            const key = variant.required[0];
+            for (const value of variant.properties[key].enum) {
+                assert(!firstKeys.has(key + value));
+                firstKeys.add(key + value);
+            }
         }
+        assert.equal(firstKeys.has("opscript"), raw === scriptProposalSchema);
     }
 });
 
