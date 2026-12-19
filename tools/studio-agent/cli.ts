@@ -1,0 +1,69 @@
+import { parseArgs } from "node:util";
+import { AgentError } from "../agent/protocol.ts";
+import { ask, failure } from "./assistant.ts";
+import { editor, utf8 } from "./client.ts";
+import { checkedAction, guard } from "./commands.ts";
+
+async function stdin() {
+    let bytes = 0;
+    const chunks: Buffer[] = [];
+    for await (const chunk of process.stdin) {
+        bytes += chunk.length;
+        if (bytes > 64 * 1024) throw new AgentError("E_ARGUMENT", "Standard input exceeds 64 KiB");
+        chunks.push(chunk);
+    }
+    try {
+        return utf8(Buffer.concat(chunks));
+    } catch {
+        throw new AgentError("E_ARGUMENT", "Expected UTF-8 input");
+    }
+}
+
+function options() {
+    const usage = new AgentError("E_ARGUMENT",
+        "Expected --pipe ID state|commands|screenshot|action|ask [--revision N --context ID]");
+    try {
+        const { values, positionals } = parseArgs({
+            options: { pipe: { type: "string" }, revision: { type: "string" }, context: { type: "string" } },
+            allowPositionals: true,
+        });
+        const [op] = positionals;
+        if (positionals.length !== 1) throw usage;
+        const { pipe, revision, context } = values;
+        if (revision === undefined && context === undefined) return { pipe, op };
+        if (op !== "ask" || !revision || !/^\d+$/.test(revision) || !context) throw usage;
+        return { pipe, op, expected: guard({ revision: Number(revision), context }) };
+    } catch {
+        throw usage;
+    }
+}
+
+async function run() {
+    const { pipe, op, expected } = options();
+    const studio = editor(pipe ?? process.env.MAHA_STUDIO_PIPE);
+    const stop = new AbortController();
+    process.once("SIGINT", () => stop.abort());
+    process.once("SIGTERM", () => stop.abort());
+    if (op === "ask") {
+        return ask(studio, { prompt: (await stdin()).trim(), expected, signal: stop.signal });
+    }
+    if (op === "action") {
+        const input = await stdin();
+        let data: unknown;
+        try {
+            data = JSON.parse(input);
+        } catch {
+            throw new AgentError("E_ARGUMENT", "Expected a JSON action on stdin");
+        }
+        const result = await studio({ op, ...checkedAction(data) }, stop.signal);
+        return { ok: true, result };
+    }
+    if (op === "state" || op === "commands" || op === "screenshot") {
+        return { ok: true, result: await studio({ op }, stop.signal) };
+    }
+    throw new AgentError("E_ARGUMENT", "Unknown MachStudio operation");
+}
+
+const response = await run().catch(error => failure(error));
+if (!response.ok) process.exitCode = 1;
+process.stdout.write(JSON.stringify(response) + "\n");

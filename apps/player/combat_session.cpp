@@ -148,6 +148,24 @@ std::optional<contracts::ActorRenderPose> CombatSession::render_pose(std::uint64
 
 std::vector<combat::Status> CombatSession::fighters() const { return melee_->snapshot(); }
 
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+combat::CombatCheckpoint CombatSession::checkpoint(std::span<combat::FighterCheckpoint> fighters) const
+{
+    return require(melee_->checkpoint(fighters));
+}
+
+void CombatSession::restore(const combat::CombatCheckpoint& checkpoint, std::span<const combat::FighterCheckpoint> fighters)
+{
+    require(melee_->restore(checkpoint, fighters));
+    const auto player = std::ranges::find(fighters, player_, &combat::FighterCheckpoint::entity);
+    if (visual_ && player != fighters.end() && player->attack_id) {
+        const combat::Event active{player->attack_start, player->attack_id, player_, {}, combat::EventKind::attack_started};
+        require(combat::animate({player_, *visual_, attack_clip_, {}, {}}, std::span(&active, 1)));
+        attack_playing_ = true;
+    }
+}
+#endif
+
 Json CombatSession::snapshot() const
 {
     Json events = Json::array();

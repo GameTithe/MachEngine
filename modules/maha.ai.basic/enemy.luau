@@ -28,4 +28,9 @@ local function enemy_update(frame: ArenaFrame): EnemyDecision
     return {state = "Chase", attack = false}
 end
 
-return {enemy_update = enemy_update}
+return {
+    enemy_update = enemy_update,
+    state_version = 1,
+    export_state = function(): number return active_until end,
+    restore_state = function(value: number) active_until = value end,
+}

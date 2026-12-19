@@ -1,4 +1,5 @@
 #include "engine/commands/launch.hpp"
+#include "engine/commands/prefab.hpp"
 #include "engine/commands/authoring.hpp"
 
 #include "engine/assets/ready.hpp"
@@ -76,7 +77,7 @@ private:
     bool registered_{};
 };
 
-DWORD wait_for_agent(HANDLE process, const fs::path& cancel_file, DWORD budget)
+DWORD wait_for_agent(HANDLE process, const fs::path& cancel_file, DWORD budget, std::stop_token stop)
 {
     auto deadline = GetTickCount64() + budget;
     bool cancelling = false;
@@ -84,6 +85,7 @@ DWORD wait_for_agent(HANDLE process, const fs::path& cancel_file, DWORD budget)
         const DWORD result = WaitForSingleObject(process, 100);
         if (result != WAIT_TIMEOUT) return result;
         const auto now = GetTickCount64();
+        if (stop.stop_requested()) throw ValidationError("E_CANCELLED", "", "Studio request cancelled");
         if (!cancelling && agent_cancel_requested.load(std::memory_order_relaxed)) {
             NativeHandle request(CreateFileW(cancel_file.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
                                              CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr));
@@ -137,9 +139,20 @@ std::wstring quote_argument(std::wstring_view argument)
     return result;
 }
 
+DWORD wait_for_studio_player(HANDLE process, const std::stop_token& stop)
+{
+    // A child window can be in a synchronous send to the editor while the editor itself is closing.
+    while (!stop.stop_requested()) {
+        const auto wait = WaitForSingleObject(process, 100);
+        if (wait != WAIT_TIMEOUT) return wait;
+    }
+    return WaitForSingleObject(process, 3'000);
+}
+
 DWORD run_process(const fs::path& executable, const std::vector<std::wstring>& arguments,
                   const fs::path& working, const fs::path& log, const fs::path& error_log,
-                  std::optional<std::string_view> agent_input = std::nullopt, DWORD process_timeout = INFINITE)
+                  std::optional<std::string_view> agent_input = std::nullopt, DWORD process_timeout = INFINITE,
+                  const StudioRun* studio = nullptr, std::stop_token stop = {})
 {
     SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
     const DWORD output_sharing = FILE_SHARE_READ | (agent_input ? FILE_SHARE_DELETE : 0);
@@ -188,8 +201,12 @@ DWORD run_process(const fs::path& executable, const std::vector<std::wstring>& a
     }
     const std::unique_ptr<_PROC_THREAD_ATTRIBUTE_LIST, decltype(&DeleteProcThreadAttributeList)>
         attribute_scope(attributes, &DeleteProcThreadAttributeList);
-    std::array<HANDLE, 3> handles{input.get(), output.get(), error_output.get()};
-    const auto count = error_output ? 3 : 2;
+    std::array<HANDLE, 4> handles{input.get(), output.get(), error_output.get()};
+    auto count = error_output ? 3 : 2;
+    if (studio) {
+        handles[count++] = studio->channel;
+        line += L" " + std::to_wstring(reinterpret_cast<std::uintptr_t>(studio->channel));
+    }
     if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.data(),
                                    static_cast<SIZE_T>(count) * sizeof(HANDLE), nullptr, nullptr)) {
         throw ValidationError("E_PROCESS", path_text(executable), "Cannot restrict inherited process handles");
@@ -202,15 +219,15 @@ DWORD run_process(const fs::path& executable, const std::vector<std::wstring>& a
     startup.StartupInfo.hStdError = error_output ? error_output.get() : output.get();
     startup.lpAttributeList = attributes;
     PROCESS_INFORMATION process{};
-    const AgentConsoleCancellation console_control(agent_input.has_value());
+    const AgentConsoleCancellation console_control(agent_input.has_value() && !stop.stop_possible());
     DWORD creation = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
     NativeHandle job;
-    if (agent_input) {
+    if (agent_input || studio) {
         job.reset(CreateJobObjectW(nullptr, nullptr));
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         if (!job || !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
-            throw ValidationError("E_PROCESS", "", "Cannot bind AgentHost lifetime to the CLI");
+            throw ValidationError("E_PROCESS", "", "Cannot bind child lifetime to its parent");
         }
         creation |= CREATE_SUSPENDED;
     }
@@ -224,15 +241,17 @@ DWORD run_process(const fs::path& executable, const std::vector<std::wstring>& a
     NativeHandle thread(process.hThread);
     if (job && (!AssignProcessToJobObject(job.get(), handle.get()) || ResumeThread(thread.get()) == DWORD(-1))) {
         TerminateProcess(handle.get(), 1);
-        throw ValidationError("E_PROCESS", "", "Cannot start isolated AgentHost process");
+        throw ValidationError("E_PROCESS", "", "Cannot start isolated child process");
     }
-    const auto wait = agent_input ? wait_for_agent(handle.get(), log.parent_path() / "cancel", process_timeout)
-                                  : WaitForSingleObject(handle.get(), process_timeout);
+    const auto wait = studio ? wait_for_studio_player(handle.get(), studio->stop)
+        : agent_input ? wait_for_agent(handle.get(), log.parent_path() / "cancel", process_timeout, stop)
+                      : WaitForSingleObject(handle.get(), process_timeout);
     if (wait == WAIT_TIMEOUT) {
         if (!agent_input) {
             TerminateProcess(handle.get(), 1);
             WaitForSingleObject(handle.get(), 5000);
-            throw ValidationError("E_TIMEOUT", path_text(executable), "Player verification timed out");
+            throw ValidationError("E_TIMEOUT", path_text(executable),
+                                  studio ? "Player did not stop in time" : "Player verification timed out");
         }
         if (agent_cancel_requested.load(std::memory_order_relaxed)) {
             throw ValidationError("E_CANCELLED", "", "AgentHost did not finish cancelling within the grace period");
@@ -248,9 +267,9 @@ DWORD run_process(const fs::path& executable, const std::vector<std::wstring>& a
 
 void require_success(const fs::path& executable, const std::vector<std::wstring>& arguments,
                      const fs::path& working, const fs::path& log, const fs::path& error_log = {},
-                     DWORD process_timeout = INFINITE)
+                     DWORD process_timeout = INFINITE, const StudioRun* studio = nullptr)
 {
-    const auto code = run_process(executable, arguments, working, log, error_log, std::nullopt, process_timeout);
+    const auto code = run_process(executable, arguments, working, log, error_log, std::nullopt, process_timeout, studio);
     if (code != 0) {
         throw ValidationError("E_PROCESS", path_text(error_log.empty() ? log : error_log),
                               "Child process failed with exit code " + std::to_string(code));
@@ -671,7 +690,7 @@ Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const
 }
 
 Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active, const Json& lock,
-                           const VerifiedPlayer& player, const RunOptions& options, DWORD timeout = INFINITE)
+                           const VerifiedPlayer& player, const RunOptions& options, DWORD timeout = INFINITE, bool check_script = false)
 {
     const auto lock_sha256 = modules::sha256(lock.dump());
     const auto& receipt = player.receipt;
@@ -697,7 +716,23 @@ Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active,
     const auto log = build_dir / ("run-" + run_id + ".json");
     const auto error_log = build_dir / ("run-" + run_id + ".log");
     std::cerr << "Running the selected Win32 Player\n";
-    require_success(player.executable, arguments, root, log, error_log, timeout);
+    try {
+        require_success(player.executable, arguments, root, log, error_log, timeout, options.studio);
+    } catch (const ValidationError& error) {
+        if (check_script && error.code == "E_PROCESS" && fs::is_regular_file(error_log)) {
+            const auto diagnostic = Json::parse(read_all(error_log), nullptr, false);
+            if (diagnostic.is_object() && diagnostic.contains("code") && diagnostic.at("code").is_string() &&
+                diagnostic.contains("message") && diagnostic.at("message").is_string()) {
+                const auto code = diagnostic.at("code").get<std::string>();
+                if (code.starts_with("E_SCRIPT_") || code.starts_with("E_COMBAT_")) {
+                    auto detail = diagnostic.at("message").get<std::string>();
+                    if (detail.starts_with(": ")) detail.erase(0,2);
+                    throw ValidationError(code, "/settings/combat/script", detail.substr(0,2048));
+                }
+            }
+        }
+        throw;
+    }
     Json result;
     try {
         result = Json::parse(read_all(log));
@@ -770,6 +805,17 @@ Json run_player(const fs::path& project, const modules::Catalog& catalog, const 
         throw ValidationError("E_ARGUMENT", "--benchmark", "A benchmark requires an action profile");
     }
     const auto player = cached_player(root);
+    if (options.studio) {
+        if (active.revision != options.studio->revision) {
+            throw ValidationError("E_STALE_REVISION", "", "Project changed before entering play mode");
+        }
+        if (!options.studio->channel || player.receipt.at("configuration") != "development" ||
+            !modules::is_action_profile(lock.at("project_profile").get_ref<const std::string&>()) ||
+            options.headless || options.software_dx12 || options.ticks || options.benchmark_seconds ||
+            !options.capture.empty() || !options.candidate.empty()) {
+            throw ValidationError("E_PLAY_MODE", "", "Embedded play requires an interactive development action build");
+        }
+    }
     const auto primitive = lock.at("project_profile") == "foundation.primitive";
     const auto reusable = reusable_movement_build(player, active, lock);
     if (!matches_build(player, active, lock) && !reusable) {
@@ -801,6 +847,22 @@ Json run_player(const fs::path& project, const modules::Catalog& catalog, const 
     return launch_prepared_player(root, active, lock, player, options);
 }
 
+Json run_prepared(const std::filesystem::path& root, const Json& candidate, const Json& lock,
+                  const Json& receipt, const StudioRun& studio)
+{
+    if (!studio.channel || receipt.at("configuration") != "development" ||
+        !modules::is_action_profile(lock.at("project_profile").get_ref<const std::string&>()) ||
+        candidate.at("preset").at("id") != lock.at("project_profile")) {
+        throw ValidationError("E_PLAY_MODE", "", "A prepared Studio action build is required");
+    }
+    const ProjectSnapshot active{candidate, studio.revision};
+    const auto player = verify_player(receipt, root);
+    if (!matches_build(player, active, lock))
+        throw ValidationError("E_BUILD_STALE", "", "Reload candidate and receipt do not match");
+    validate_action_candidate(root, candidate);
+    return launch_prepared_player(root, active, lock, player, RunOptions{.studio = &studio});
+}
+
 void validate_action_candidate(const fs::path& project, const Json& candidate)
 {
     const auto& profile = candidate.at("preset").at("id").get_ref<const std::string&>();
@@ -810,6 +872,9 @@ void validate_action_candidate(const fs::path& project, const Json& candidate)
     const auto root = fs::absolute(project);
     const auto request = primitive_request(root, ProjectSnapshot{candidate, 0}, {});
     validate_scene(request_scene(request), root, &candidate);
+    if (candidate.at("settings").contains("editor")) {
+        validate_prefabs(Json::parse(read_all(request_scene(request))), candidate.at("settings"));
+    }
 }
 
 PreparedChange prepare_action_change(const fs::path& project, const modules::Catalog& catalog, const Json& candidate,
@@ -825,9 +890,15 @@ PreparedChange prepare_action_change(const fs::path& project, const modules::Cat
     const auto built_lock = fs::u8path(build.at("build_lock").get_ref<const std::string&>());
     const auto verified = verify_player(build, built_lock);
     const auto capture = verified.directory / "candidate.bmp";
-    constexpr std::uint64_t smoke_ticks = 2;
+    // The project lease still protects the old document until the preparation callback returns.
+    const auto original = modules::read_document(root / "project.maha.json", modules::DocumentKind::project);
+    const auto script = [](const Json& doc) {
+        return doc.at("settings").value("combat", Json::object()).value("script", Json(nullptr));
+    };
+    const bool check_script = script(original) != script(candidate);
+    const std::uint64_t smoke_ticks = check_script ? 180 : 2;
     auto player = launch_prepared_player(root, active, lock, verified,
-        {.headless = true, .software_dx12 = software_dx12, .ticks = smoke_ticks, .capture = capture}, 30'000);
+        {.headless = true, .software_dx12 = software_dx12, .ticks = smoke_ticks, .capture = capture}, check_script ? 90'000 : 30'000, check_script);
     const auto& log = player.at("run_log").get_ref<const std::string&>();
     const auto gpu = player.value("gpu", Json::object());
     const auto shared = gpu.value("shared_scene", Json::object());
@@ -994,6 +1065,27 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     provenance["package"] = path_text(destination);
     provenance["revision"] = active.revision;
     return provenance;
+}
+
+Json ask_studio(std::string_view pipe, std::string_view prompt, std::uint64_t revision,
+                std::string_view context, std::stop_token stop)
+{
+    const auto node = fs::u8path(MAHA_NODE_COMMAND);
+    if (!node.is_absolute() || !fs::is_regular_file(node))
+        throw ValidationError("E_ENV", "node.exe", "Node.js LTS is required by the development AgentHost");
+    if (prompt.empty() || prompt.size() > 16384)
+        throw ValidationError("E_ARGUMENT", "", "Enter a short request");
+    const AgentFiles files;
+    const auto output = files.directory / "reply.json";
+    const auto script = source_root / "tools" / "studio-agent" / "cli.ts";
+    const std::vector<std::wstring> args{script.native(), L"--pipe", fs::u8path(pipe).native(), L"ask",
+        L"--revision", std::to_wstring(revision), L"--context", fs::u8path(context).native()};
+    const auto status = run_process(node, args, source_root, output, {}, prompt, 180'000, nullptr, stop);
+    const auto reply = Json::parse(read_all(output), nullptr, false);
+    if (!reply.is_object() || !reply.contains("ok") || reply.at("ok") != (status == 0) ||
+        !reply.contains(status == 0 ? "result" : "error"))
+        throw ValidationError("E_PROTOCOL", "", "Unexpected response from Studio AgentHost");
+    return reply;
 }
 
 Json ask_player(const fs::path& project, std::wstring_view prompt, std::string_view request_id,

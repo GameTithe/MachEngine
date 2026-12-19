@@ -127,11 +127,12 @@ if(WIN32)
     add_library(maha_platform_win32 STATIC engine/platform/win32/window.cpp)
     target_link_libraries(maha_platform_win32 PUBLIC maha_kernel PRIVATE user32)
 
-    add_library(maha_commands STATIC engine/commands/project.cpp engine/commands/launch.cpp engine/commands/authoring.cpp)
+    add_library(maha_commands STATIC engine/commands/project.cpp engine/commands/launch.cpp engine/commands/authoring.cpp
+        engine/commands/prefab.cpp engine/commands/assetdb.cpp engine/commands/combat_script.cpp)
     target_link_libraries(maha_commands PUBLIC maha_journal maha_kernel PRIVATE maha_world_core maha_asset_ready)
     if(TARGET maha_asset_cook_core)
         target_compile_definitions(maha_commands PRIVATE MAHA_PROJECT_SEED_COOKER)
-        target_link_libraries(maha_commands PRIVATE maha_asset_cook_core)
+        target_link_libraries(maha_commands PRIVATE maha_asset_cook_core maha_animation_core)
     endif()
     if(TARGET MahaModule_maha_drender_dpbr AND TARGET MahaModule_maha_drender_dtoon)
         target_compile_definitions(maha_commands PRIVATE MAHA_STYLE_BUILD_PREFLIGHT)
@@ -382,6 +383,13 @@ if(BUILD_TESTING)
             add_subdirectory(modules/maha.combat.melee)
         endif()
         if(TARGET assetcook)
+            add_test(NAME script_editor COMMAND "${CMAKE_COMMAND}"
+                "-DMAHA=$<TARGET_FILE:maha>" "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/script_editor.cmake")
+            set_tests_properties(script_editor PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
+            add_test(NAME asset_db COMMAND "${CMAKE_COMMAND}"
+                "-DMAHA=$<TARGET_FILE:maha>" "-DMAHA_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/assetdb.cmake")
             add_executable(combat_melee_tests tests/combat_melee_tests.cpp)
             target_link_libraries(combat_melee_tests PRIVATE MahaModule_maha_dcombat_dmelee
                 MahaModule_maha_dmove_dcharacter maha_script maha_input_core)
@@ -499,4 +507,16 @@ endif()
 if(TARGET maha_script AND TARGET maha_input_core)
     target_link_libraries(maha_script PRIVATE maha_input_core)
     target_compile_definitions(maha_script PRIVATE MAHA_HAS_INPUT_TYPES)
+endif()
+
+# The editor dependencies must not enter a selected Player's configure or link graph.
+if(WIN32 AND NOT MAHA_STATIC_PLAYER_RUNTIME AND
+   MAHA_PLAYER_LOCK STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/module_host/lifecycle.lock.json")
+    option(MAHA_BUILD_STUDIO "Build MachStudio with the native editor front end" ON)
+    if(MAHA_BUILD_STUDIO)
+        if(NOT TARGET MahaModule_maha_drender_ddx12)
+            add_subdirectory(modules/maha.render.dx12)
+        endif()
+        add_subdirectory(apps/studio)
+    endif()
 endif()

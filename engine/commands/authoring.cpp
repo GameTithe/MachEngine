@@ -2,6 +2,7 @@
 
 #include "engine/assets/ready.hpp"
 #include "engine/commands/launch.hpp"
+#include "engine/commands/prefab.hpp"
 #include "engine/modules/player_profile.hpp"
 #include "engine/modules/resolver.hpp"
 #include "engine/world/world.hpp"
@@ -10,6 +11,7 @@
 #include <cmath>
 #include <fstream>
 #include <iterator>
+#include <set>
 
 namespace maha::commands {
 namespace fs = std::filesystem;
@@ -111,7 +113,19 @@ void edit(Json& entities, const world::AuthoringWorld& scene, const Json& settin
     }
     if (entity == entities.end()) throw ValidationError("E_ENTITY", id, "Unknown scene entity");
     auto& components = entity->at("components");
-    if (field == "delete" && value == true) {
+    if (field == "name") {
+        (*entity)["name"] = value;
+    } else if (field == "duplicate" && value.is_string() && components.contains("mesh_renderer")) {
+        // Gameplay bindings and colliders refer to a single actor. Duplicate just its visual.
+        auto transform = components.at("transform");
+        auto& x = transform.at("translation").at(0);
+        x = x.get<double>() + 1.5;
+        Json copy{{"id", checked(kernel::Uuid::parse(value.get<std::string>())).str()},
+                  {"parent", entity->value("parent", Json(nullptr))},
+                  {"components", {{"transform", transform}, {"mesh_renderer", components.at("mesh_renderer")}}}};
+        if (entity->contains("name")) copy["name"] = entity->at("name");
+        entities.push_back(std::move(copy));
+    } else if (field == "delete" && value == true) {
         if (references(settings, id) || std::ranges::any_of(entities, [&](const Json& other) {
                 return other.at("id") != id && references(other, id);
             })) {
@@ -151,32 +165,98 @@ fs::path action_scene(const fs::path& root, const Json& project)
     return path;
 }
 
-Json plan_scene(const fs::path& root, const modules::Catalog& catalog,
+Json select_preset(const Json& active, const Json& preset)
+{
+    if (!maha::modules::is_action_profile(preset.at("id").get_ref<const std::string&>()) ||
+        active.at("target") != preset.at("target")) {
+        throw ValidationError("E_PROFILE_PRESET", "/preset", "Choose a supported action preset for the current target");
+    }
+    auto candidate = active;
+    candidate["preset"] = {{"id", preset.at("id")}, {"version", preset.at("version")}};
+    const auto& next_bindings = preset.at("bindings");
+    std::set<std::string> replaced_providers;
+    for (const auto& [slot, owner] : active.at("bindings").items()) {
+        if (next_bindings.contains(slot) && next_bindings.at(slot) != owner) {
+            replaced_providers.insert(owner.get<std::string>());
+        }
+    }
+    auto roots = preset.at("modules");
+    const auto& next_roots = preset.at("modules");
+    for (const auto& root : active.at("modules")) {
+        const auto& id = root.at("id").get_ref<const std::string&>();
+        if (!replaced_providers.contains(id) &&
+            std::ranges::none_of(next_roots, [&](const Json& target) { return target.at("id") == id; })) {
+            roots.push_back(root);
+        }
+    }
+    candidate["modules"] = std::move(roots);
+    candidate["bindings"] = next_bindings;
+    auto settings = preset.at("settings");
+    settings.update(active.at("settings"), true);
+    candidate["settings"] = std::move(settings);
+    return candidate;
+}
+
+namespace {
+void check_scene(const fs::path& root, const Json& document)
+{
+    const auto resolve = [&](const kernel::Uuid& id) { return assets::read_ready_asset(root, id).has_value(); };
+    const auto next = checked(world::AuthoringWorld::from_json(document, resolve));
+    checked(next.collider_bodies());
+    checked(next.character_motors());
+}
+}
+
+Json edit_scene(const fs::path& root, Json document, const Json& settings,
                 std::string_view entity, std::string_view field, const Json& value)
 {
-    const auto active = snapshot_project(root);
-    auto candidate = active.document;
+    const auto resolve = [&](const kernel::Uuid& id) { return assets::read_ready_asset(root, id).has_value(); };
+    const auto scene = checked(world::AuthoringWorld::from_json(document, resolve));
+    edit(document.at("entities"), scene, settings, checked(kernel::Uuid::parse(entity)).str(), field, value);
+    check_scene(root, document);
+    return document;
+}
+
+Json plan_draft(const fs::path& root, const modules::Catalog& catalog, const ProjectSnapshot& base,
+                const Json& original_scene, const Json& edited_scene, Json candidate)
+{
     if (!modules::is_action_profile(candidate.at("preset").at("id").get_ref<const std::string&>())) {
         throw ValidationError("E_PROFILE", "/preset", "Scene edits require an action profile");
     }
     const auto source_hash = digest(root / "primitive.scene.json");
-    const auto resolve = [&](const kernel::Uuid& id) { return assets::read_ready_asset(root, id).has_value(); };
-    const auto scene = checked(world::AuthoringWorld::load(action_scene(root, candidate), resolve));
-    auto document = scene.to_json();
-    auto& settings = candidate.at("settings");
-    edit(document.at("entities"), scene, settings, checked(kernel::Uuid::parse(entity)).str(), field, value);
-    const auto next = checked(world::AuthoringWorld::from_json(document, resolve));
-    checked(next.collider_bodies());
-    checked(next.character_motors());
-    const auto bytes = document.dump(2) + '\n';
-    const auto hash = modules::sha256(bytes);
-    const auto path = snapshot_path(root, hash);
-    fs::create_directories(path.parent_path());
-    if (!fs::exists(path)) modules::replace_file_atomically(path, bytes);
-    settings["scene_snapshot"] = {{"source_sha256", source_hash}, {"sha256", hash}};
-    auto plan = plan_change(root, candidate, catalog, &active);
+    std::ifstream input(action_scene(root, base.document), std::ios::binary);
+    if (Json::parse(input) != original_scene) {
+        throw ValidationError("E_SCENE_STALE", "/scene", "The scene changed outside the editor");
+    }
+    validate_prefabs(edited_scene, candidate.at("settings"));
+    if (edited_scene != original_scene) {
+        check_scene(root, edited_scene);
+        const auto bytes = edited_scene.dump(2) + '\n';
+        const auto hash = modules::sha256(bytes);
+        const auto path = snapshot_path(root, hash);
+        fs::create_directories(path.parent_path());
+        if (!fs::exists(path)) modules::replace_file_atomically(path, bytes);
+        candidate["settings"]["scene_snapshot"] = {{"source_sha256", source_hash}, {"sha256", hash}};
+    }
+    auto plan = plan_change(root, candidate, catalog, &base);
     validate_action_candidate(root, candidate);
     return plan;
+}
+
+Json plan_scene(const fs::path& root, const modules::Catalog& catalog,
+                std::string_view entity, std::string_view field, const Json& value)
+{
+    const auto active = snapshot_project(root);
+    if (!modules::is_action_profile(active.document.at("preset").at("id").get_ref<const std::string&>())) {
+        throw ValidationError("E_PROFILE", "/preset", "Scene edits require an action profile");
+    }
+    std::ifstream input(action_scene(root, active.document), std::ios::binary);
+    auto original = Json::parse(input);
+    auto candidate = active.document;
+    auto edited = original;
+    if (field == "create") edited = edit_scene(root, original, candidate.at("settings"), entity, field, value);
+    else edit_prefab(root, edited, candidate.at("settings"), entity, field, value);
+    return plan_draft(root, catalog, active, original, edited, std::move(candidate));
 }
 
 }

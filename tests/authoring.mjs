@@ -67,6 +67,15 @@ fail(true, ...edit(mesh, 'rotation', [0,0,0,0]));
 fail(true, ...edit(mesh, 'scale', [-1,1,1]));
 fail(true, ...edit(mesh, 'color', [0,0]));
 fail(true, ...edit(mesh, 'translation', [0,1]));
+fail('E_ENTITY_NAME', ...edit(mesh, 'name', '  '));
+fail('E_ENTITY_NAME', ...edit(mesh, 'name', 'a'.repeat(81)));
+fail('E_ENTITY_NAME', ...edit(mesh, 'name', 'a\nb'));
+const renamed = json(pathOf(command(...edit(mesh, 'name', '푸른 벽'))));
+assert.equal(entity(renamed, mesh).name, '푸른 벽');
+const actor = original.settings.combat.actors[0].id;
+const copy = entity(json(pathOf(command(...edit(actor, 'duplicate', cube)))), cube);
+assert.deepEqual(Object.keys(copy.components).sort(), ['mesh_renderer', 'transform']);
+assert.equal(copy.components.transform.translation[0], entity(original.scene, actor).components.transform.translation[0] + 1.5);
 const detached = json(pathOf(command(...edit(mesh, 'parent', null))));
 assert.deepEqual(entity(detached, mesh).components.transform.translation,
   entity(original.scene, wall).components.transform.translation);

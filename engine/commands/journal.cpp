@@ -442,14 +442,26 @@ bool matches_build_input(const Json& receipt, std::string_view digest, std::uint
         receipt_digest->get_ref<const std::string&>() == digest;
 }
 
+ProjectSnapshot read_snapshot(const Workspace& workspace)
+{
+    const auto revision = revision_of(recover(workspace));
+    return {modules::read_document(workspace.project, DocumentKind::project), revision};
+}
+
 } // namespace
 
 ProjectSnapshot snapshot_project(const fs::path& project_dir)
 {
     const Workspace workspace(project_dir);
     const ProjectLease lease(workspace);
-    const auto revision = revision_of(recover(workspace));
-    return {modules::read_document(workspace.project, DocumentKind::project), revision};
+    return read_snapshot(workspace);
+}
+
+Json with_project_snapshot(const fs::path& project_dir, const std::function<Json(const ProjectSnapshot&)>& visit)
+{
+    const Workspace workspace(project_dir);
+    const ProjectLease lease(workspace);
+    return visit(read_snapshot(workspace));
 }
 
 Json read_active_project(const fs::path& project_dir)

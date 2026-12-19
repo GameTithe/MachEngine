@@ -1,0 +1,64 @@
+string(JSON imgui_url GET "${maha_toolchain}" imgui source_url)
+string(JSON imgui_hash GET "${maha_toolchain}" imgui source_sha256)
+FetchContent_Declare(maha_imgui URL "${imgui_url}" URL_HASH "SHA256=${imgui_hash}" DOWNLOAD_EXTRACT_TIMESTAMP OFF)
+FetchContent_MakeAvailable(maha_imgui)
+set(imgui "${maha_imgui_SOURCE_DIR}")
+
+add_library(studio_imgui STATIC
+    "${imgui}/imgui.cpp" "${imgui}/imgui_draw.cpp" "${imgui}/imgui_widgets.cpp" "${imgui}/imgui_tables.cpp"
+    "${imgui}/misc/cpp/imgui_stdlib.cpp" "${imgui}/backends/imgui_impl_win32.cpp" "${imgui}/backends/imgui_impl_dx12.cpp")
+target_include_directories(studio_imgui PUBLIC "${imgui}" "${imgui}/backends" "${imgui}/misc/cpp")
+target_compile_definitions(studio_imgui PUBLIC IMGUI_DEFINE_MATH_OPERATORS)
+target_link_libraries(studio_imgui PRIVATE d3d12 dxgi d3dcompiler dwmapi)
+
+add_library(studio_viewport STATIC viewport.cpp ../player/asset_render_session.cpp)
+target_compile_definitions(studio_viewport PRIVATE MAHA_PLAYER_HAS_ANIMATION)
+target_link_libraries(studio_viewport PUBLIC studio_imgui maha_asset_ready maha_world_core maha_camera_view
+    maha_module_host MahaModule_maha_dassets MahaModule_maha_danimation maha_animation_core
+    MahaModule_maha_drender_dpbr MahaModule_maha_drender_dtoon)
+
+add_subdirectory("${PROJECT_SOURCE_DIR}/engine/save" "${CMAKE_CURRENT_BINARY_DIR}/save")
+add_library(studio_play STATIC play_session.cpp)
+target_link_libraries(studio_play PUBLIC maha_commands maha_save_slot user32)
+
+add_library(studio_compositor STATIC compositor.cpp)
+target_compile_definitions(studio_compositor PRIVATE MAHA_DEVELOPMENT_OVERLAY)
+target_link_libraries(studio_compositor PUBLIC studio_imgui MahaModule_maha_drender_ddx12
+    PRIVATE windowscodecs ole32 crypt32)
+
+add_library(studio_editor STATIC document.cpp bridge.cpp editor.cpp)
+target_compile_options(studio_editor PRIVATE /utf-8)
+target_compile_definitions(studio_editor PUBLIC "MAHA_SOURCE_ROOT=\"${PROJECT_SOURCE_DIR}\"")
+target_link_libraries(studio_editor PUBLIC studio_viewport studio_play studio_compositor advapi32)
+
+add_executable(MachStudio WIN32 main.cpp ui.cpp panels.cpp)
+target_compile_options(MachStudio PRIVATE /utf-8)
+target_compile_definitions(MachStudio PRIVATE UNICODE _UNICODE)
+target_link_libraries(MachStudio PRIVATE studio_editor shell32 dwmapi)
+set_target_properties(MachStudio PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/$<CONFIG>")
+
+if(BUILD_TESTING)
+    add_executable(studio_save_tests "${PROJECT_SOURCE_DIR}/tests/studio_save.cpp")
+    target_link_libraries(studio_save_tests PRIVATE maha_save_slot)
+    add_test(NAME studio_save COMMAND studio_save_tests)
+    if(MAHA_NODE_COMMAND)
+        add_test(NAME studio_native COMMAND "${MAHA_NODE_COMMAND}" "${PROJECT_SOURCE_DIR}/tests/studio_native.mjs"
+            "$<TARGET_FILE:MachStudio>" "$<TARGET_FILE:maha>")
+        set_tests_properties(studio_native PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE)
+    endif()
+    add_executable(studio_prefab_tests "${PROJECT_SOURCE_DIR}/tests/prefab_tests.cpp")
+    target_link_libraries(studio_prefab_tests PRIVATE maha_commands)
+    add_executable(studio_viewport_tests "${PROJECT_SOURCE_DIR}/tests/viewport_tests.cpp")
+    target_link_libraries(studio_viewport_tests PRIVATE studio_viewport maha_commands)
+    add_executable(play_session_tests "${PROJECT_SOURCE_DIR}/tests/studio_play.cpp")
+    target_link_libraries(play_session_tests PRIVATE studio_play)
+    add_test(NAME studio_authoring COMMAND "${CMAKE_COMMAND}"
+        "-DMAHA_CLI=$<TARGET_FILE:maha>" "-DMAHA_SOURCE=${PROJECT_SOURCE_DIR}"
+        "-DVIEWPORT_TESTS=$<TARGET_FILE:studio_viewport_tests>" "-DPREFAB_TESTS=$<TARGET_FILE:studio_prefab_tests>"
+        -P "${PROJECT_SOURCE_DIR}/tests/studio_authoring.cmake")
+    add_test(NAME studio_prefab_dx12 COMMAND "${CMAKE_COMMAND}"
+        "-DMAHA_CLI=$<TARGET_FILE:maha>" -P "${PROJECT_SOURCE_DIR}/tests/prefab_cli.cmake")
+    set_tests_properties(studio_prefab_dx12 PROPERTIES TIMEOUT 1200 RUN_SERIAL TRUE)
+    add_test(NAME studio_play_dx12 COMMAND play_session_tests "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(studio_play_dx12 PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
+endif()

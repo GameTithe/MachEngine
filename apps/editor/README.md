@@ -1,6 +1,8 @@
 # MachEngine 로컬 편집기
 
-Windows x64에서 Node 24와 개발용 `maha.exe`를 사용합니다. 저장소 루트의 `MachStudio.cmd`를 실행하면 `windows-development` CLI를 빌드하고 기본 브라우저에서 편집기를 엽니다. 편집기용 npm 패키지는 필요 없습니다.
+> 이 문서는 웹 편집기용입니다. 저장소 루트에서 `.\MachStudio.cmd -Web`을 실행하세요. 기본 실행은 [네이티브 MachStudio](../../README.md)입니다.
+
+Windows x64에서 Node 24와 개발용 `maha.exe`를 사용합니다. 저장소 루트에서 `MachStudio.cmd -Web`을 실행하면 `windows-development` CLI를 빌드하고 기본 브라우저에서 편집기를 엽니다. 편집기용 npm 패키지는 필요 없습니다.
 
 이미 `windows-build-test` 빌드가 있으면 저장소 루트에서 직접 시작할 수도 있습니다.
 

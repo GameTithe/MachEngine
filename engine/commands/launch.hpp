@@ -3,8 +3,15 @@
 #include "engine/commands/journal.hpp"
 
 #include <cstdint>
+#include <stop_token>
 
 namespace maha::commands {
+
+struct StudioRun {
+    void* channel;
+    std::uint64_t revision;
+    std::stop_token stop;
+};
 
 struct RunOptions {
     bool headless{};
@@ -17,6 +24,7 @@ struct RunOptions {
     std::uint64_t warmup_seconds{};
     std::filesystem::path capture;
     std::filesystem::path candidate;
+    const StudioRun* studio{};
 };
 
 modules::Json build_player(const std::filesystem::path& project, const modules::Catalog& catalog,
@@ -24,12 +32,16 @@ modules::Json build_player(const std::filesystem::path& project, const modules::
 modules::Json inspect_build(const std::filesystem::path& project, const ProjectSnapshot& active, const Json& lock);
 modules::Json run_player(const std::filesystem::path& project, const modules::Catalog& catalog,
                          const RunOptions& options = {});
+Json run_prepared(const std::filesystem::path& root, const Json& candidate, const Json& lock,
+                  const Json& receipt, const StudioRun& studio);
 void validate_action_candidate(const std::filesystem::path& project, const modules::Json& candidate);
 PreparedChange prepare_action_change(const std::filesystem::path& project, const modules::Catalog& catalog,
     const modules::Json& candidate, const modules::Json& lock, std::uint64_t next_revision,
     bool software_dx12 = false);
 modules::Json package_player(const std::filesystem::path& project, const modules::Catalog& catalog,
                              const std::filesystem::path& output, bool software_dx12 = false);
+Json ask_studio(std::string_view pipe, std::string_view prompt, std::uint64_t revision,
+                std::string_view context, std::stop_token stop);
 modules::Json ask_player(const std::filesystem::path& project, std::wstring_view prompt,
                          std::string_view request_id, bool software_dx12 = false,
                          std::wstring_view expected_revision = {});

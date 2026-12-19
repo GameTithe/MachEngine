@@ -22,6 +22,8 @@ public:
     kernel::Result<std::vector<Event>> step(std::uint64_t fixed_tick, std::span<const AttackRequest> requests = {},
         std::span<const TargetAttack> targeted = {});
     std::vector<Status> snapshot() const;
+    kernel::Result<CombatCheckpoint> checkpoint(std::span<FighterCheckpoint> fighters) const;
+    kernel::Result<void> restore(const CombatCheckpoint& state, std::span<const FighterCheckpoint> fighters);
     std::uint64_t tick() const;
     std::uint64_t rules_revision() const;
 

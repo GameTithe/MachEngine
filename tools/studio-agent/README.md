@@ -1,0 +1,101 @@
+# MachStudio의 AI 연결
+
+Node.js 24에서 실행한다. 실행 중인 Windows MachStudio의 세션 ID를 `--pipe` 또는 `MAHA_STUDIO_PIPE`로 지정한다. 영어 대소문자, 숫자와 하이픈만 허용한다. 실행 시 별도 npm 패키지가 필요하지 않다.
+
+## 상태 확인과 명령
+
+저장소 루트에서 PowerShell로 실행한다. 예시의 `12345`를 편집기에 표시된 세션 ID로 바꾼다.
+
+```powershell
+$env:MAHA_STUDIO_PIPE = '12345'
+$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$cli = 'tools/studio-agent/cli.ts'
+node $cli commands
+$state = (node $cli state | ConvertFrom-Json).result
+@{
+    expected_revision = $state.revision
+    expected_context = $state.context
+    command = @{ op = 'panel'; panel = 'inspector'; visible = $true }
+} | ConvertTo-Json -Compress | node $cli action
+```
+
+편집 명령에는 프로젝트 revision과 해당 세션의 선택·도구·초안 등이 반영된 context가 모두 필요하다. 장면과 프로필 편집은 메모리 초안을 바꾼다. `save`로 저장하며 `play`도 저장 후 시작한다. `refresh`는 수정하지 않은 프로젝트에서 사용한다. 보낸 뒤 연결이 끊기면 실행 여부가 불확실하므로 새 `state`를 확인한다. `accepted` 응답은 `state.job`에서 완료 여부를 확인한다.
+
+`state`, `commands`, `screenshot`, `action`은 모델 호출 없이 동작한다. `screenshot`은 `result.mimeType`과 `result.data`에 PNG와 base64 데이터를 반환한다. 저장 경로를 받지 않는다. 각 명령은 로컬 Windows 파이프에 UTF-8 JSON 한 줄을 보내고 응답 한 줄을 읽는다. 요청은 64 KiB, 응답은 32 MiB까지 처리한다. 실패는 종료 코드 1과 `{"ok":false,"error":{"code":"...","message":"..."}}`로 돌려준다.
+
+재생 중이거나 일시 정지한 게임에서 `quick_save`로 현재 진행 상태를 저장하고 `quick_load`로 불러온다. 경로와 슬롯 인자는 받지 않는다. `state.runtime.save`에 작업 단계, 진행 여부, 형식과 저장 시점의 틱, 마이그레이션 및 백업 사용 여부, 오류가 표시된다. 슬롯 작업 중에는 다음 요청을 보내기 전에 `busy`가 해제되고 `phase`가 바뀌었는지 확인한다. 장면과 프로필은 `save`로 저장한다.
+
+## 자연어 질문과 편집
+
+`ask`는 개발자 PC의 Codex CLI와 ChatGPT 로그인을 사용하며 실제 모델 사용량이 발생한다. `MAHA_CODEX_MODEL`과 `MAHA_CODEX_EXECUTABLE` 설정은 기존 `tools/agent`와 공유한다.
+
+```powershell
+'지금 어떤 객체가 선택돼 있고 어떤 도구가 켜져 있어?' | node $cli ask
+$state = (node $cli state | ConvertFrom-Json).result
+'선택한 상자를 빨간색으로 바꿔 줘' | node $cli ask --revision $state.revision --context $state.context
+```
+
+한 번에 한 가지 편집 또는 질문을 요청한다. 요청문은 표준 입력으로 받는다. 버전 인자를 둘 다 주면 모델을 호출하기 전에도 현재 상태와 비교한다. 모델에는 질문과 장면·패널·컨트롤·모듈·진단 등 선택한 상태 항목을 전송한다. 프로젝트에 민감한 내용이 있는지 먼저 확인한다. 스크린샷과 파이프 ID는 전송하지 않는다. 입력은 최대 4,096자, 모델에 보내는 상태는 256 KiB까지다.
+
+질문은 `answered`와 `answer`를 반환한다. 명령은 구조와 대상 ID를 검사하고 첫 조회의 버전으로 편집기에 보낸다. 기존 장면 객체를 수정하는 자연어 요청은 선택된 한 객체에만 적용할 수 있다. 사용량은 `result.provider.usage`로 확인한다. 모델 호출 뒤 실패한 경우 확인된 사용량은 `provider`에 남긴다.
+
+## 프리팹과 에셋
+
+선택 객체의 프리팹 작업은 `{"op":"prefab","action":"create","entity":"<UUID>"}` 형식을 사용한다. `action`은 `create`, `instantiate`, `reapply`, `revert`, `detach` 중 하나다. 에셋은 `state.assets`에서 확인한 ID와 현재 키를 `{"op":"asset_reimport","asset_id":"<UUID>","expected_key":"<SHA-256>"}`에 담는다. 두 명령 모두 `expected_revision`, `expected_context`와 함께 전달한다. AI는 에셋 경로를 직접 지정할 수 없다.
+
+기존 에셋을 옮겼거나 가져오기 설정을 바꿀 때는 엔진 CLI에서 프로젝트 상대 경로와 기존 ID를 지정한다.
+
+```powershell
+$db = (maha asset list --project .\MyProject --json | ConvertFrom-Json).result
+$hero = $db.assets | Where-Object source -EQ 'assets/old-hero.glb'
+maha asset reimport --project .\MyProject --id $hero.asset_id --source assets/hero.glb --variants assets/hero.variants.json --style toon --expected-key $hero.key --expected-revision $db.revision --json
+```
+
+처음 가져올 때는 `--source`만으로 ID를 발급받을 수 있다. `--id`로 다시 가져오면 생략한 설정은 이전 기록을 유지한다. `--clear-variants`는 기존 재질 설정 파일 연결을 해제한다. 이전 변환기가 설정 파일 경로를 기록하지 않았고 해시로 찾을 수 없으면 `--variants`로 지정한다. `asset list`에서 `stale`과 `reason`으로 원본·외부 텍스처·설정·변환기 변경을 확인한다. 대상 에셋만 다시 변환하므로 같은 외부 파일을 쓰는 다른 에셋은 별도로 가져온다.
+
+## Luau 근접 전투 규칙
+
+`action.*` 프로젝트의 모든 전투 캐릭터는 자신의 체력과 공격 상태를 같은 `combat_update` 함수에 전달한다. 예를 들어 ‘체력이 30 이하인 캐릭터는 근접 공격을 시작하거나 타격할 수 없게 Luau 규칙을 바꿔 줘’라고 요청할 수 있다. 피해량만 바꿀 때는 `profile` 명령을 사용한다.
+
+`ask`는 전투나 스크립트를 가리키는 표현이 있을 때 현재 규칙 원문, 편집 중인 스크립트와 타입 정보를 모델에 보낸다. 다른 요청에는 규칙의 출처와 함수 이름 등을 포함한 요약을 보낸다. 선택한 객체는 컴포넌트를 모두 유지하고 그 밖의 객체와 컨트롤, 이력은 요약한다. `state`와 MCP의 `studio_state`에는 전체 편집기 상태가 포함된다.
+
+AI는 재생과 다른 작업이 멈추고 저장할 장면이나 프로필 및 미제출 스크립트 초안이 없을 때 규칙을 교체할 수 있다. 편집기는 수정한 규칙을 프로젝트의 `settings.combat.script`에 저장한다. 원본 모듈 파일은 그대로 둔다. 직접 명령을 보낼 때는 `expected_revision`과 `expected_context`에 더해 `{"op":"script","expected_sha256":"<state.script.sha256>","source":"<전체 Luau 모듈>"}`을 전달한다. 원본 규칙으로 되돌릴 때는 `source`를 `null`로 둔다. AI와 MCP에는 파일 경로를 전달할 수 없다.
+
+엔진 CLI에서는 다음과 같이 기본 규칙을 바꾸고 후보를 적용할 수 있다. 새 `action.third_person.toon` 프로젝트를 만든 뒤 PowerShell 7에서 실행하는 예다.
+
+```powershell
+$project = '.\MyProject'
+$scriptInfo = maha script inspect --project $project --json | ConvertFrom-Json
+$gate = $scriptInfo.result.source.Replace('frame.health == 0', 'frame.health <= 30')
+Set-Content .\gate.luau -Value $gate -Encoding utf8NoBOM -NoNewline
+maha script plan --project $project --source .\gate.luau --expected-sha256 $scriptInfo.result.sha256 --output-plan .\gate.plan.json --json
+if ($LASTEXITCODE -eq 0) {
+    maha change apply --project $project --plan .\gate.plan.json --expected-revision $scriptInfo.project_revision --request-id ([guid]::NewGuid()) --json
+}
+```
+
+`script plan`은 첫 줄의 `--!strict`, 최대 8,192바이트인 소스와 원본 해시를 확인해 후보를 만든다. `--source` 대신 `--reset`을 쓰면 기본 규칙으로 복귀하는 후보가 된다. `change apply`는 실제 Player에서 타입과 외부 모듈 접근, 실행 한도와 전투 판정을 검증한다. 180틱 중 실패가 발생하면 기존 프로젝트와 실행본은 유지된다. 성공한 작업은 `history undo`로 되돌릴 계획을 만든 뒤 `change apply`로 적용할 수 있다. 180틱 이후나 다른 입력에서의 동작은 추가 플레이 테스트가 필요하다.
+
+## MCP
+
+[MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)를 지원하는 클라이언트에서 `node`를 실행 파일로 지정하고 `<저장소 절대 경로>/tools/studio-agent/mcp.ts`, `--pipe`, `<세션 ID>`를 각각 인자로 전달한다.
+
+| 도구 | 동작 |
+| --- | --- |
+| `studio_state` | 장면, 선택, UI와 작업 상태 조회 |
+| `studio_commands` | 네이티브 명령 목록 조회 |
+| `studio_screenshot` | 편집기 PNG를 이미지 블록으로 반환 |
+| `studio_action` | `action`과 동일한 버전 두 개와 명령 한 개를 검사하고 전송 |
+
+명령 구조는 `tools/list`에 포함된다. MCP 연결은 자체적으로 모델을 호출하지 않는다. 연결한 클라이언트가 프로젝트 데이터와 편집 화면을 읽고 편집 명령을 실행할 수 있으므로 신뢰하는 클라이언트만 연결한다.
+
+## 검증
+
+```powershell
+npm.cmd --prefix tools/agent ci --ignore-scripts --no-audit --no-fund
+npm.cmd --prefix tools/studio-agent run check
+npm.cmd --prefix tools/studio-agent test
+npm.cmd --prefix tools/studio-agent run test:native
+```
+
+기본 테스트는 별도 Windows 파이프 서버와 주입한 Codex 응답으로 경계 조건을 검사한다. `test:native`는 `MAHA_STUDIO_PIPE`에 지정한 실제 편집기에서 프로젝트를 열어 둔 상태로 실행한다. 선택과 패널을 바꾸지 않은 채 CLI 및 MCP 상태, 명령 목록, PNG와 만료된 context 거부를 검사한다. 두 테스트는 모델을 호출하지 않는다. 엔진의 `script_editor` CTest는 CLI와 DX12 Player로 기본 규칙, 새 규칙, 재시작, 오류 거부 뒤 기존 동작과 실행 취소를 확인한다.

@@ -1,4 +1,5 @@
 #include "engine/render/dx12_renderer.hpp"
+#include "engine/render/dx12_compositor.hpp"
 #include "engine/contracts/primitive_mesh.hpp"
 
 #define WIN32_LEAN_AND_MEAN
@@ -184,8 +185,7 @@ struct MappedReadback {
     }
 };
 
-void write_bmp(const std::filesystem::path& path, const std::byte* data, std::size_t pitch,
-               unsigned width, unsigned height)
+auto bmp_headers(unsigned width, unsigned height)
 {
     BITMAPFILEHEADER file_header{};
     BITMAPINFOHEADER info{};
@@ -199,7 +199,13 @@ void write_bmp(const std::filesystem::path& path, const std::byte* data, std::si
     file_header.bfType = 0x4D42;
     file_header.bfOffBits = sizeof(file_header) + sizeof(info);
     file_header.bfSize = file_header.bfOffBits + info.biSizeImage;
+    return std::pair{file_header, info};
+}
 
+void write_bmp(const std::filesystem::path& path, const std::byte* data, std::size_t pitch,
+               unsigned width, unsigned height)
+{
+    const auto [file_header, info] = bmp_headers(width, height);
     std::ofstream output(path, std::ios::binary | std::ios::trunc);
     if (!output) fail("E_DX12_CAPTURE", "could not open BMP destination");
     output.write(reinterpret_cast<const char*>(&file_header), sizeof(file_header));
@@ -678,12 +684,12 @@ struct Dx12Renderer::State {
         return prepared;
     }
 
-    void render(const contracts::RenderSnapshot& snapshot, bool vsync)
+    void render(const contracts::RenderSnapshot& snapshot, bool vsync, Dx12Compositor* compositor)
     {
         check_thread();
         if (metrics.suspended) return;
         if (!snapshot.mesh_draws.empty() || (styled_scene && !snapshot.draws.empty())) {
-            render_scene(snapshot, vsync);
+            render_scene(snapshot, vsync, compositor);
             return;
         }
         const auto draws = prepare(snapshot);
@@ -726,7 +732,7 @@ struct Dx12Renderer::State {
             transition(frame.back_buffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT),
         };
         commands->ResourceBarrier(2, out_of_copy);
-        submit(frame, vsync);
+        submit(frame, vsync, compositor);
         published_scene.reset();
     }
 
@@ -736,7 +742,7 @@ struct Dx12Renderer::State {
         return *scene;
     }
 
-    void render_scene(const contracts::RenderSnapshot& snapshot, bool vsync)
+    void render_scene(const contracts::RenderSnapshot& snapshot, bool vsync, Dx12Compositor* compositor)
     {
         auto& backend = scene_backend();
         backend.resize(width, height);
@@ -751,7 +757,7 @@ struct Dx12Renderer::State {
         record_start_timestamp(frame);
         backend.record(*frame.scene_resources, frame.commands.Get(), color.Get(),
             views->GetCPUDescriptorHandleForHeapStart(), frame.back_buffer.Get(), snapshot.overlay ? &*snapshot.overlay : nullptr);
-        submit(frame, vsync);
+        submit(frame, vsync, compositor);
         published_scene = PublishedScene{&frame, snapshot.tick};
         ++metrics.scene_frames;
         metrics.pipeline_generation = backend.pipeline_generation();
@@ -763,8 +769,12 @@ struct Dx12Renderer::State {
         }
     }
 
-    void submit(Frame& frame, bool vsync)
+    void submit(Frame& frame, bool vsync, Dx12Compositor* compositor)
     {
+        if (compositor) {
+            compositor->record(frame.commands.Get(), color.Get(), frame.back_buffer.Get(),
+                               static_cast<unsigned>(&frame - frames.data()));
+        }
         if (timing) {
             const auto first = first_query(frame);
             frame.commands->EndQuery(timing->queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, first + 1);
@@ -841,7 +851,8 @@ struct Dx12Renderer::State {
         return result;
     }
 
-    void capture(const std::filesystem::path& path)
+    template<class Sink>
+    void capture(Sink consume)
     {
         check_thread();
         if (!has_image) fail("E_DX12_CAPTURE", "render at least one frame before capturing");
@@ -872,7 +883,7 @@ struct Dx12Renderer::State {
         void* mapped{};
         check(readback->Map(0, &read, &mapped), "map GPU read-back", device.Get());
         map.data = static_cast<const std::byte*>(mapped);
-        write_bmp(path, map.data + layout.Offset, layout.Footprint.RowPitch, width, height);
+        consume(map.data + layout.Offset, layout.Footprint.RowPitch, width, height);
     }
 };
 
@@ -900,9 +911,17 @@ Result<void> Dx12Renderer::resize(unsigned width, unsigned height)
     return attempt(state_->stopped, [&] { state_->resize(width, height); });
 }
 
-Result<void> Dx12Renderer::draw(const contracts::RenderSnapshot& snapshot, bool vsync)
+Result<void> Dx12Renderer::initialize_compositor(Dx12Compositor& compositor)
 {
-    return attempt(state_->stopped, [&] { state_->render(snapshot, vsync); });
+    return attempt(state_->stopped, [&] {
+        state_->check_thread();
+        compositor.initialize(state_->device.Get(), state_->queue.Get(), frame_count);
+    });
+}
+
+Result<void> Dx12Renderer::draw(const contracts::RenderSnapshot& snapshot, bool vsync, Dx12Compositor* compositor)
+{
+    return attempt(state_->stopped, [&] { state_->render(snapshot, vsync, compositor); });
 }
 
 Result<void> Dx12Renderer::install_scene_pipeline(const RenderGraph& graph, std::string_view shader)
@@ -937,13 +956,52 @@ Result<SkinReadback> Dx12Renderer::readback_skin(std::uint64_t expected_tick, st
 
 Result<void> Dx12Renderer::capture_bmp(const std::filesystem::path& destination)
 {
-    auto result = attempt(state_->stopped, [&] { state_->capture(destination); });
+    auto result = attempt(state_->stopped, [&] {
+        state_->capture([&](const std::byte* data, std::size_t pitch, unsigned width, unsigned height) {
+            write_bmp(destination, data, pitch, width, height);
+        });
+    });
     if (!result && result.error().code == "E_DX12_CAPTURE") {
         const auto path = destination.u8string();
         result.error().path.assign(path.begin(), path.end());
     }
     return result;
 }
+
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+Result<Dx12Preview> Dx12Preview::capture_bmp(Dx12Renderer& renderer, std::span<std::byte> output,
+                                            unsigned max_width, unsigned max_height)
+{
+    Dx12Preview preview;
+    const auto status = attempt(renderer.state_->stopped, [&] {
+        if (!max_width || !max_height) fail("E_DX12_CAPTURE", "Empty preview bounds");
+        renderer.state_->capture([&](const std::byte* data, std::size_t pitch, unsigned width, unsigned height) {
+            const auto scale = std::min({1.0, double(max_width) / width, double(max_height) / height});
+            preview.width = std::max(1u, static_cast<unsigned>(std::round(width * scale)));
+            preview.height = std::max(1u, static_cast<unsigned>(std::round(height * scale)));
+            const auto [header, info] = bmp_headers(preview.width, preview.height);
+            if (header.bfSize > output.size()) fail("E_DX12_CAPTURE", "Preview buffer is too small");
+            std::memcpy(output.data(), &header, sizeof(header));
+            std::memcpy(output.data() + sizeof(header), &info, sizeof(info));
+            auto* pixel = output.data() + header.bfOffBits;
+            for (unsigned y = 0; y < preview.height; ++y) {
+                const auto* row = data + pitch * (y * height / preview.height);
+                for (unsigned x = 0; x < preview.width; ++x) {
+                    const auto* source = row + (x * width / preview.width) * 4;
+                    pixel[0] = source[2];
+                    pixel[1] = source[1];
+                    pixel[2] = source[0];
+                    pixel[3] = source[3];
+                    pixel += 4;
+                }
+            }
+            preview.bytes = header.bfSize;
+        });
+    });
+    if (!status) return std::unexpected(status.error());
+    return preview;
+}
+#endif
 
 Result<void> Dx12Renderer::wait_idle()
 {

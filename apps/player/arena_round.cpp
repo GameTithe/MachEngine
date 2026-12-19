@@ -1,4 +1,7 @@
 #include "apps/player/arena_round.hpp"
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+#include "engine/contracts/arena_checkpoint.hpp"
+#endif
 
 #include "engine/modules/module_host.hpp"
 #include "modules/game.rules.arena/program.hpp"
@@ -185,6 +188,37 @@ Json ArenaRound::evidence() const
 }
 
 #ifdef MAHA_DEVELOPMENT_OVERLAY
+void ArenaRound::checkpoint(arena::Checkpoint& state) const
+{
+    const auto actors = frame(false);
+    state.player = player_;
+    state.enemy = enemy_;
+    state.player_position = actors.player_position;
+    state.enemy_position = actors.enemy_position;
+    state.script = require(script_->arena_checkpoint());
+    state.enemy_state = enemy_state_;
+    state.combat = combat_.checkpoint(state.fighters);
+    if (state.script.round != state_ || state.script.tick != actors.tick ||
+        (state_ == arena::RoundState::playing && state.combat.tick != actors.tick)) {
+        throw ValidationError("E_ARENA_STATE", setting, "Gameplay systems are not at a common tick boundary");
+    }
+}
+
+void ArenaRound::restore(const arena::Checkpoint& state)
+{
+    if (state.player != player_ || state.enemy != enemy_ || state.script.tick > state.tick ||
+        state.combat.tick > state.script.tick || arena::name(state.enemy_state).empty() ||
+        (state.script.round == arena::RoundState::playing && state.combat.tick != state.script.tick)) {
+        throw ValidationError("E_ARENA_STATE", setting, "Incompatible arena IDs, phase or clocks");
+    }
+    combat_.restore(state.combat, state.fighters);
+    require(script_->restore_arena(state.script));
+    state_ = state.script.round;
+    enemy_state_ = state.enemy_state;
+    transitions_ = Json::array({{{"tick", tick()}, {"round", arena::name(state_)},
+                                {"enemy", arena::name(enemy_state_)}, {"restored", true}}});
+}
+
 contracts::RenderDebugOverlay ArenaRound::debug_overlay() const
 {
     const auto fighters = combat_.fighters();

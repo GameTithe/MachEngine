@@ -1,5 +1,8 @@
 #include "engine/commands/journal.hpp"
 #include "engine/commands/authoring.hpp"
+#include "engine/commands/assetdb.hpp"
+#include "engine/commands/combat_script.hpp"
+#include "engine/commands/prefab.hpp"
 #include "engine/contracts/melee_combat.hpp"
 #include "engine/commands/launch.hpp"
 #include "engine/commands/project.hpp"
@@ -12,7 +15,6 @@
 #include <cstdint>
 #include <iostream>
 #include <map>
-#include <set>
 #include <utility>
 #include <vector>
 
@@ -43,7 +45,8 @@ struct Arguments {
             }
             if (value == L"--json") continue;
             if (value == L"--headless" || value == L"--gpu-debug" || value == L"--reuse-native" ||
-                value == L"--debug-overlay" || value == L"--software-dx12") {
+                value == L"--debug-overlay" || value == L"--software-dx12" ||
+                value == L"--clear-variants" || value == L"--reset") {
                 if (!options.emplace(value, L"true").second) {
                     throw ValidationError("E_ARGUMENT", utf8(value), "Option is repeated");
                 }
@@ -92,38 +95,6 @@ fs::path preset_path(fs::path path)
         return fs::u8path(MAHA_SOURCE_ROOT) / "presets" / (path.native() + L".preset.json");
     }
     return path;
-}
-
-Json select_preset(const Json& active, const Json& preset)
-{
-    if (!maha::modules::is_action_profile(preset.at("id").get_ref<const std::string&>()) ||
-        active.at("target") != preset.at("target")) {
-        throw ValidationError("E_PROFILE_PRESET", "/preset", "Choose a supported action preset for the current target");
-    }
-    auto candidate = active;
-    candidate["preset"] = {{"id", preset.at("id")}, {"version", preset.at("version")}};
-    const auto& next_bindings = preset.at("bindings");
-    std::set<std::string> replaced_providers;
-    for (const auto& [slot, owner] : active.at("bindings").items()) {
-        if (next_bindings.contains(slot) && next_bindings.at(slot) != owner) {
-            replaced_providers.insert(owner.get<std::string>());
-        }
-    }
-    auto roots = preset.at("modules");
-    const auto& next_roots = preset.at("modules");
-    for (const auto& root : active.at("modules")) {
-        const auto& id = root.at("id").get_ref<const std::string&>();
-        if (!replaced_providers.contains(id) &&
-            std::ranges::none_of(next_roots, [&](const Json& target) { return target.at("id") == id; })) {
-            roots.push_back(root);
-        }
-    }
-    candidate["modules"] = std::move(roots);
-    candidate["bindings"] = next_bindings;
-    auto settings = preset.at("settings");
-    settings.update(active.at("settings"), true);
-    candidate["settings"] = std::move(settings);
-    return candidate;
 }
 
 Json describe_camera_change(const maha::commands::ProjectSnapshot& active, std::string_view setting)
@@ -213,6 +184,36 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
             });
         }
         return module;
+    }
+    if (command == L"asset" && verb == L"list") {
+        args.check(2, {L"--project"});
+        auto result = list_assets(args.required_path(L"--project"));
+        revision = result.at("revision");
+        return result;
+    }
+    if (command == L"asset" && verb == L"reimport") {
+        args.check(2, {L"--project", L"--id", L"--source", L"--style", L"--target", L"--variants",
+                       L"--clear-variants", L"--expected-key", L"--expected-revision"});
+        Json input = Json::object();
+        const auto copy = [&](std::wstring_view flag, std::string_view key) {
+            if (args.options.contains(flag)) input[key] = utf8(args.get(flag));
+        };
+        copy(L"--id", "asset_id");
+        copy(L"--source", "source");
+        copy(L"--style", "style");
+        copy(L"--target", "target");
+        copy(L"--variants", "variants");
+        copy(L"--expected-key", "expected_key");
+        if (args.options.contains(L"--clear-variants")) {
+            if (input.contains("variants")) throw ValidationError("E_ARGUMENT", "--variants", "Choose variants or clear them");
+            input["variants"] = nullptr;
+        }
+        if (args.options.contains(L"--expected-revision")) {
+            input["expected_revision"] = unsigned_argument(args.get(L"--expected-revision"), "--expected-revision");
+        }
+        auto result = reimport_asset(args.required_path(L"--project"), input);
+        revision = result.at("revision");
+        return result;
     }
     if (command == L"project" && verb == L"validate") {
         args.check(2, {L"--project"});
@@ -321,6 +322,36 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         }
         return finish_plan(std::move(plan));
     }
+    if (command == L"script" && verb == L"inspect") {
+        args.check(2, {L"--project"});
+        const auto active = snapshot_project(args.required_path(L"--project"));
+        revision = active.revision;
+        return combat_script(active.document, catalog);
+    }
+    if (command == L"script" && verb == L"plan") {
+        args.check(2, {L"--project", L"--source", L"--reset", L"--expected-sha256", L"--output-plan"});
+        const bool reset = args.options.contains(L"--reset");
+        if (reset == args.options.contains(L"--source")) {
+            throw ValidationError("E_ARGUMENT", "--source", "Choose one Luau source file or --reset");
+        }
+        const auto project = args.required_path(L"--project");
+        const auto active = snapshot_project(project);
+        auto candidate = active.document;
+        const Json expected = args.options.contains(L"--expected-sha256") ? Json(utf8(args.get(L"--expected-sha256")))
+            : combat_script(candidate, catalog).at("sha256");
+        const Json source = reset ? Json(nullptr) : Json(read_combat_script(args.required_path(L"--source")));
+        edit_combat_script(candidate, catalog, {{"op", "script"}, {"expected_sha256", expected}, {"source", source}});
+        auto plan = plan_change(project, candidate, catalog, &active);
+        validate_action_candidate(project, candidate);
+        return finish_plan(std::move(plan));
+    }
+    if (command == L"prefab" && verb == L"plan") {
+        args.check(2, {L"--project", L"--entity", L"--action", L"--value", L"--output-plan"});
+        const auto value = Json::parse(utf8(args.get(L"--value", L"null")), nullptr, false);
+        if (value.is_discarded()) throw ValidationError("E_ARGUMENT", "--value", "Expected a JSON value");
+        return finish_plan(plan_prefab(args.required_path(L"--project"), catalog,
+            utf8(args.get(L"--entity")), utf8(args.get(L"--action")), value));
+    }
     if (command == L"scene" && verb == L"plan") {
         args.check(2, {L"--project", L"--entity", L"--field", L"--value", L"--output-plan"});
         const auto value = Json::parse(utf8(args.get(L"--value")), nullptr, false);
@@ -344,7 +375,7 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         if (external) {
             candidate = read_document(args.required_path(L"--candidate"), DocumentKind::project);
         } else if (named) {
-            candidate = select_preset(active.document, read_document(preset_path(args.required_path(L"--preset")), DocumentKind::preset));
+            candidate = maha::commands::select_preset(active.document, read_document(preset_path(args.required_path(L"--preset")), DocumentKind::preset));
         }
         if (setting_requested) {
             const auto setting = args.get(L"--set");

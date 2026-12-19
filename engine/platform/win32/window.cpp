@@ -79,6 +79,17 @@ struct Window::State {
         if (!state) return DefWindowProcW(hwnd, message, wparam, lparam);
         switch (message) {
         case WM_CREATE: state->record(EventKind::opened); break;
+        case WM_LBUTTONDOWN:
+        case WM_RBUTTONDOWN:
+        case WM_MBUTTONDOWN:
+            if (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD) SetFocus(hwnd);
+            break;
+        case WM_KEYDOWN:
+            if (wparam == VK_ESCAPE && (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD)) {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                return 0;
+            }
+            break;
         case WM_SETFOCUS: state->record(EventKind::focus_gained); break;
         case WM_KILLFOCUS:
             state->mouse_delta = {};
@@ -105,7 +116,7 @@ struct Window::State {
     }
 };
 
-kernel::Result<Window> Window::create(std::wstring_view title, int width, int height, bool visible)
+kernel::Result<Window> Window::create(std::wstring_view title, int width, int height, bool visible, void* parent)
 {
     if (width <= 0 || height <= 0) {
         return std::unexpected(kernel::Diagnostic{"E_WIN32", "Window dimensions must be positive", {}});
@@ -123,8 +134,16 @@ kernel::Result<Window> Window::create(std::wstring_view title, int width, int he
 
     auto state = std::make_unique<State>();
     const std::wstring terminated_title(title);
-    if (!CreateWindowExW(0, window_class, terminated_title.c_str(), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
-                         CW_USEDEFAULT, width, height, nullptr, nullptr, instance, state.get())) {
+    const auto owner = static_cast<HWND>(parent);
+    if (owner) {
+        // The parent supplies client pixels. Mismatched DPI contexts can reset awareness across processes.
+        state->previous_dpi = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(owner));
+        if (!state->previous_dpi) return win32_error("SetThreadDpiAwarenessContext", GetLastError());
+    }
+    const DWORD style = owner ? WS_CHILD | WS_CLIPSIBLINGS : WS_OVERLAPPEDWINDOW;
+    const int origin = owner ? 0 : CW_USEDEFAULT;
+    if (!CreateWindowExW(0, window_class, terminated_title.c_str(), style, origin,
+                         origin, width, height, owner, nullptr, instance, state.get())) {
         return win32_error("CreateWindowExW", GetLastError());
     }
     if (visible) ShowWindow(state->handle, SW_SHOW);
