@@ -162,6 +162,8 @@ struct Display {
     render::Dx12Renderer renderer;
     unsigned width;
     unsigned height;
+    PendingResize resize;
+    bool presented{};
 };
 
 Display create_display(bool visible, bool debug, std::wstring_view title, [[maybe_unused]] bool benchmark, bool software_dx12,
@@ -180,19 +182,28 @@ Display create_display(bool visible, bool debug, std::wstring_view title, [[mayb
     const auto width = static_cast<unsigned>(bounds.right - bounds.left);
     const auto height = static_cast<unsigned>(bounds.bottom - bounds.top);
     auto renderer = require(render::Dx12Renderer::create(window.native_handle(), width, height, debug, {}, software_dx12));
-    return {std::move(window), std::move(renderer), width, height};
+    return {std::move(window), std::move(renderer), width, height, {}};
 }
 
-bool pump_display(Display& display)
+bool pump_display(Display& display, bool realtime)
 {
     require(display.window.pump());
     if (!display.window.open()) return false;
-    for (const auto& event : display.window.take_events()) {
-        if (event.kind == platform::EventKind::resized) {
-            const bool minimized = IsIconic(static_cast<HWND>(display.window.native_handle()));
-            display.width = minimized ? 0 : static_cast<unsigned>(event.width);
-            display.height = minimized ? 0 : static_cast<unsigned>(event.height);
-            require(display.renderer.resize(display.width, display.height));
+    const auto now = platform::monotonic_now();
+    const auto events = display.window.take_events();
+    const auto latest = std::ranges::find(events.rbegin(), events.rend(), platform::EventKind::resized,
+                                          &platform::WindowEvent::kind);
+    if (latest != events.rend()) {
+        const bool minimized = IsIconic(static_cast<HWND>(display.window.native_handle()));
+        const bool defer = realtime && display.presented && display.width && display.height;
+        display.resize.request(minimized ? 0 : latest->width, minimized ? 0 : latest->height, now, defer);
+    }
+    if (const auto target = display.resize.take(now)) {
+        const auto [width, height] = *target;
+        if (width != display.width || height != display.height) {
+            require(display.renderer.resize(width, height));
+            display.width = width;
+            display.height = height;
         }
     }
     return true;
@@ -404,8 +415,12 @@ struct CharacterSession {
             if ((GetAsyncKeyState(VK_ADD) & 0x8000) != 0) zoom_m -= 0.1;
             if ((GetAsyncKeyState(VK_SUBTRACT) & 0x8000) != 0) zoom_m += 0.1;
             POINT pixel{};
-            if (GetCursorPos(&pixel) && ScreenToClient(window, &pixel)) {
-                return record_pointer({double(pixel.x), double(pixel.y)}, width, height);
+            RECT client{};
+            if (GetCursorPos(&pixel) && ScreenToClient(window, &pixel) && GetClientRect(window, &client)
+                && client.right > 0 && client.bottom > 0) {
+                // During a live resize the displayed view still uses the previous buffer dimensions.
+                return record_pointer({double(pixel.x) * width / client.right, double(pixel.y) * height / client.bottom},
+                                      width, height);
             }
         }
 #endif
@@ -1009,7 +1024,7 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #ifdef MAHA_STUDIO_PLAYER
         if (studio && !studio->update(static_cast<HWND>(display->window.native_handle()))) break;
 #endif
-        if (display && !pump_display(*display)) {
+        if (display && !pump_display(*display, realtime)) {
             if (measured) throw ValidationError("E_BENCHMARK_INTERRUPTED", "benchmark_seconds", "Benchmark window was closed early");
             break;
         }
@@ -1180,6 +1195,7 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #endif
             // The pacer owns the deadline independently of the desktop refresh rate.
             require(display->renderer.draw(snapshot, false));
+            display->presented = true;
 #ifdef MAHA_STUDIO_PLAYER
             if (studio) studio->publish(display->renderer, snapshot, *arena_round, display->width, display->height,
                 [&](auto& state) {

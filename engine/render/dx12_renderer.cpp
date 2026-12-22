@@ -644,11 +644,8 @@ struct Dx12Renderer::State {
         if (w != width || h != height) {
             flush();
             published_scene.reset();
-            for (auto& frame : frames) {
-                frame.back_buffer.Reset();
-                frame.scene_resources.reset();
-            }
-            recycled_scene.reset();
+            // Scene buffers are extent independent. prepare() rebinds the new target descriptors.
+            for (auto& frame : frames) frame.back_buffer.Reset();
             color.Reset();
             depth.Reset();
             metrics.suspended = true;

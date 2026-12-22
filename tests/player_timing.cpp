@@ -34,6 +34,23 @@ try {
     clock.advance(25ms).value();
     close_to(clock.fraction(), .5);
 
+    runtime::PendingResize size;
+    const auto start = std::chrono::steady_clock::time_point{};
+    size.request(640, 360, start, false);
+    check(size.take(start) == std::pair{640u, 360u}, "First extent was delayed");
+    for (int i = 1; i <= 20; ++i) {
+        const auto now = start + i * 100ms;
+        size.request(640 + i, 360, now, true);
+        check(!size.take(now), "Rebuilt the swap chain mid-drag");
+    }
+    size.request(660, 360, start + 2140ms, true);
+    check(size.take(start + 2150ms) == std::pair{660u, 360u} && !size.take(start + 3s),
+          "Latest stable extent must be applied exactly once");
+    size.request(800, 600, start + 4s, true);
+    size.request(0, 0, start + 4s, true);
+    check(size.take(start + 4s) == std::pair{0u, 0u} && !size.take(start + 5s),
+          "Minimize must immediately cancel pending resize");
+
     runtime::RenderMotion motion;
     const auto actor = kernel::Uuid::generate();
     auto sample = [&](unsigned tick, double x, double alpha, double expected,
