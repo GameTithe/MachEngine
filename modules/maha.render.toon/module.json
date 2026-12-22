@@ -13,5 +13,10 @@
   "schemas": {},
   "reload": {"configuration": "session", "implementation": "rebuild", "state": "session"},
   "tests": ["T-M2-08"],
-  "implementation_status": "implemented"
+  "implementation_status": "implemented",
+  "editor": {
+    "name": "툰",
+    "role": "render.style",
+    "order": 10
+  }
 }

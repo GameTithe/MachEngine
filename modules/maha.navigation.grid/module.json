@@ -13,5 +13,17 @@
   "schemas": {},
   "reload": {"configuration": "session", "implementation": "rebuild", "state": "session"},
   "tests": ["T-M2-09"],
-  "implementation_status": "implemented"
+  "implementation_status": "implemented",
+  "editor": {
+    "fields": {
+      "navigation_enabled": {
+        "label": "길찾기",
+        "group": "게임플레이",
+        "type": "boolean",
+        "order": 40,
+        "default": true,
+        "description": "적의 경로 탐색과 추적 이동을 켜거나 끕니다. 플레이어의 이동에는 영향을 주지 않습니다."
+      }
+    }
+  }
 }

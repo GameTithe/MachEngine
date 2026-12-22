@@ -28,5 +28,63 @@
     }
   ],
   "requires": [],
-  "dependencies": []
+  "dependencies": [],
+  "editor": {
+    "fields": {
+      "rotation_speed": {
+        "label": "회전 속도",
+        "group": "카메라",
+        "type": "number",
+        "order": 20,
+        "default": 1,
+        "min": 0.1,
+        "max": 5,
+        "step": 0.01,
+        "unit": "×",
+        "description": "마우스를 움직일 때 시점이 회전하는 속도 배율입니다.",
+        "requires_any": [
+          "maha.camera.first_person",
+          "maha.camera.third_person"
+        ],
+        "disabled_reason": "1인칭과 3인칭에서만 시점을 회전할 수 있습니다."
+      },
+      "movement_mode": {
+        "label": "이동 방식",
+        "group": "조작",
+        "type": "enum",
+        "order": 10,
+        "default": "wasd",
+        "options": [
+          {
+            "value": "wasd",
+            "label": "WASD"
+          },
+          {
+            "value": "arrows",
+            "label": "방향키"
+          }
+        ],
+        "description": "플레이어를 이동할 키를 선택합니다. 회피와 공격 키는 유지됩니다."
+      },
+      "aim_mode": {
+        "label": "조준 방식",
+        "group": "조작",
+        "type": "enum",
+        "order": 20,
+        "default": "auto",
+        "options": [
+          {
+            "value": "auto",
+            "label": "카메라 기본",
+            "binding": "aim.player"
+          },
+          {
+            "value": "movement",
+            "label": "이동 방향"
+          }
+        ],
+        "description": "이동 방향으로 조준해도 멈춰 있을 때는 현재 카메라의 기본 조준을 씁니다."
+      }
+    }
+  }
 }

@@ -1,4 +1,6 @@
 #include "engine/modules/resolver.hpp"
+#include "engine/modules/parameters.hpp"
+#include "engine/modules/player_profile.hpp"
 
 #include <algorithm>
 #include <array>
@@ -201,7 +203,7 @@ public:
     {
     }
 
-    Json run()
+    Json run(bool graph_only = false)
     {
         std::map<std::string, std::string> selected;
         for (const auto& selection : project_.at("modules")) {
@@ -239,6 +241,8 @@ public:
             visit(id, visited, path, order);
         }
 
+        if (is_action_profile(profile_)) (void)detail::parameter_values(catalog_, project_, order);
+        if (graph_only) return order;
         Json modules = Json::array();
         Json packages = Json::object();
         for (const auto& id : order) {
@@ -430,6 +434,33 @@ Json resolve(const Catalog& catalog, const Json& project)
 {
     validate_document(project, DocumentKind::project, "project.maha.json");
     return Resolver(catalog, project).run();
+}
+
+Json activation_order(const Catalog& catalog, const Json& project)
+{
+    validate_document(project, DocumentKind::project, "project.maha.json");
+    return Resolver(catalog, project).run(true);
+}
+
+Json module_parameters(const Catalog& catalog, const Json& project, const Json& order)
+{
+    auto fields = detail::parameter_values(catalog, project, order);
+    for (auto& field : fields) {
+        if (field.at("type") != "module" || !field.at("enabled").get<bool>()) continue;
+        const auto& owner = field.at("owner").get_ref<const std::string&>();
+        const auto enabled = !field.at("value").get<bool>();
+        try {
+            const auto candidate = module_selection(catalog, project, owner, enabled);
+            // Probe the real graph without hashing source trees or probing selectors recursively.
+            const auto proposed = Resolver(catalog, candidate).run(true);
+            if ((std::find(proposed.begin(), proposed.end(), owner) != proposed.end()) != enabled)
+                throw ValidationError("E_MODULE_REFERENCED", owner, "This module is required by another module");
+        } catch (const ValidationError& error) {
+            field["enabled"] = false;
+            field["reason"] = error.what();
+        }
+    }
+    return fields;
 }
 
 std::string sha256(std::string_view bytes)

@@ -13,7 +13,9 @@ const root = mkdtempSync(join(process.cwd(), "studio-parity-"));
 const workspace = join(root, "Studio"), project = join(workspace, "Arena");
 const reference = join(root, "CLI", "Arena");
 const speed = 7.25;
-const speedParameter = value => ({ min: 0.01, max: 32, default: 5, unit: "m/s", value });
+function checkSpeedParameter({ min, max, default: reset, unit, value }, expected) {
+    assert.deepEqual({ min, max, reset, unit, value }, { min: 0.01, max: 32, reset: 5, unit: "m/s", value: expected });
+}
 console.log("MachStudio / CLI parity evidence", root);
 
 function run(...args) {
@@ -48,9 +50,9 @@ const manifest = join(legacy, "project.maha.json");
 const older = JSON.parse(readFileSync(manifest, "utf8"));
 delete older.settings.movement_speed;
 writeFileSync(manifest, JSON.stringify(older));
-assert.deepEqual(inspect(legacy).parameters.movement_speed, speedParameter(1));
+checkSpeedParameter(inspect(legacy).parameters.movement_speed, 1);
 const seed = inspect(reference);
-assert.deepEqual(seed.parameters.movement_speed, speedParameter(5));
+checkSpeedParameter(seed.parameters.movement_speed, 5);
 for (const raw of ["0.009", "32.01", "5m", "NaN", "Infinity", "1e999", ""]) {
     assert.throws(() => run("profile", "plan", "--project", reference, "--set", "movement_speed=" + raw),
         error => error.status === 1 && JSON.parse(error.stdout).diagnostics[0].code === "E_ARGUMENT");
@@ -166,7 +168,7 @@ try {
     }
     await command({ op: "profile", movement_speed: speed });
     disk = commit(++revision, "profile", "plan", "--set", "movement_speed=" + speed);
-    assert.deepEqual(disk.parameters.movement_speed, speedParameter(speed));
+    checkSpeedParameter(disk.parameters.movement_speed, speed);
     assert.deepEqual(disk.scene, parented);
     compareDraft(await state(), disk);
     const original = inspect(project);

@@ -19,5 +19,10 @@
   "schemas": {},
   "reload": {"configuration": "session", "implementation": "rebuild", "state": "session"},
   "tests": ["T-M2-03"],
-  "implementation_status": "implemented"
+  "implementation_status": "implemented",
+  "editor": {
+    "name": "1인칭",
+    "role": "camera.primary",
+    "order": 10
+  }
 }

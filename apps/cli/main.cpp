@@ -3,8 +3,8 @@
 #include "engine/commands/assetdb.hpp"
 #include "engine/commands/combat_script.hpp"
 #include "engine/commands/prefab.hpp"
-#include "engine/contracts/melee_combat.hpp"
 #include "engine/commands/launch.hpp"
+#include "engine/commands/module_settings.hpp"
 #include "engine/commands/movement_speed.hpp"
 #include "engine/commands/project.hpp"
 #include "engine/kernel/kernel.hpp"
@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <map>
@@ -98,13 +99,8 @@ fs::path preset_path(fs::path path)
     return path;
 }
 
-Json describe_camera_change(const maha::commands::ProjectSnapshot& active, std::string_view setting)
+Json describe_camera_change(const maha::commands::ProjectSnapshot& active, std::string_view provider)
 {
-    constexpr std::string_view prefix = "camera.primary=";
-    if (!setting.starts_with(prefix)) {
-        throw ValidationError("E_ARGUMENT", "--set", "Expected camera.primary=<module>, combat.rules.damage=<damage> or movement_speed=<m/s>");
-    }
-    const auto provider = setting.substr(prefix.size());
     const auto requirements = maha::modules::camera_binding_requirements(provider);
     if (!requirements) {
         throw ValidationError("E_CAMERA_BINDING", "/bindings/camera.primary", "Unknown camera provider: " + std::string(provider));
@@ -126,6 +122,30 @@ Json describe_camera_change(const maha::commands::ProjectSnapshot& active, std::
             {"owner_head_before", current_camera == first_person ? "hidden" : "visible"},
             {"owner_head_after", provider == first_person ? "hidden" : "visible"}}},
         {"reason", "Camera selection requires confirming its matching control, aim and character presentation. Choose an action preset."}};
+}
+
+bool enum_setting(const maha::modules::Catalog& catalog, std::string_view key)
+{
+    for (const auto& [id, package] : catalog.packages) {
+        const auto* fields = maha::modules::runtime_fields(package.manifest);
+        if (fields && fields->contains(key)) return fields->at(key).at("type") == "enum";
+    }
+    return false;
+}
+
+Json setting_value(std::string_view text)
+{
+    if (text == "true") return true;
+    if (text == "false") return false;
+
+    const auto end = text.data() + text.size();
+    std::int64_t integer{};
+    const auto whole = std::from_chars(text.data(), end, integer);
+    if (whole.ec == std::errc{} && whole.ptr == end) return integer;
+    double number{};
+    const auto decimal = std::from_chars(text.data(), end, number);
+    if (decimal.ec == std::errc{} && decimal.ptr == end && std::isfinite(number)) return number;
+    throw ValidationError("E_ARGUMENT", "--set", "Expected a number, true, false or a module option ID");
 }
 
 std::uint64_t unsigned_argument(std::wstring_view value, std::string_view option)
@@ -366,12 +386,15 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         const bool external = args.options.contains(L"--candidate");
         const bool named = args.options.contains(L"--preset");
         const bool setting_requested = args.options.contains(L"--set");
-        constexpr std::wstring_view damage_key = L"combat.rules.damage=";
-        constexpr std::wstring_view speed_key = L"movement_speed=";
-        const auto setting = args.get(L"--set");
-        if (external == (named || setting_requested) ||
-            (named && setting_requested && !setting.starts_with(damage_key) && !setting.starts_with(speed_key))) {
-            throw ValidationError("E_ARGUMENT", "/profile", "Choose --candidate, --preset, --set or a preset with damage or movement speed");
+        const auto assignment = utf8(args.get(L"--set"));
+        const std::string_view setting = assignment;
+        const auto separator = setting.find('=');
+        const auto key = setting.substr(0, separator);
+        if (external == (named || setting_requested) || (named && key == "camera.primary")) {
+            throw ValidationError("E_ARGUMENT", "/profile", "Choose --candidate, --preset, --set or a preset with one module setting");
+        }
+        if (setting_requested && (key.empty() || separator == std::string_view::npos)) {
+            throw ValidationError("E_ARGUMENT", "--set", "Expected key=value");
         }
         const auto active = snapshot_project(project);
         auto candidate = active.document;
@@ -381,29 +404,26 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
             candidate = maha::commands::select_preset(active.document, read_document(preset_path(args.required_path(L"--preset")), DocumentKind::preset));
         }
         if (setting_requested) {
-            if (setting.starts_with(damage_key)) {
-                const auto damage = unsigned_argument(setting.substr(damage_key.size()), "--set");
-                if (!is_action_profile(candidate.at("preset").at("id").get_ref<const std::string&>()) ||
-                    !candidate.at("settings").contains("combat") || damage == 0 || damage > maha::combat::maximum_damage) {
-                    throw ValidationError("E_ARGUMENT", "--set", "Choose damage from 1 to 10000 for an action profile");
-                }
-                candidate["settings"]["combat"]["rules"]["damage"] = damage;
-            } else if (setting.starts_with(speed_key)) {
-                const auto bytes = utf8(setting.substr(speed_key.size()));
-                double speed{};
-                const auto end = bytes.data() + bytes.size();
-                const auto parsed = std::from_chars(bytes.data(), end, speed);
-                if (parsed.ec != std::errc{} || parsed.ptr != end || !valid_movement_speed(speed) ||
-                    !is_scene_profile(candidate.at("preset").at("id").get_ref<const std::string&>())) {
-                    throw ValidationError("E_ARGUMENT", "--set", "Choose a movement speed from 0.01 to 32 m/s for a scene profile");
-                }
-                candidate["settings"]["movement_speed"] = speed;
-            } else {
-                auto description = describe_camera_change(active, utf8(setting));
+            const auto raw = setting.substr(separator + 1);
+            const auto& profile = candidate.at("preset").at("id").get_ref<const std::string&>();
+            if (key == "camera.primary") {
+                auto description = describe_camera_change(active, raw);
                 if (!description.is_null()) {
                     revision = active.revision;
                     return description;
                 }
+            } else if (is_action_profile(profile)) {
+                const auto name = key == "combat.rules.damage" ? "damage" : key;
+                // An enum can legitimately use "true" and "false" as option IDs.
+                const auto value = enum_setting(catalog, name) ? Json(std::string(raw)) : setting_value(raw);
+                set_module_setting(catalog, candidate, name, value);
+            } else if (key == "movement_speed" && is_scene_profile(profile)) {
+                const auto speed = setting_value(raw);
+                if (!valid_movement_speed(speed))
+                    throw ValidationError("E_ARGUMENT", "--set", "Choose a movement speed from 0.01 to 32 m/s for a scene profile");
+                candidate["settings"]["movement_speed"] = speed.get<double>();
+            } else {
+                throw ValidationError("E_ARGUMENT", "--set", "This profile does not accept the requested setting");
             }
         }
         auto result = plan_change(project, candidate, catalog, &active);

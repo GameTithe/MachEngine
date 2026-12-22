@@ -8,7 +8,6 @@ namespace maha::commands {
 
 inline constexpr double minimum_movement_speed = 0.01;
 inline constexpr double maximum_movement_speed = 32.0;
-inline constexpr double default_action_movement_speed = 5.0;
 // Older projects without this setting already launch at 1 m/s, including action projects.
 inline constexpr double fallback_movement_speed = 1.0;
 
