@@ -38,6 +38,7 @@ namespace fs = std::filesystem;
 using modules::Json;
 using modules::ValidationError;
 
+constexpr unsigned studio_player_version = 2;
 const fs::path source_root = fs::u8path(MAHA_SOURCE_ROOT);
 const fs::path cmake_exe = fs::u8path(MAHA_CMAKE_COMMAND);
 
@@ -696,6 +697,7 @@ Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const
         {"build_lock", path_text(built_lock_file)}, {"built_lock_sha256", modules::sha256(read_all(built_lock_file))},
         {"toolchain_lock_hash", toolchain_hash}
     };
+    if (target == PlayerTarget::studio) receipt["studio_player_version"] = studio_player_version;
     if (scene_profile) {
         const auto source = Json::parse(read_all(compiler.path / "player-source.json"));
         for (const auto* key : {"source_revision", "source_dirty", "static_crt"}) receipt[key] = source.at(key);
@@ -794,7 +796,9 @@ Json inspect_build(const fs::path& project, const ProjectSnapshot& active, const
         const auto player = cached_player(project);
         if (!matches_build(player, active, lock)) return nullptr;
         return {{"build_id", player.receipt.at("build_id")}, {"engine_build_id", player.receipt.at("engine_build_id")},
-                {"configuration", player.receipt.at("configuration")}, {"cmake_config", player.cmake_config}};
+                {"configuration", player.receipt.at("configuration")}, {"cmake_config", player.cmake_config},
+                {"studio_ready", player.receipt.contains("studio_player_version") &&
+                    player.receipt.at("studio_player_version") == studio_player_version}};
     } catch (const ValidationError&) {
         return nullptr;
     } catch (const Json::exception&) {

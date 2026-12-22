@@ -1,4 +1,5 @@
 #include "apps/player/primitive_session.hpp"
+#include "apps/player/frame_timing.hpp"
 #include "apps/player/asset_render_session.hpp"
 #include "apps/player/scene_style.hpp"
 #ifdef MAHA_DEVELOPMENT_OVERLAY
@@ -27,6 +28,7 @@
 #endif
 
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
+#include "apps/player/render_motion.hpp"
 #include "engine/camera/view.hpp"
 #include "engine/input/actions.hpp"
 #include "modules/maha.move.character/motor.hpp"
@@ -65,6 +67,7 @@
 #include <chrono>
 #include <cmath>
 #include <locale>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <thread>
@@ -80,6 +83,45 @@ using modules::Json;
 using modules::ValidationError;
 
 constexpr std::string_view movement_cube = "10000000-0000-4000-8000-000000000001";
+
+FrameRate player_rate()
+{
+    wchar_t value[8]{};
+    const auto length = GetEnvironmentVariableW(L"MAHA_PLAYER_FPS", value, 8);
+    return length < 8 ? FrameRate::parse({value, length}) : FrameRate{};
+}
+
+// Wait before polling input. Carry short overshoots forward without replaying missed frames.
+class FramePacer {
+    using Clock = std::chrono::steady_clock;
+    std::chrono::nanoseconds interval_;
+    Clock::time_point deadline_;
+    std::unique_ptr<void, decltype(&CloseHandle)> timer_{nullptr, CloseHandle};
+public:
+    explicit FramePacer(FrameRate rate) : interval_(rate.interval())
+    {
+        if (interval_.count()) timer_.reset(CreateWaitableTimerExW(nullptr, nullptr,
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_MODIFY_STATE | SYNCHRONIZE));
+        deadline_ = Clock::now();
+    }
+
+    void wait()
+    {
+        if (!interval_.count()) return;
+        auto now = Clock::now();
+        while (now < deadline_) {
+            LARGE_INTEGER due{};
+            due.QuadPart = -std::chrono::ceil<std::chrono::duration<long long, std::ratio<1, 10000000>>>(deadline_ - now).count();
+            if (!timer_ || !SetWaitableTimer(timer_.get(), &due, 0, nullptr, nullptr, FALSE) ||
+                WaitForSingleObject(timer_.get(), INFINITE) != WAIT_OBJECT_0) {
+                std::this_thread::sleep_until(deadline_);
+            }
+            now = Clock::now();
+        }
+        if (now - deadline_ >= interval_) deadline_ = now;
+        deadline_ += interval_;
+    }
+};
 
 template<class T>
 T require(kernel::Result<T> result)
@@ -404,6 +446,7 @@ struct CharacterSession {
         if (camera_provider == "maha.camera.third_person") {
             auto third = require(orbit.update(host, motor, actor, look, frame.tick, width, height));
             details["arm_length_m"] = third.arm_length_m;
+            camera_obstructed = third.obstruction.has_value();
             if (third.obstruction) {
                 details["obstruction"] = {{"distance_m", third.obstruction->distance},
                     {"point_m", vector_json(third.obstruction->position)}, {"normal", vector_json(third.obstruction->normal)}};
@@ -584,6 +627,8 @@ struct CharacterSession {
     std::string aim_provider;
     input::Orientation orientation;
     std::optional<camera::CameraView> camera_view;
+    RenderMotion motion;
+    bool camera_obstructed{};
 #ifdef MAHA_PLAYER_HAS_CHARACTER_PRESENTATION
     std::optional<presentation::OwnerHeadView> owner_head_view;
 #endif
@@ -937,7 +982,10 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                                  look, display->width, display->height);
     }
 #endif
+    const bool realtime = !headless && !measured;
+    const auto rate = realtime ? player_rate() : FrameRate{0};
     auto now = platform::monotonic_now();
+    FramePacer pacer(rate);
     Json captured_snapshot;
 #ifdef MAHA_DEVELOPMENT_OVERLAY
     Json benchmark_result;
@@ -946,6 +994,7 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     std::optional<contracts::RenderDebugOverlay> displayed_overlay;
 #endif
     while (stop_at == 0 || clock.ticks() < stop_at) {
+        pacer.wait();
 #ifdef MAHA_DEVELOPMENT_OVERLAY
         auto frame_started = measured ? platform::monotonic_now() : Benchmark::Clock::time_point{};
         if (benchmark && benchmark->complete(frame_started)) {
@@ -981,6 +1030,8 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
         std::uint64_t steps = 1;
 #ifdef MAHA_STUDIO_PLAYER
         if (studio && studio->resumed()) now = platform::monotonic_now();
+        if (studio && (studio->paused() || !studio->rendering() || !display->width || !display->height))
+            character->motion.reset();
         if (studio && (!studio->rendering() || !display->width || !display->height)) {
             display->window.take_relative_mouse();
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
@@ -1086,14 +1137,30 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #ifdef MAHA_PLAYER_HAS_ARENA
             if (arena_round) active_pose = arena_round->combat().render_pose(snapshot.tick);
 #endif
+#ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
+            std::optional<camera::CameraView> render_view;
+            if (character && character->camera_view) {
+                render_view = *character->camera_view;
+                bool smooth = realtime && !capture && rate.interpolate() && !character->camera_obstructed;
+#ifdef MAHA_STUDIO_PLAYER
+                if (studio && studio->paused()) smooth = false;
+#endif
+                if (smooth) {
+                    const auto feet = require(character->motor.state(character->actor)).foot_position;
+                    character->motion.apply(snapshot, *render_view, feet, clock.fraction());
+                } else {
+                    character->motion.reset();
+                }
+            }
+#endif
             std::optional<CharacterPresentationFrame> presentation_frame;
 #ifdef MAHA_PLAYER_HAS_CHARACTER_PRESENTATION
             if (presentation_state) {
                 const camera::ViewDescription* view = nullptr;
                 const presentation::OwnerHeadView* owner = nullptr;
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
-                if (character && character->camera_view) {
-                    view = &character->camera_view->description;
+                if (render_view) {
+                    view = &render_view->description;
                     if (character->owner_head_view) owner = &*character->owner_head_view;
                 }
 #endif
@@ -1103,15 +1170,16 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
             assets.append_mesh_draws(snapshot, active_pose ? &*active_pose : nullptr,
                 presentation_frame ? &*presentation_frame : nullptr);
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
-            if (character && character->camera_view) {
-                snapshot.view_projection = character->camera_view->sample.unjittered_view_projection;
-                snapshot.lighting.eye_m = character->camera_view->description.position_m;
+            if (render_view) {
+                snapshot.view_projection = render_view->sample.unjittered_view_projection;
+                snapshot.lighting.eye_m = render_view->description.position_m;
             }
 #endif
 #if defined(MAHA_DEVELOPMENT_OVERLAY) && defined(MAHA_PLAYER_HAS_ARENA)
             if (debug_overlay && arena_round) snapshot.overlay = arena_round->debug_overlay();
 #endif
-            require(display->renderer.draw(snapshot, !headless && !measured));
+            // The pacer owns the deadline independently of the desktop refresh rate.
+            require(display->renderer.draw(snapshot, false));
 #ifdef MAHA_STUDIO_PLAYER
             if (studio) studio->publish(display->renderer, snapshot, *arena_round, display->width, display->height,
                 [&](auto& state) {
@@ -1128,7 +1196,7 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
             if (snapshot.overlay) displayed_overlay = snapshot.overlay;
 #endif
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
-            if (character && character->camera_view) character->displayed_view = character->camera_view->sample;
+            if (render_view) character->displayed_view = render_view->sample;
 #endif
 #ifdef MAHA_DEVELOPMENT_OVERLAY
             if (benchmark && capture) {

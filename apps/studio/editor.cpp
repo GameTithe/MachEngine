@@ -423,7 +423,7 @@ void Editor::apply(const Json& command)
             if (op == "save" && !dirty_) return;
             const auto& build = document_.saved.at("build");
             if (op == "play" && !dirty_ && !build.is_null() && build.at("configuration") == "development" &&
-                build.at("cmake_config") == "Release") start_play();
+                build.at("cmake_config") == "Release" && build.at("studio_ready") == true) start_play();
             else start_work(op);
         } else {
             Draft next;

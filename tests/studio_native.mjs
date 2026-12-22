@@ -136,6 +136,7 @@ async function test() {
     assert.equal(onDisk.revision,1);
     assert.equal(onDisk.build.configuration,"development");
     assert.equal(onDisk.build.cmake_config,"Release");
+    assert.equal(onDisk.build.studio_ready,true);
     assert.deepEqual(entity(onDisk,cube).components,entity(draft,cube).components);
     assert.deepEqual(entity(onDisk,instance).components,entity(draft,instance).components);
     assert.equal(entity(onDisk,cube).name,"저장할 상자");
