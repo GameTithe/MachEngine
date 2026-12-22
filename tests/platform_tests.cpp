@@ -15,6 +15,20 @@ void check(bool value, const char* message)
     if (!value) throw std::runtime_error(message);
 }
 
+namespace {
+unsigned cursor_queries{};
+WNDPROC original_proc{};
+
+LRESULT CALLBACK track_cursor(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+    if (msg == WM_SETCURSOR) {
+        ++cursor_queries;
+        return TRUE;
+    }
+    return CallWindowProcW(original_proc, hwnd, msg, wparam, lparam);
+}
+}
+
 int main()
 try {
     using namespace std::chrono_literals;
@@ -45,6 +59,19 @@ try {
         "Relative mouse registration did not target the foreground window");
     const auto initial_mouse = first.take_relative_mouse();
     check(initial_mouse.x == 0 && initial_mouse.y == 0, "Registration produced a mouse delta");
+    {
+        auto child = Window::create(L"Embedded player", 160, 120, false, first_handle).value();
+        const auto hwnd = static_cast<HWND>(child.native_handle());
+        original_proc = reinterpret_cast<WNDPROC>(
+            SetWindowLongPtrW(first_handle, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&track_cursor)));
+        check(original_proc != nullptr, "Could not track editor cursor queries");
+        const auto cursor = GetCursor();
+        const auto handled = SendMessageW(hwnd, WM_SETCURSOR, reinterpret_cast<WPARAM>(hwnd),
+                                          MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+        SetCursor(cursor);
+        SetWindowLongPtrW(first_handle, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(original_proc));
+        check(handled && cursor_queries == 0, "Embedded mouse look synchronously queried its editor");
+    }
     SetFocus(first_handle);
     check(GetFocus() == first_handle, "Win32 failed to focus the first window");
     SetFocus(static_cast<HWND>(second.native_handle()));

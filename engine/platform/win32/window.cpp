@@ -95,6 +95,14 @@ struct Window::State {
             state->mouse_delta = {};
             state->record(EventKind::focus_lost);
             break;
+        case WM_SETCURSOR:
+            // DefWindowProc synchronously asks the Studio process on every pointer move.
+            if (LOWORD(lparam) == HTCLIENT && reinterpret_cast<HWND>(wparam) == hwnd &&
+                (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD)) {
+                SetCursor(reinterpret_cast<HCURSOR>(GetClassLongPtrW(hwnd, GCLP_HCURSOR)));
+                return TRUE;
+            }
+            break;
         case WM_INPUT:
             if (state->raw_mouse_enabled && GetFocus() == hwnd && GET_RAWINPUT_CODE_WPARAM(wparam) == RIM_INPUT) {
                 state->read_mouse(lparam);
