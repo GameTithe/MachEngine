@@ -393,6 +393,26 @@ void verify_scene_graph()
     checked(renderer.install_scene_pipeline(graph, {}));
     require(renderer.stats().pipeline_generation == serial + 1, "Valid pipeline did not replace active scene generation");
 
+    // Cycle through both in-flight frames and the spare slot before checking the result.
+    const auto render_repeated = [&](const RenderSnapshot& view) {
+        for (unsigned i = 0; i < 4; ++i) checked(renderer.draw(view, false));
+        checked(renderer.capture_bmp("dx12-asset-reused.bmp"));
+        return read_bmp("dx12-asset-reused.bmp", width, height);
+    };
+    require(render_repeated(snapshot).pixels == before.pixels, "Recycled scene resources changed the output");
+    auto smaller = snapshot;
+    smaller.mesh_draws.pop_back();
+    auto replacement = std::make_shared<maha::contracts::RenderAsset>(*smaller.mesh_draws.front().asset);
+    for (auto& mip : replacement->textures.front().mips) {
+        for (std::size_t i = 0; i < mip.rgba.size(); i += 4) std::swap(mip.rgba[i], mip.rgba[i + 2]);
+    }
+    smaller.mesh_draws.front().asset = replacement;
+    const auto replaced = render_repeated(smaller);
+    require(std::ranges::count_if(replaced.pixels, [](Rgb pixel) {
+        return pixel[0] < 10 && pixel[1] < 10 && pixel[2] > 80;
+    }) > 100, "Replacement asset with the same content ID retained a stale texture");
+    require(render_repeated(snapshot).pixels == before.pixels, "Restoring a skinned draw reused stale resources");
+
     for (unsigned i = 0; i < 3; ++i) {
         checked(renderer.resize(0, 0));
         const auto frames = renderer.stats().submitted_frames;
@@ -413,7 +433,7 @@ void verify_scene_graph()
     const auto stats = renderer.stats();
     const auto errors = renderer.validation_errors();
     if (!errors.empty()) throw std::runtime_error(errors.front().message);
-    require(stats.scene_frames == 8 && stats.skinned_draws == 8 && stats.resize_count == 3 && stats.debug_layer
+    require(stats.scene_frames == 20 && stats.skinned_draws == 16 && stats.resize_count == 3 && stats.debug_layer
         && stats.completed_fence == stats.signaled_fences, "Scene submission, resize or fence evidence is incomplete");
     std::cout << stats.adapter << ", scene_frames=" << stats.scene_frames << ", skinned_draws=" << stats.skinned_draws
               << ", resizes=" << stats.resize_count << ", ERROR/CORRUPTION=" << errors.size()

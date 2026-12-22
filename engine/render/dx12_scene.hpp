@@ -24,7 +24,7 @@ public:
     ~Dx12Scene();
     void resize(unsigned width, unsigned height);
     void install(const RenderGraph& graph, std::string_view shader, SceneStyleShaders style = {});
-    std::shared_ptr<Work> prepare(const contracts::RenderSnapshot& snapshot);
+    std::shared_ptr<Work> prepare(const contracts::RenderSnapshot& snapshot, std::shared_ptr<Work> recycled);
     void record(const Work& work, ID3D12GraphicsCommandList* commands, ID3D12Resource* sdr,
                 D3D12_CPU_DESCRIPTOR_HANDLE sdr_view, ID3D12Resource* swap_buffer,
                 const contracts::RenderDebugOverlay* overlay);

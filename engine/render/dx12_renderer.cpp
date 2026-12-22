@@ -282,6 +282,8 @@ struct Dx12Renderer::State {
     std::unique_ptr<Dx12Scene> scene;
     bool styled_scene{};
     std::optional<PublishedScene> published_scene;
+    // Retire a slot only after its fence. A rejected candidate must leave the published skin readable.
+    std::shared_ptr<Dx12Scene::Work> recycled_scene;
     std::optional<SkinTransfer> pending_skin_transfer;
     std::optional<Timing> timing;
     std::optional<std::string> driver;
@@ -646,6 +648,7 @@ struct Dx12Renderer::State {
                 frame.back_buffer.Reset();
                 frame.scene_resources.reset();
             }
+            recycled_scene.reset();
             color.Reset();
             depth.Reset();
             metrics.suspended = true;
@@ -746,12 +749,12 @@ struct Dx12Renderer::State {
     {
         auto& backend = scene_backend();
         backend.resize(width, height);
-        auto work = backend.prepare(snapshot);
+        auto work = backend.prepare(snapshot, std::move(recycled_scene));
         auto& frame = frames[swap_chain->GetCurrentBackBufferIndex()];
         wait(frame.fence);
         collect_timing(frame);
         if (frame.fence) ++metrics.allocator_reuses;
-        frame.scene_resources = std::move(work);
+        recycled_scene = std::exchange(frame.scene_resources, std::move(work));
         check(frame.allocator->Reset(), "reset scene allocator", device.Get());
         check(frame.commands->Reset(frame.allocator.Get(), nullptr), "reset scene command list", device.Get());
         record_start_timestamp(frame);
