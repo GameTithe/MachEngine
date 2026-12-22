@@ -1,6 +1,7 @@
 #include "document.hpp"
 
 #include "engine/commands/launch.hpp"
+#include "engine/commands/movement_speed.hpp"
 #include "engine/commands/assetdb.hpp"
 #include "engine/commands/combat_script.hpp"
 #include "engine/commands/project.hpp"
@@ -75,7 +76,13 @@ void Draft::change(const fs::path& root, const modules::Catalog& catalog, const 
                 throw ValidationError("E_ARGUMENT", "", "Damage must be an integer from 1 to 10000");
             project["settings"]["combat"]["rules"]["damage"] = value;
         }
-        modules::resolve(catalog, project);
+        if (command.contains("movement_speed")) {
+            const auto& value = command.at("movement_speed");
+            if (!commands::valid_movement_speed(value))
+                throw ValidationError("E_ARGUMENT", "/settings/movement_speed", "Expected a speed from 0.01 to 32 m/s");
+            project["settings"]["movement_speed"] = value;
+        }
+        activation_order = modules::resolve(catalog, project).at("activation_order");
         label = "게임 설정 변경";
         return;
     }
@@ -115,7 +122,7 @@ Document Document::load(const fs::path& root, const modules::Catalog& catalog, s
         throw ValidationError("E_STALE_REVISION", "", "Project changed while opening it");
     const auto& scene = saved.at("scene");
     if (!find_entity(scene, selected)) selected.clear();
-    doc.current = {doc.base.document, scene, std::move(selected), "저장한 장면"};
+    doc.current = {doc.base.document, scene, std::move(selected), "저장한 장면", saved.at("lock").at("activation_order")};
     return doc;
 }
 

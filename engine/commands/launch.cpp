@@ -1,4 +1,5 @@
 #include "engine/commands/launch.hpp"
+#include "engine/commands/movement_speed.hpp"
 #include "engine/commands/prefab.hpp"
 #include "engine/commands/authoring.hpp"
 
@@ -21,7 +22,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cmath>
 #include <cstddef>
 #include <fstream>
 #include <iostream>
@@ -436,14 +436,7 @@ Json primitive_request(const fs::path& root, const ProjectSnapshot& project, con
     if (modules::is_action_profile(profile) && (!settings.contains("arena") || !settings.at("arena").is_object())) {
         throw ValidationError("E_ARENA_CONFIG", "/settings/arena", "An action profile requires arena settings");
     }
-    const auto configured_speed = settings.value("movement_speed", Json(1.0));
-    if (!configured_speed.is_number()) {
-        throw ValidationError("E_SETTINGS", "/settings/movement_speed", "Expected a number");
-    }
-    const auto speed = configured_speed.get<double>();
-    if (!std::isfinite(speed) || speed < 0.01 || speed > 32.0) {
-        throw ValidationError("E_SETTINGS", "/settings/movement_speed", "Expected a number from 0.01 to 32");
-    }
+    const auto speed = configured_movement_speed(settings);
     Json request{{"scene", path_text(scene)}, {"asset_project", path_text(root)},
                  {"revision", project.revision}, {"movement_speed", speed},
                  {"ticks", options.ticks}, {"headless", options.headless}, {"gpu_debug", options.gpu_debug}};

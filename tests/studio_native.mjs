@@ -192,13 +192,15 @@ async function test() {
     await assert.rejects(command({op:"scene",entity:cube,field:"delete",value:true}),{code:"E_BUSY"});
     await command({op:"panel",panel:"modules",visible:true});
     await until(s=>s.panels.modules.visible && s.controls.some(c=>c.id==="action.top_down.pbr"));
-    const switched = await job({op:"profile",preset:"action.top_down.pbr",damage:17});
+    const switched = await job({op:"profile",preset:"action.top_down.pbr",damage:17,movement_speed:7.25});
     assert.equal(switched.runtime.reload.phase,"applied");
     assert.equal(switched.mode,"paused");
     assert.notEqual(switched.runtime.pid,advanced.runtime.pid);
     assert.equal(switched.runtime.tick,advanced.runtime.tick);
     assert.equal(switched.runtime.player_hp,advanced.runtime.player_hp);
     assert.equal(switched.runtime.damage,17);
+    assert.equal(switched.parameters.movement_speed.value,7.25);
+    assert.equal(inspect().settings.movement_speed,7.25);
     assert.equal(switched.revision,2);
     await capture("reload");
     save("reload",switched);
@@ -213,9 +215,11 @@ async function test() {
     assert.equal(stopped.renderer.errors,0);
     const undone = await job({op:"undo"});
     assert.equal(undone.preset,start.preset);
+    assert.equal(undone.parameters.movement_speed.value,start.parameters.movement_speed.value);
     assert.equal(undone.revision,3);
     const redone = await job({op:"redo"});
     assert.equal(redone.preset,"action.top_down.pbr");
+    assert.equal(redone.parameters.movement_speed.value,7.25);
     assert.equal(redone.revision,4);
     assert.equal(redone.history.can_redo,false);
     assert.equal(redone.renderer.errors,0);

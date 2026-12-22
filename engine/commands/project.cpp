@@ -4,6 +4,7 @@
 
 #include "engine/commands/journal.hpp"
 #include "engine/commands/launch.hpp"
+#include "engine/commands/movement_speed.hpp"
 #include "engine/kernel/kernel.hpp"
 #include "engine/modules/player_profile.hpp"
 #include "engine/modules/resolver.hpp"
@@ -228,6 +229,20 @@ Json inspect_project(const fs::path& root, const modules::Catalog& catalog)
         }
     }
     Json result{{"installed", std::move(installed)}, {"presets", std::move(presets)}, {"unavailable", std::move(unavailable)}};
+    result["labels"] = {
+        {"camera.primary", "주 카메라"}, {"control.player", "플레이어 조작"}, {"aim.player", "조준"},
+        {"movement.player", "이동"}, {"render.style", "화풍"}, {"rules.main", "게임 규칙"},
+        {"maha.camera.first_person", "1인칭"}, {"maha.camera.third_person", "3인칭"}, {"maha.camera.top_down", "탑다운"},
+        {"maha.control.look", "WASD · 시선 회전"}, {"maha.control.orbit", "WASD · 카메라 회전"},
+        {"maha.control.top_down", "WASD · 평면 이동"}, {"maha.aim.camera_ray", "화면 중앙"},
+        {"maha.aim.cursor_ground", "지면 위 마우스 커서"}, {"maha.move.character", "캐릭터 모터"},
+        {"maha.render.toon", "툰"}, {"maha.render.pbr", "물리 기반 렌더링 (PBR)"}, {"game.rules.arena", "아레나"},
+        {"maha.navigation.grid", "격자 경로 탐색"}, {"maha.physics.jolt", "물리 (Jolt)"},
+        {"maha.presentation.character", "캐릭터 표시"}, {"maha.combat.melee", "근접 전투"},
+        {"maha.input", "입력"}, {"maha.animation", "애니메이션"}, {"maha.assets", "에셋"},
+        {"maha.world", "월드"}, {"maha.script.luau", "Luau 스크립트"}, {"maha.render.dx12", "DirectX 12"},
+        {"maha.render.core", "렌더링 기반"}, {"maha.ai.basic", "기본 적 행동"},
+        {"movement_speed", "이동 속도"}, {"damage", "공격력"}};
     if (root.empty()) return result;
 
     const auto active = snapshot_project(root);
@@ -237,6 +252,12 @@ Json inspect_project(const fs::path& root, const modules::Catalog& catalog)
     result.update({{"revision", active.revision}, {"project_id", project.at("project_id")}, {"name", project.at("name")},
                    {"preset", profile}, {"bindings", project.at("bindings")}, {"settings", settings},
                    {"lock", modules::resolve(catalog, project)}, {"target", project.at("target")}});
+    if (modules::is_scene_profile(profile)) {
+        result["parameters"]["movement_speed"] = {
+            {"min", minimum_movement_speed}, {"max", maximum_movement_speed},
+            {"default", modules::is_action_profile(profile) ? default_action_movement_speed : fallback_movement_speed},
+            {"value", configured_movement_speed(settings)}, {"unit", "m/s"}};
+    }
     if (modules::is_action_profile(profile)) {
         validate_action_candidate(root, project);
         std::ifstream input(action_scene(root, project), std::ios::binary);

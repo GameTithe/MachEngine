@@ -1,6 +1,7 @@
 #include "editor.hpp"
 
 #include "engine/commands/launch.hpp"
+#include "engine/commands/movement_speed.hpp"
 #include "engine/commands/assetdb.hpp"
 #include "engine/commands/combat_script.hpp"
 #include "engine/commands/project.hpp"
@@ -56,7 +57,7 @@ Json command_list()
         {"script", "Validate and replace the active combat Luau source on a clean stopped project. Supply expected_sha256 and source or null to reset."},
         {"asset_reimport", "Use a listed asset_id and its expected_key to cook and validate again"},
         {"prefab", "Create, instantiate, reapply, revert or detach by entity UUID and action"},
-        {"profile", "Set preset and/or integer damage in [1,10000]"},
+        {"profile", "Set preset, integer damage [1,10000] or movement_speed [0.01,32] m/s"},
         {"tool", "Choose select, move, rotate or scale"}, {"panel", "Set panel by id and visible boolean"},
         {"grid", "Set enabled boolean"}, {"snap", "Set enabled boolean"},
         {"camera", "Set editor camera value with target XYZ, yaw_deg, pitch_deg, distance_m"},
@@ -79,8 +80,8 @@ void validate_shape(const Json& command)
                 std::ranges::all_of(fields, [&](auto key) { return command.contains(key); }));
     };
     if (op == "profile") {
-        require((command.contains("preset") || command.contains("damage")) &&
-                command.size() == 1 + command.contains("preset") + command.contains("damage"));
+        const auto fields = command.contains("preset") + command.contains("damage") + command.contains("movement_speed");
+        require(fields && command.size() == 1u + fields);
     } else if (op == "script") {
         exact({"expected_sha256","source"});
     } else if (op == "asset_reimport") {
@@ -196,6 +197,12 @@ int Editor::damage() const
         document_.saved.at("parameters").at("damage").at("default").get<int>());
 }
 
+void Editor::sync_settings()
+{
+    damage_edit_ = damage();
+    speed_edit_ = commands::configured_movement_speed(draft().project.at("settings"));
+}
+
 void Editor::log(std::string message, std::string code)
 {
     auto stamp = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
@@ -205,6 +212,7 @@ void Editor::log(std::string message, std::string code)
 
 void Editor::fail(const std::exception& e)
 {
+    sync_settings();
     log(describe(e), error_code(e));
     viewport_.cancel_preview();
     editing_id_.clear();
@@ -248,7 +256,7 @@ void Editor::install(Document next)
     dirty_ = document_.dirty();
     script_text_ = document_.saved.at("script").at("source").get<std::string>();
     script_changed_ = false;
-    damage_edit_ = damage();
+    sync_settings();
     touch();
 }
 
@@ -450,7 +458,7 @@ void Editor::apply(const Json& command)
             document_.accept(std::move(next), op);
             dirty_ = document_.dirty();
             ++edit_revision_;
-            damage_edit_ = damage();
+            sync_settings();
             log((op == "undo" ? "실행 취소  /  " : op == "redo" ? "다시 실행  /  " : "") + draft().label);
         }
     }
@@ -482,6 +490,7 @@ Json Editor::state() const
     }
     auto params = document_.saved.at("parameters");
     params["damage"]["value"] = damage();
+    params["movement_speed"]["value"] = commands::configured_movement_speed(draft().project.at("settings"));
     auto runtime = runtime_;
     runtime.erase("run_log");
     runtime.erase("run_diagnostics");
@@ -502,7 +511,8 @@ Json Editor::state() const
         {"viewport", viewport_.state(true)}, {"camera", view_state_.at("camera")}, {"tool", tool_},
         {"grid", viewport_.grid}, {"snap", viewport_.snap}, {"parameters", params},
         {"modules", {{"bindings", project.at("bindings")}, {"roots", project.at("modules")},
-            {"presets", document_.saved.at("presets")}, {"installed", document_.saved.at("installed")}}},
+            {"presets", document_.saved.at("presets")}, {"installed", document_.saved.at("installed")},
+            {"activation_order", draft().activation_order}, {"unavailable", document_.saved.at("unavailable")}}},
         {"assets",document_.saved.at("assets")},
         {"script",document_.saved.at("script")},{"script_draft",script_changed_ ? Json(script_text_) : Json(nullptr)},
         {"mode", runtime_.at("mode")}, {"runtime", std::move(runtime)}, {"history", std::move(history)},

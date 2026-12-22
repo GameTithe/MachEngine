@@ -264,6 +264,7 @@ void Editor::toolbar()
         if (ImGui::BeginPopup("project-menu")) {
             const bool available = can_edit() && !dirty_ && !assistant_.valid();
             if (ImGui::MenuItem("새 프로젝트", "Ctrl+N", false, available)) pending_new_ = true;
+            if (ImGui::MenuItem("프로젝트 설정", "Ctrl+,")) submit({{"op","panel"},{"panel","modules"},{"visible",true}});
             if (ImGui::MenuItem("디스크에서 다시 읽기", "Ctrl+Shift+R", false, available)) submit({{"op","refresh"}});
             if (dirty_) tint(amber,"전환하기 전에 저장하세요.");
             ImGui::SeparatorText("프로젝트");
@@ -311,7 +312,7 @@ void Editor::toolbar()
             ImGui::SameLine(width - (show_profile ? 256.f : 92.f)*s);
             if (show_profile) {
                 button("profile",profile.c_str(),Glyph::camera,true,{{"op","panel"},{"panel","modules"},{"visible",true}},
-                       false,154,"모듈 조합 편집");
+                       false,154,"프로젝트 설정  Ctrl+,");
                 ImGui::SameLine(0,10*s);
             }
             button("build","빌드",Glyph::build,can_edit(),{{"op","build"}},false,78,"개발용 Player 빌드");
@@ -404,6 +405,7 @@ void Editor::shortcuts()
 {
     if (ImGui::GetIO().WantTextInput || modifying_ || popup() || ImGui::IsAnyItemActive()) return;
     const auto pressed = [](ImGuiKeyChord chord) { return ImGui::IsKeyChordPressed(chord); };
+    if (pressed(ImGuiMod_Ctrl | ImGuiKey_Comma)) submit({{"op","panel"},{"panel","modules"},{"visible",true}});
     if (play_.active()) {
         if (busy()) return;
         if (pressed(ImGuiMod_Shift | ImGuiKey_F5)) submit({{"op","stop"}});
@@ -435,38 +437,7 @@ void Editor::dialog()
 {
     current_panel_ = "modal";
     auto center = ImGui::GetMainViewport()->GetCenter();
-    if (pending_new_) {
-        ImGui::OpenPopup("새 프로젝트");
-        new_name_.clear();
-        new_error_.clear();
-        pending_new_ = false;
-    }
-    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, {.5f,.5f});
-    if (ImGui::BeginPopupModal("새 프로젝트", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        strong(theme_, "Windows  ·  DirectX 12");
-        ImGui::TextDisabled("작업 폴더    %s", utf8(workspace_).c_str());
-        ImGui::SetNextItemWidth(385*theme_.scale);
-        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        ImGui::InputTextWithHint("##name","프로젝트 이름",&new_name_);
-        record("project.name", "프로젝트 이름",true,{},new_name_,"text");
-        ImGui::SeparatorText("카메라와 렌더링");
-        for (const auto& preset : document_.saved.at("presets")) {
-            const auto item = preset.at("id").get<std::string>();
-            if (ImGui::RadioButton(profile_label(item).c_str(), item == new_preset_)) new_preset_ = item;
-            record("project." + item, item,true,{},item == new_preset_,"radio");
-        }
-        const bool valid = !new_name_.empty() && new_name_.size() <= 120 &&
-            new_name_.find_first_of("\\/:?*|\"<>") == std::string::npos &&
-            !new_name_.ends_with(".") && !new_name_.ends_with(" ") && !fs::exists(workspace_ / fs::u8path(new_name_));
-        if (!valid && !new_name_.empty()) tint(amber,"다른 폴더 이름을 입력하세요.");
-        if (button("project.create","프로젝트 만들기", Glyph::plus, valid && can_edit() && !dirty_,{},true)) {
-            start_work("create", workspace_ / fs::u8path(new_name_), new_preset_);
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (button("project.cancel","취소",Glyph::none)) ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
-    }
+    project_setup();
     if (close_requested_) {
         ImGui::OpenPopup("MachStudio 종료");
         close_requested_ = false;

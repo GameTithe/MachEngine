@@ -15,6 +15,7 @@ const Json* find_entity(const Json& scene, std::string_view id);
 struct Draft {
     Json project, scene;
     std::string selected, label;
+    Json activation_order;
     bool same_data(const Draft& other) const;
     void change(const fs::path& root, const modules::Catalog& catalog, const Json& command);
 };

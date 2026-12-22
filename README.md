@@ -9,10 +9,16 @@ Windows x64, Visual Studio C++ 데스크톱 개발 도구, CMake와 Windows SDK�
 1. 처음에는 `out/projects/Arena`가 열립니다. 장기 프로젝트에는 `.\MachStudio.cmd -Workspace D:\Games`처럼 빌드 폴더 밖의 경로를 지정하세요.
 2. **계층 구조** 또는 **장면**에서 객체를 선택하세요. **큐브 추가**로 만든 객체를 Q/W/E/R로 선택·이동·회전·크기 조절하고 **인스펙터**에서 이름과 색을 바꿀 수 있습니다. F로 선택한 객체를 화면에 맞춥니다.
 3. Ctrl+Z와 Ctrl+Y로 편집을 취소하거나 다시 적용합니다. Ctrl+S로 저장하면 후보를 실제 Player에서 검증합니다. 첫 빌드는 몇 분 걸릴 수 있습니다.
-4. F5로 플레이하고 F6으로 멈춘 뒤 F7로 한 틱씩 진행합니다. **게임 저장**과 **불러오기**는 진행 상태에 적용됩니다. **모듈**에서 시점과 스타일을 조합하거나 공용 피해량을 편집합니다.
+4. F5로 플레이하고 F6으로 멈춘 뒤 F7로 한 틱씩 진행합니다. **게임 저장**과 **불러오기**는 진행 상태에 적용됩니다. Shift+F5로 플레이를 종료합니다.
 5. 로그인한 Codex에 **AI 어시스턴트**에서 “선택된 객체와 위치를 알려 줘”라고 요청할 수 있습니다. 계정 사용량이 발생합니다. 수동 편집과 플레이에는 Codex가 필요 없습니다.
 
 [AI 명령과 MCP 연결](tools/studio-agent/README.md) · [실행 상태 이전과 저장](apps/studio/PLAY_MODE.md) · [기존 웹 편집기](apps/editor/README.md)
+
+### 새 프로젝트와 설정
+
+- **Ctrl+N**으로 새 아레나를 만듭니다. 이름을 입력하고 1인칭·3인칭·탑다운과 툰·PBR을 조합하세요. 카메라에 맞는 조작과 조준이 자동으로 연결됩니다. 탑다운은 WASD로 이동하고 마우스 커서로 지면을 조준합니다.
+- **Ctrl+,** 또는 우측 상단 카메라 버튼으로 **프로젝트 설정**을 엽니다. 프리셋에 마우스를 올리면 변경될 항목이 표시됩니다. 아래 목록에서 모듈 이름과 ID를 검색하고 설치 여부, 활성화 순서와 역할을 확인할 수 있습니다.
+- 이동 속도와 공격력은 드래그하거나 Ctrl+클릭으로 입력합니다. 기본값 버튼으로 항목별로 복원합니다. 플레이 중 변경하면 후보 Player를 검증한 뒤 같은 라운드를 이어갑니다. **DX12 실행 확인**은 현재 리비전의 Player에서 실제 프레임이 제출된 동안 표시됩니다.
 
 `-ResetLayout`으로 패널 배치를 초기화하고 `-BuildOnly`로 실행 없이 빌드합니다. 웹 편집기는 `.\MachStudio.cmd -Web`으로 실행합니다. `-SoftwareDx12`와 `-NoBrowser`도 웹 편집기를 사용합니다.
 
@@ -20,7 +26,7 @@ Windows x64, Visual Studio C++ 데스크톱 개발 도구, CMake와 Windows SDK�
 
 ```powershell
 .\MachStudio.cmd -BuildOnly
-$maha = 'out/build/windows-development/Debug/maha.exe'
+$maha = 'out/build/windows-development/Release/maha.exe'
 $game = 'out/projects/MyArenaDemo'
 & $maha project inspect
 & $maha project create $game --preset action.third_person.pbr --target windows-x64
@@ -31,7 +37,7 @@ $game = 'out/projects/MyArenaDemo'
 & $maha history list --project $game
 ```
 
-`project inspect`는 로컬에서 해석 가능한 프리셋과 제외 사유를 돌려줍니다. 프로젝트를 지정하면 현재 바인딩, 의존성 순서, 장면, 설정 범위와 이력을 함께 읽습니다. `build`가 null이면 현재 리비전과 일치하는 빌드를 찾지 못한 상태입니다. 실제 프레임은 `run --capture`로 확인하세요.
+`project inspect`는 로컬에서 해석 가능한 프리셋과 제외 사유를 돌려줍니다. 프로젝트를 지정하면 현재 바인딩, 의존성 순서, 장면, 설정 범위와 이력을 함께 읽습니다. 이동 속도는 위 계획의 `--set`에 `movement_speed=7.25`처럼 0.01~32 m/s 사이의 값을 지정합니다. `build`가 null이면 현재 리비전과 일치하는 빌드를 찾지 못한 상태입니다. 실제 프레임은 `run --capture`로 확인하세요.
 
 ```powershell
 $id = [guid]::NewGuid().ToString()

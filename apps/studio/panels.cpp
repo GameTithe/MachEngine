@@ -563,61 +563,6 @@ void Editor::assets()
     if (split) ImGui::EndChild();
 }
 
-void Editor::modules_panel()
-{
-    const auto s = theme_.scale;
-    const auto profile = draft().project.at("preset").at("id").get<std::string>();
-    const auto& bindings = draft().project.at("bindings");
-    const auto& presets = document_.saved.at("presets");
-    strong(theme_,"카메라와 렌더링");
-    ImGui::SameLine();
-    tint(muted,std::format("   /   {}개 설치됨",document_.saved.at("installed").size()));
-    if (play_.active()) {
-        tint(amber, "플레이 중에는 선택한 설정을 검증하고 현재 라운드를 이어서 실행합니다.");
-        ImGui::SetNextItemWidth(155*s);
-        ImGui::BeginDisabled(!can_configure());
-        ImGui::DragInt("공격력##play",&damage_edit_,.5f,1,10000,"%d",ImGuiSliderFlags_AlwaysClamp);
-        if (ImGui::IsItemDeactivatedAfterEdit() && damage() != damage_edit_)
-            submit({{"op","profile"},{"damage",damage_edit_}});
-        record("play.damage","공격력",can_configure(),{},damage_edit_,"integer");
-        if (ImGui::IsItemActive()) modifying_ = true;
-        ImGui::EndDisabled();
-    }
-    const Json* shown = nullptr;
-    unsigned i{};
-    for (const auto& p : presets) {
-        const auto id = p.at("id").get<std::string>();
-        if (i++ && available() > 355*s && ImGui::GetItemRectMax().x-ImGui::GetWindowPos().x + 146*s < ImGui::GetWindowContentRegionMax().x)
-            ImGui::SameLine();
-        button(id.c_str(),profile_label(id).c_str(),Glyph::none,can_configure() && (!play_.active() || profile != id),{{"op","profile"},{"preset",id}},profile == id,138);
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) shown = &p;
-        else if (!shown && profile == id) shown = &p;
-    }
-    ImGui::Separator();
-    if (!shown) return;
-    const auto& next = shown->at("bindings");
-    if (ImGui::BeginTable("bindings",3,ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn("역할",ImGuiTableColumnFlags_WidthStretch,.75f);
-        ImGui::TableSetupColumn("현재 모듈",ImGuiTableColumnFlags_WidthStretch,1.25f);
-        ImGui::TableSetupColumn("선택 시 연결",ImGuiTableColumnFlags_WidthStretch,1.25f);
-        ImGui::TableHeadersRow();
-        for (const auto& [key,value] : next.items()) {
-            auto current = bindings.value(key,"");
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn(); tint(muted,key);
-            ImGui::TableNextColumn(); tint(ink,current);
-            ImGui::TableNextColumn(); tint(value != current ? amber : muted,value.get<std::string>());
-        }
-        ImGui::EndTable();
-    }
-    if (ImGui::TreeNode("전체 활성화 순서")) {
-        unsigned order = 1;
-        for (const auto& item : shown->at("activation_order"))
-            ImGui::Text("%02u    %s",order++,item.get_ref<const std::string&>().c_str());
-        ImGui::TreePop();
-    }
-}
-
 void Editor::history()
 {
     const auto history = document_.history();

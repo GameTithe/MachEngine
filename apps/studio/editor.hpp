@@ -40,6 +40,7 @@ public:
     void update(bool minimized);
     void reset_layout() { reset_layout_ = true; }
     void draw();
+    const Json& controls() const { return controls_; }
     void after_present(unsigned width, unsigned height);
     void request_close();
     bool done() const { return done_; }
@@ -72,7 +73,7 @@ private:
         {"scene", "장면###scene", "장면"},
         {"inspector", "인스펙터###inspector", "인스펙터"},
         {"assets", "에셋###assets", "에셋"},
-        {"modules", "모듈###modules", "모듈"},
+        {"modules", "프로젝트 설정###modules", "프로젝트 설정"},
         {"console", "콘솔###console", "콘솔"},
         {"history", "히스토리###history", "히스토리"},
         {"script", "Luau###script", "Luau"},
@@ -81,6 +82,8 @@ private:
     std::string focus_panel_, current_panel_, filter_, new_name_, new_preset_{"action.third_person.toon"};
     std::string name_edit_, editing_id_, drag_id_, new_error_, asset_id_;
     std::array<float, 4> drag_value_{};
+    std::string module_filter_;
+    double speed_edit_{};
     int damage_edit_{};
     std::optional<Json> local_;
     std::vector<fs::path> projects_;
@@ -113,6 +116,7 @@ private:
     const std::string& selected() const { return draft().selected; }
     const Json* selection() const { return find_entity(draft().scene, selected()); }
     int damage() const;
+    void sync_settings();
     void log(std::string message, std::string code = {});
     void fail(const std::exception& e);
     void load_view(const Document& document, const Draft& next);
@@ -139,6 +143,8 @@ private:
     void dockspace();
     void shortcuts();
     void dialog();
+    void project_setup();
+    void game_settings();
     void hierarchy();
     void inspector();
     void scene();

@@ -5,6 +5,7 @@
 #include "engine/commands/prefab.hpp"
 #include "engine/contracts/melee_combat.hpp"
 #include "engine/commands/launch.hpp"
+#include "engine/commands/movement_speed.hpp"
 #include "engine/commands/project.hpp"
 #include "engine/kernel/kernel.hpp"
 #include "engine/modules/player_profile.hpp"
@@ -101,7 +102,7 @@ Json describe_camera_change(const maha::commands::ProjectSnapshot& active, std::
 {
     constexpr std::string_view prefix = "camera.primary=";
     if (!setting.starts_with(prefix)) {
-        throw ValidationError("E_ARGUMENT", "--set", "Expected camera.primary=<camera module> or combat.rules.damage=<damage>");
+        throw ValidationError("E_ARGUMENT", "--set", "Expected camera.primary=<module>, combat.rules.damage=<damage> or movement_speed=<m/s>");
     }
     const auto provider = setting.substr(prefix.size());
     const auto requirements = maha::modules::camera_binding_requirements(provider);
@@ -366,9 +367,11 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         const bool named = args.options.contains(L"--preset");
         const bool setting_requested = args.options.contains(L"--set");
         constexpr std::wstring_view damage_key = L"combat.rules.damage=";
+        constexpr std::wstring_view speed_key = L"movement_speed=";
+        const auto setting = args.get(L"--set");
         if (external == (named || setting_requested) ||
-            (named && setting_requested && !args.get(L"--set").starts_with(damage_key))) {
-            throw ValidationError("E_ARGUMENT", "/profile", "Choose --candidate, --preset, --set or a preset with damage");
+            (named && setting_requested && !setting.starts_with(damage_key) && !setting.starts_with(speed_key))) {
+            throw ValidationError("E_ARGUMENT", "/profile", "Choose --candidate, --preset, --set or a preset with damage or movement speed");
         }
         const auto active = snapshot_project(project);
         auto candidate = active.document;
@@ -378,7 +381,6 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
             candidate = maha::commands::select_preset(active.document, read_document(preset_path(args.required_path(L"--preset")), DocumentKind::preset));
         }
         if (setting_requested) {
-            const auto setting = args.get(L"--set");
             if (setting.starts_with(damage_key)) {
                 const auto damage = unsigned_argument(setting.substr(damage_key.size()), "--set");
                 if (!is_action_profile(candidate.at("preset").at("id").get_ref<const std::string&>()) ||
@@ -386,6 +388,16 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
                     throw ValidationError("E_ARGUMENT", "--set", "Choose damage from 1 to 10000 for an action profile");
                 }
                 candidate["settings"]["combat"]["rules"]["damage"] = damage;
+            } else if (setting.starts_with(speed_key)) {
+                const auto bytes = utf8(setting.substr(speed_key.size()));
+                double speed{};
+                const auto end = bytes.data() + bytes.size();
+                const auto parsed = std::from_chars(bytes.data(), end, speed);
+                if (parsed.ec != std::errc{} || parsed.ptr != end || !valid_movement_speed(speed) ||
+                    !is_scene_profile(candidate.at("preset").at("id").get_ref<const std::string&>())) {
+                    throw ValidationError("E_ARGUMENT", "--set", "Choose a movement speed from 0.01 to 32 m/s for a scene profile");
+                }
+                candidate["settings"]["movement_speed"] = speed;
             } else {
                 auto description = describe_camera_change(active, utf8(setting));
                 if (!description.is_null()) {

@@ -130,6 +130,7 @@ if(WIN32)
     add_library(maha_commands STATIC engine/commands/project.cpp engine/commands/launch.cpp engine/commands/authoring.cpp
         engine/commands/prefab.cpp engine/commands/assetdb.cpp engine/commands/combat_script.cpp)
     target_link_libraries(maha_commands PUBLIC maha_journal maha_kernel PRIVATE maha_world_core maha_asset_ready)
+    target_compile_options(maha_commands PRIVATE "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
     if(TARGET maha_asset_cook_core)
         target_compile_definitions(maha_commands PRIVATE MAHA_PROJECT_SEED_COOKER)
         target_link_libraries(maha_commands PRIVATE maha_asset_cook_core maha_animation_core)
