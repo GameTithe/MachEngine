@@ -34,7 +34,7 @@ modules::Json build_player(const std::filesystem::path& project, const modules::
 modules::Json inspect_build(const std::filesystem::path& project, const ProjectSnapshot& active, const Json& lock);
 modules::Json run_player(const std::filesystem::path& project, const modules::Catalog& catalog,
                          const RunOptions& options = {});
-Json run_prepared(const std::filesystem::path& root, const Json& candidate, const Json& lock,
+Json run_prepared(const std::filesystem::path& root, const modules::Catalog& catalog, const Json& candidate, const Json& lock,
                   const Json& receipt, const StudioRun& studio);
 void validate_action_candidate(const std::filesystem::path& project, const modules::Json& candidate);
 PreparedChange prepare_action_change(const std::filesystem::path& project, const modules::Catalog& catalog,

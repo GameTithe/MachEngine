@@ -42,7 +42,8 @@ struct Frame {
     char phase[32]{}, player_id[37]{}, enemy_id[37]{}, adapter[512]{};
     std::array<double, 3> player_position{}, enemy_position{};
     char camera[64]{};
-    unsigned damage{};
+    unsigned damage{}, active_switches{};
+    bool combat_enabled{}, navigation_enabled{};
     std::uint32_t frozen{};
     char freeze_error[192]{};
     Checkpoint checkpoint;
@@ -72,7 +73,7 @@ struct Slot {
 };
 
 struct Channel {
-    static constexpr std::uint32_t protocol = 0x4D535002;
+    static constexpr std::uint32_t protocol = 0x4D535003;
     std::uint32_t version{protocol};
     HWND parent{};
     DWORD editor_pid{};

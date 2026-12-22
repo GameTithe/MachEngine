@@ -15,6 +15,7 @@ using modules::Json;
 constexpr std::uint64_t max_tick = (std::uint64_t{1} << 53) - 36'001;
 constexpr std::string_view owners[]{"maha.world", "maha.move.character", "maha.combat.melee",
     "maha.ai.basic", "game.rules.arena", "maha.script.luau", "maha.physics.jolt"};
+constexpr std::string_view switch_owner = "maha.interaction.switch";
 
 [[noreturn]] void fail(const char* code, const char* message)
 {
@@ -87,9 +88,16 @@ Json actors(const arena::Checkpoint& state)
 
 Json payload(const arena::Checkpoint& state)
 {
+    check(state.version == arena::Checkpoint::schema && state.switches.valid());
+    auto active = Json::array();
+    for (std::size_t i = 0; i < state.switches.count; ++i) {
+        const auto& id = state.switches.entities[i];
+        check(id != state.player && id != state.enemy);
+        active.push_back(id.str());
+    }
     const auto& rules = state.combat.rules;
     return {{"schema", state.version}, {"tick", state.tick}, {"scene_sha256", std::string(state.scene_hash.data(), 64)},
-        {"actors", actors(state)},
+        {"actors", actors(state)}, {"active_switches", std::move(active)},
         {"camera", {{"yaw", state.yaw}, {"pitch", state.pitch}, {"zoom", state.zoom}}},
         {"dash", {{"ticks", state.dash_ticks}, {"remaining", state.dash_remaining}, {"velocity", xyz(state.dash_velocity)}}},
         {"arena", {{"schema", state.script.version}, {"tick", state.script.tick}, {"phase", arena::name(state.script.round)},
@@ -177,6 +185,9 @@ arena::Checkpoint read_payload(const Json& data)
     rules.reach_m = scalar(combat.at("reach_m"));
     check(rules.damage && rules.active_ticks && rules.reach_m > 0 && rules.reach_m <= 10);
     read_actors(state, data.at("actors"));
+    const auto& switches = data.at("active_switches");
+    check(switches.is_array() && switches.size() <= arena::SwitchCheckpoint::capacity);
+    for (const auto& id : switches) state.switches.entities[state.switches.count++] = uuid(id);
     const auto& camera = data.at("camera");
     state.yaw = scalar(camera.at("yaw"));
     state.pitch = scalar(camera.at("pitch"));
@@ -191,20 +202,23 @@ arena::Checkpoint read_payload(const Json& data)
     return state;
 }
 
-void verify_modules(const Build& build, const Json& modules)
+void verify_modules(const Build& build, const Json& modules, bool active_switches)
 {
     check(modules.is_object() && modules.size() <= 128);
-    for (auto owner : owners) {
+    const auto require_owner = [&](std::string_view owner) {
         if (!modules.contains(owner) || !build.versions.contains(std::string(owner)) ||
             modules.at(owner).at("version") != build.versions.at(std::string(owner)) ||
             number(modules.at(owner).at("state_schema")) != 1) {
             fail("E_SAVE_MODULE", "Required gameplay module or state version is unavailable. Restore it to use this save");
         }
-    }
+    };
+    for (auto owner : owners) require_owner(owner);
+    if (active_switches) require_owner(switch_owner);
     for (const auto& [id, module] : modules.items()) {
         check(!id.empty() && id.size() < 128 && module.is_object() && module.size() == 2 &&
               module.at("version").is_string() && !module.at("version").get_ref<const std::string&>().empty());
-        if (number(module.at("state_schema")) && std::ranges::find(owners, id) == std::end(owners)) {
+        if (number(module.at("state_schema")) && std::ranges::find(owners, id) == std::end(owners) &&
+            !(active_switches && id == switch_owner)) {
             fail("E_SAVE_MODULE", "Save contains unrecognized module state. Preserve it for a compatible build");
         }
     }
@@ -215,8 +229,10 @@ void verify_modules(const Build& build, const Json& modules)
 std::string encode(const Build& build, const arena::Checkpoint& state)
 {
     auto versions = Json::object();
+    if (state.switches.count && !build.versions.contains(std::string(switch_owner)))
+        fail("E_SAVE_MODULE", "Active switches require the interaction module");
     for (const auto& [id, version] : build.versions) {
-        const bool owner = std::ranges::find(owners, id) != std::end(owners);
+        const bool owner = std::ranges::find(owners, id) != std::end(owners) || (state.switches.count && id == switch_owner);
         versions[id] = {{"version", version}, {"state_schema", owner ? 1 : 0}};
     }
     Json envelope{{"format", Slot::format}, {"game_id", build.project.str()}, {"game_build", build.artifact_sha256},
@@ -247,7 +263,6 @@ try {
     if (uuid(envelope.at("game_id")) != build.project) fail("E_SAVE_GAME", "Save belongs to another project");
     check_hash(envelope.at("game_build").get_ref<const std::string&>());
     check_hash(build.artifact_sha256);
-    verify_modules(build, envelope.at("modules"));
     auto& data = envelope.at("payload");
     if (format == 1) {
         // v1 used an absolute deadline. Upgrade in memory only, keeping the original until the next explicit save.
@@ -258,7 +273,15 @@ try {
         round.erase("heartbeat_due");
         round["heartbeat_remaining"] = due - tick;
     }
-    return {read_payload(data), format != Slot::format};
+    const bool old_payload = number(data.at("schema")) == 1;
+    if (old_payload) {
+        check(!data.contains("active_switches"));
+        data["schema"] = arena::Checkpoint::schema;
+        data["active_switches"] = Json::array();
+    }
+    const auto state = read_payload(data);
+    verify_modules(build, envelope.at("modules"), state.switches.count != 0);
+    return {state, format != Slot::format || old_payload};
 } catch (const Json::exception&) {
     fail("E_SAVE_SCHEMA", "Malformed save file");
 }

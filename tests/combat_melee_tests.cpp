@@ -234,6 +234,51 @@ void restore_active_hit(const std::filesystem::path& scene)
         "Restored attack inflicted damage twice, lost its cooldown or accepted a stale actor");
 }
 
+void disable_pending_strikes(const std::filesystem::path& scene)
+{
+    using namespace maha;
+    const Actors actors;
+    movement::CharacterMotor source, candidate;
+    get(source.open_candidate(scene));
+    const auto player = get(source.world()->resolve(actors.player));
+    const auto enemy = get(source.world()->resolve(actors.enemy));
+    auto live = open(source, actors);
+    get(source.step(1));
+    const auto started = get(live->step(1, std::array{press(player, actors.player, actors.owner, 1)},
+        std::array{combat::TargetAttack{enemy, player, {actors.enemy, actors.owner, 1}}}));
+    require(started.size() == 2, "Expected pending player and AI strikes");
+    for (unsigned tick = 2; tick <= 6; ++tick) {
+        get(source.step(tick));
+        require(get(live->step(tick)).empty(), "Strike landed before the active window");
+    }
+    std::array<combat::FighterCheckpoint, 2> fighters;
+    const auto before = get(live->checkpoint(fighters));
+    get(candidate.open_candidate(get(world::AuthoringWorld::load(scene)), before.tick));
+    auto disabled = open(candidate, actors);
+    get(disabled->restore(before, fighters));
+    reject(disabled->step_inactive(8), "E_COMBAT_TICK");
+    require(disabled->tick() == 6 && disabled->snapshot()[0].attack_instance && disabled->snapshot()[1].attack_instance,
+        "Rejected tick cancelled a pending strike");
+    get(candidate.step(7));
+    get(disabled->step_inactive(7));
+    const auto after = get(disabled->checkpoint(fighters));
+    require(after.tick == 7 && after.last_attack == 2 &&
+        fighters[0].health == 100 && fighters[1].health == 30 &&
+        !fighters[0].attack_id && !fighters[1].attack_id &&
+        !fighters[0].cooldown_until && !fighters[1].cooldown_until,
+        "Inactive combat lost its clock, changed health or retained a strike or its cooldown");
+
+    auto resumed = open(candidate, actors);
+    get(resumed->restore(after, fighters));
+    const auto controlled = get(candidate.world()->resolve(actors.player));
+    get(candidate.step(8));
+    require(get(resumed->step(8)).empty(), "Restored combat replayed a cancelled strike");
+    get(candidate.step(9));
+    const auto fresh = get(resumed->step(9, std::array{press(controlled, actors.player, actors.owner, 9)}));
+    require(fresh.size() == 1 && fresh[0].attack_instance_id == 3 && fresh[0].kind == EventKind::attack_started,
+        "Combat failed to resume with a fresh attack ID");
+}
+
 void ground_aim()
 {
     using maha::kernel::Vec3;
@@ -385,6 +430,7 @@ int wmain(int argc, wchar_t** argv)
             "Unselected combat API was exported");
         stale_world(argv[1]);
         restore_active_hit(argv[1]);
+        disable_pending_strikes(argv[1]);
         ground_aim();
         lethal_trades(argv[1]);
         shared_target(argv[1]);
@@ -395,6 +441,7 @@ int wmain(int argc, wchar_t** argv)
         std::cout << Json{{"status", "passed"}, {"fixed_hz", 60}, {"presentation_fps", {30, 60, 144}},
             {"public_api_sha256", api.sha256}, {"replay", at_60},
             {"checks", {{"stale_epoch_and_generation", "passed"}, {"wrong_owner", "passed"}, {"candidate_recovery", "passed"},
+                {"disable_pending_strikes_and_resume", "passed"},
                 {"damage_once_and_death", "passed"}, {"fixed_tick_transform_and_aim_replay", "passed"},
                 {"top_down_ground_heading", "passed"}, {"same_tick_lethal_trades_both_uuid_orders", "passed"},
                 {"same_tick_shared_target_immunity_and_dedup", "passed"}, {"translated_rotated_parent_ground_attack", "passed"}}}}.dump() << '\n';

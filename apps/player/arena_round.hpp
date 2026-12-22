@@ -15,6 +15,8 @@ struct ArenaSettings {
     double detection_m{8};
     double chase_speed_mps{3};
     modules::Json replays;
+    bool combat_enabled{true};
+    bool navigation_enabled{true};
     static ArenaSettings read(const modules::Json& request, bool use_replay = true);
 };
 
@@ -47,6 +49,8 @@ public:
 #endif
     arena::RoundState state() const { return state_; }
     std::uint64_t tick() const { return script_->tick(); }
+    bool combat_enabled() const { return combat_enabled_; }
+    bool navigation_enabled() const { return navigation_enabled_; }
     const CombatSession& combat() const { return combat_; }
 
 private:
@@ -65,6 +69,8 @@ private:
     arena::RoundState state_{arena::RoundState::playing};
     arena::EnemyState enemy_state_{arena::EnemyState::idle};
     modules::Json transitions_ = modules::Json::array();
+    bool combat_enabled_;
+    bool navigation_enabled_;
     bool attacking_{};
 };
 

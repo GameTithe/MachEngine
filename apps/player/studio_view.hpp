@@ -139,7 +139,8 @@ public:
 
     template<class SaveControls>
     void publish(render::Dx12Renderer& renderer, const contracts::RenderSnapshot& snapshot,
-                 const ArenaRound& arena, unsigned width, unsigned height, SaveControls save_controls)
+                 const ArenaRound& arena, unsigned width, unsigned height, unsigned active_switches,
+                 SaveControls save_controls)
     {
         const auto overlay = arena.debug_overlay();
         const auto actors = arena.current_frame();
@@ -150,6 +151,9 @@ public:
         frame_.player_hp = overlay.player_hp;
         frame_.enemy_hp = overlay.enemy_hp;
         frame_.damage = arena.combat().rules().damage;
+        frame_.combat_enabled = arena.combat_enabled();
+        frame_.navigation_enabled = arena.navigation_enabled();
+        frame_.active_switches = active_switches;
         frame_.cooldown_ticks = overlay.cooldown_ticks;
         copy(frame_.phase, overlay.phase);
         frame_.player_position = {actors.player_position.x, actors.player_position.y, actors.player_position.z};

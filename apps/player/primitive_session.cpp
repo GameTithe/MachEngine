@@ -7,6 +7,9 @@
 #endif
 #ifdef MAHA_PLAYER_HAS_ARENA
 #include "apps/player/arena_round.hpp"
+#ifdef MAHA_PLAYER_HAS_SWITCH
+#include "modules/maha.interaction.switch/switch.hpp"
+#endif
 #endif
 
 #include "engine/kernel/fixed_clock.hpp"
@@ -243,14 +246,20 @@ struct CharacterKey {
     int virtual_key;
     std::string_view action;
     std::array<double, 2> weight;
+    std::string_view arrow{};
+    int arrow_key{};
+
+    std::string_view control(bool arrows) const { return arrows && arrow_key ? arrow : name; }
+    int code(bool arrows) const { return arrows && arrow_key ? arrow_key : virtual_key; }
 };
 
 constexpr std::array character_keys{
-    CharacterKey{"W", 'W', "move", {1, 0}},
-    CharacterKey{"A", 'A', "move", {0, -1}},
-    CharacterKey{"S", 'S', "move", {-1, 0}},
-    CharacterKey{"D", 'D', "move", {0, 1}},
+    CharacterKey{"W", 'W', "move", {1, 0}, "UP", VK_UP},
+    CharacterKey{"A", 'A', "move", {0, -1}, "LEFT", VK_LEFT},
+    CharacterKey{"S", 'S', "move", {-1, 0}, "DOWN", VK_DOWN},
+    CharacterKey{"D", 'D', "move", {0, 1}, "RIGHT", VK_RIGHT},
     CharacterKey{"SPACE", VK_SPACE, "dodge", {1, 0}},
+    CharacterKey{"E", 'E', "interact", {1, 0}},
 };
 
 struct ReplayKey {
@@ -309,15 +318,20 @@ std::vector<ReplayKey> read_character_replay(const Json& replay, bool arena)
             events.push_back({tick, "R", down, {}});
         } else if ((control == "ZOOM_IN" || control == "ZOOM_OUT") && event.size() == 3) {
             events.push_back({tick, control == "ZOOM_IN" ? "ZOOM_IN" : "ZOOM_OUT", down, {}});
-        } else if (control == "UI_CAPTURE") {
-            if (event.size() != 3) throw ValidationError("E_INPUT_REPLAY", setting, "Invalid UI capture replay event");
-            events.push_back({tick, "UI_CAPTURE", down, {}});
+        } else if (control == "UI_CAPTURE" || control == "FOCUS") {
+            if (event.size() != 3) throw ValidationError("E_INPUT_REPLAY", setting, "Invalid input context replay event");
+            events.push_back({tick, control == "FOCUS" ? "FOCUS" : "UI_CAPTURE", down, {}});
         } else {
-            const auto key = std::ranges::find(character_keys, control, &CharacterKey::name);
-            if (event.size() != 3 || key == character_keys.end()) {
+            // LEFT already names a mouse click on existing replay tapes.
+            std::string_view physical = control;
+            constexpr std::string_view prefix = "ARROW_";
+            const bool arrow = physical.starts_with(prefix);
+            if (arrow) physical.remove_prefix(prefix.size());
+            const auto key = std::ranges::find(character_keys, physical, arrow ? &CharacterKey::arrow : &CharacterKey::name);
+            if (event.size() != 3 || physical.empty() || key == character_keys.end()) {
                 throw ValidationError("E_INPUT_REPLAY", setting, "Invalid keyboard replay event");
             }
-            events.push_back({tick, key->name, down, {}});
+            events.push_back({tick, key->control(arrow), down, {}});
         }
     }
     return events;
@@ -340,11 +354,46 @@ Json vector_json(kernel::Vec3 value)
     return Json::array({value.x, value.y, value.z});
 }
 
+struct CharacterOptions {
+    double camera_distance{4};
+    double rotation_speed{1};
+    bool arrows{};
+    bool movement_aim{};
+
+    static CharacterOptions read(const Json& request)
+    {
+        const auto options = request.find("module_settings");
+        if (options == request.end()) return {};
+        if (!options->is_object())
+            throw ValidationError("E_SETTINGS", "/module_settings", "Expected an object");
+        const auto number = [&](const char* key, double minimum, double maximum, double& target) {
+            const auto value = options->find(key);
+            if (value == options->end()) return;
+            if (!value->is_number() || !std::isfinite(value->get<double>()) ||
+                value->get<double>() < minimum || value->get<double>() > maximum)
+                throw ValidationError("E_SETTINGS", std::string("/module_settings/") + key, "Camera setting out of range");
+            target = value->get<double>();
+        };
+        const auto alternate = [&](const char* key, const char* standard, const char* other) {
+            const auto value = options->find(key);
+            if (value == options->end() || *value == standard) return false;
+            if (*value == other) return true;
+            throw ValidationError("E_SETTINGS", std::string("/module_settings/") + key, "Unknown input option");
+        };
+        CharacterOptions result;
+        number("camera_distance", 1, 12, result.camera_distance);
+        number("rotation_speed", 0.1, 5, result.rotation_speed);
+        result.arrows = alternate("movement_mode", "wasd", "arrows");
+        result.movement_aim = alternate("aim_mode", "auto", "movement");
+        return result;
+    }
+};
+
 struct CharacterSession {
     CharacterSession(const world::AuthoringWorld& authored, const modules::ModuleHost& host,
                      const Json& bindings, const Json& request, double speed, std::optional<kernel::Uuid> opponent = {},
                      std::uint64_t completed_tick = 0)
-        : arena(opponent.has_value())
+        : options(CharacterOptions::read(request)), arena(opponent.has_value())
     {
         const auto actors = require(authored.character_motors());
         const auto binding = bindings.find("control.player");
@@ -359,9 +408,14 @@ struct CharacterSession {
             aim_provider = selected->at("provider").get<std::string>();
         }
 #ifdef MAHA_PLAYER_HAS_THIRD_PERSON
-        if (arena && camera_provider == "maha.camera.third_person") {
-            orbit = camera::ThirdPersonCamera({.pivot_offset_m = {0, 0.75, 1.4}});
-            orientation.pitch_rad = 0.22;
+        if (camera_provider == "maha.camera.third_person") {
+            camera::ThirdPersonSettings settings;
+            settings.arm_length_m = options.camera_distance;
+            if (arena) {
+                settings.pivot_offset_m = {0, 0.75, 1.4};
+                orientation.pitch_rad = 0.22;
+            }
+            orbit = camera::ThirdPersonCamera(settings);
         }
 #endif
         const auto playable = std::ranges::find_if(actors, [&](const auto& entry) { return entry.entity != opponent; });
@@ -373,14 +427,14 @@ struct CharacterSession {
         require(controls.replace(host, scopes));
         auto bindings_json = Json::array();
         for (const auto& key : character_keys) {
-            bindings_json.push_back({{"device", "keyboard"}, {"control", key.name},
+            bindings_json.push_back({{"device", "keyboard"}, {"control", key.control(options.arrows)},
                                      {"action", key.action}, {"weight", key.weight}});
         }
         bindings_json.push_back({{"device", "mouse"}, {"control", "DX"}, {"action", "look"}, {"weight", {1, 0}}});
         bindings_json.push_back({{"device", "mouse"}, {"control", "DY"}, {"action", "look"}, {"weight", {0, 1}}});
         bindings_json.push_back({{"device", "mouse"}, {"control", "LEFT"}, {"action", "attack"}, {"weight", {1, 0}}});
         require(actions.configure(host, {{"schema_version", 1}, {"move_dead_zone", 0}, {"look_dead_zone", 0},
-            {"mouse_rad_per_pixel", 0.005}, {"pad_rad_per_second", 0}, {"bindings", std::move(bindings_json)}}));
+            {"mouse_rad_per_pixel", 0.005 * options.rotation_speed}, {"pad_rad_per_second", 0}, {"bindings", std::move(bindings_json)}}));
         if (request.contains("character_replay")) {
             if (!request.value("headless", false)) {
                 throw ValidationError("E_INPUT_REPLAY", "/settings/character_replay", "Character replay requires a headless session");
@@ -433,7 +487,8 @@ struct CharacterSession {
     }
 
     void update_camera(const modules::ModuleHost& host, const input::ActionFrame& frame,
-                       const contracts::LookIntent& look, std::uint32_t width, std::uint32_t height)
+                       const contracts::LookIntent& look, std::uint32_t width, std::uint32_t height,
+                       kernel::Vec3 movement = {})
     {
 #ifdef MAHA_PLAYER_HAS_MELEE
         combat_aim.reset();
@@ -480,12 +535,44 @@ struct CharacterSession {
         {
             throw ValidationError("E_CAMERA_PROVIDER", "/bindings/camera.primary", "Unsupported selected camera provider");
         }
+        // Use the control's world-space intent so a collision cannot reverse the requested heading.
+        const auto speed = options.movement_aim ? std::hypot(movement.x, movement.y) : 0.0;
+        aiming_along_move = frame.focused && !frame.ui_capture && !aim_provider.empty() && speed > 1e-6;
+        interaction_yaw.reset();
+        if (interact_pressed && uses_relative_mouse()) interaction_yaw = look.yaw_rad;
+        if (aiming_along_move) {
+            if (interact_pressed) interaction_yaw = std::atan2(movement.y, movement.x);
+            aim_ray = contracts::AimRay{require(motor.state(actor)).foot_position,
+                                       {movement.x / speed, movement.y / speed, 0}};
+            const auto view_id = camera_view->sample.id;
+            details["aim_view_id"] = view_id;
+            details["attack_requested"] = frame.attack.pressed;
+#ifdef MAHA_PLAYER_HAS_MELEE
+            combat_aim = contracts::AimIntent{look.owner, view_id, aim_ray, frame.attack.pressed};
+#endif
+        }
 #ifdef MAHA_PLAYER_HAS_CURSOR_GROUND
-        if (aim_provider == "maha.aim.cursor_ground") {
+        if (!aiming_along_move && aim_provider == "maha.aim.cursor_ground") {
             const auto aim = require(aim::cursor_ground_aim(host, motor, actor, look.owner, frame,
                 displayed_view ? &*displayed_view : nullptr, {}, previous_ground_point));
             if (aim.point_m) previous_ground_point = aim.point_m;
             aim_ray = aim.intent.ray;
+            if (interact_pressed && aim_ray) {
+                // A vertical switch face is a valid pointer target even when ground aiming rejects it.
+                auto point = aim.point_m;
+                if (!point || aim.using_previous) {
+                    const auto hit = require(motor.queries()->raycast(aim_ray->origin_m, aim_ray->unit_direction,
+                        maha::aim::CursorGroundSettings{}.max_distance_m, {contracts::physics::camera_layers, actor}));
+                    point.reset();
+                    if (hit) point = hit->position;
+                }
+                if (point) {
+                    const auto feet = require(motor.state(actor)).foot_position;
+                    const auto dx = point->x - feet.x;
+                    const auto dy = point->y - feet.y;
+                    if (std::hypot(dx, dy) > 1e-6) interaction_yaw = std::atan2(dy, dx);
+                }
+            }
 #ifdef MAHA_PLAYER_HAS_MELEE
             if (aim.intent.attack_requested && aim.point_m) {
                 combat_aim = combat::aim_at_ground(aim.intent, require(motor.state(actor)).foot_position, *aim.point_m);
@@ -503,7 +590,7 @@ struct CharacterSession {
         }
 #endif
 #ifdef MAHA_PLAYER_HAS_CAMERA_RAY
-        if (aim_provider == "maha.aim.camera_ray") {
+        if (!aiming_along_move && aim_provider == "maha.aim.camera_ray") {
             aim_ray = require(aim::center_view_ray(host, camera_view->sample));
             details["aim_view_id"] = camera_view->sample.id;
             details["attack_requested"] = frame.focused && !frame.ui_capture && frame.attack.pressed;
@@ -533,11 +620,19 @@ struct CharacterSession {
             if (down && !restart_held) restart_pressed = true;
             restart_held = down;
         };
+        const auto keyboard = [&](std::string_view key, bool down) {
+            // Context loss clears the mapper's buttons, but holding E must not create another press.
+            if (key == "E") {
+                if (interact_held == down) return;
+                interact_held = down;
+            }
+            require(actions.push(input::Device::keyboard, key, down ? 1.0 : 0.0));
+        };
         bool cursor_in_view = false;
         if (!automated_move.empty()) {
             actions.set_context(true, false);
             for (const auto& key : character_keys) {
-                require(actions.push(input::Device::keyboard, key.name, key.name == automated_move ? 1.0 : 0.0));
+                keyboard(key.control(options.arrows), key.name == automated_move);
             }
         } else if (replay) {
             while (next_event < replay->size() && (*replay)[next_event].tick == tick) {
@@ -547,8 +642,10 @@ struct CharacterSession {
                     cursor_in_view = record_pointer({event.cursor_uv->x * width, event.cursor_uv->y * height}, width, height);
                 } else if (event.key == "R") {
                     restart_key(event.down);
-                } else if (event.key == "UI_CAPTURE") {
-                    actions.set_context(true, event.down);
+                } else if (event.key == "UI_CAPTURE" || event.key == "FOCUS") {
+                    if (event.key == "FOCUS") replay_focused = event.down;
+                    else replay_capture = event.down;
+                    actions.set_context(replay_focused, replay_capture);
                 } else if (event.key == "ZOOM_IN") {
                     zoom_in_held = event.down;
                 } else if (event.key == "ZOOM_OUT") {
@@ -556,7 +653,7 @@ struct CharacterSession {
                 } else if (event.key == "DX" || event.key == "DY") {
                     require(actions.push(input::Device::mouse, event.key, event.delta));
                 } else {
-                    require(actions.push(input::Device::keyboard, event.key, event.down ? 1.0 : 0.0));
+                    keyboard(event.key, event.down);
                 }
             }
             if (camera_provider == "maha.camera.top_down") {
@@ -567,11 +664,12 @@ struct CharacterSession {
             const bool focused = window && GetForegroundWindow() == GetAncestor(window, GA_ROOT)
                 && GetFocus() == window && IsWindowVisible(window);
             actions.set_context(focused, false);
+            if (!focused) interact_held = true;
             if (arena) restart_key(focused && (GetAsyncKeyState('R') & 0x8000) != 0);
             if (focused) {
                 for (const auto& key : character_keys) {
-                    const bool down = (GetAsyncKeyState(key.virtual_key) & 0x8000) != 0;
-                    require(actions.push(input::Device::keyboard, key.name, down ? 1.0 : 0.0));
+                    const bool down = (GetAsyncKeyState(key.code(options.arrows)) & 0x8000) != 0;
+                    keyboard(key.control(options.arrows), down);
                 }
                 if (uses_relative_mouse()) {
                     const auto mouse = display_window->take_relative_mouse();
@@ -583,6 +681,7 @@ struct CharacterSession {
         }
 
         auto frame = require(actions.next_tick(tick));
+        interact_pressed = movement_enabled && frame.focused && !frame.ui_capture && frame.interact.pressed;
         if (!cursor_in_view) frame.cursor.reset();
         const auto intents = require(controls.evaluate(host, player, frame, orientation));
         orientation = {intents.look.yaw_rad, intents.look.pitch_rad};
@@ -609,7 +708,7 @@ struct CharacterSession {
             requests.push_back(intent);
             require(motor.step(tick, requests));
         }
-        update_camera(host, frame, intents.look, width, height);
+        update_camera(host, frame, intents.look, width, height, movement_enabled ? intent.velocity_mps : kernel::Vec3{});
     }
 
     Json snapshot() const
@@ -625,10 +724,21 @@ struct CharacterSession {
         return {{"entity", player.str()}, {"tick", state.tick}, {"foot_position", vector_json(state.foot_position)},
                 {"eye_position", vector_json(eye)}, {"velocity_mps", vector_json(state.velocity_mps)},
                 {"ground_state", ground_state_name(state.ground_state)}, {"control_provider", provider},
+                {"movement_mode", options.arrows ? "arrows" : "wasd"}, {"interact_pressed", interact_pressed},
                 {"ground_hit_m", ground ? Json(ground->distance) : Json(nullptr)},
                 {"hurtbox_owner_visible", owns_hurtbox}, {"dash_ticks", dash_ticks}};
     }
 
+    CharacterOptions options;
+    bool replay_focused{true};
+    bool replay_capture{};
+    bool interact_held{};
+    bool interact_pressed{};
+    std::optional<double> interaction_yaw;
+#if defined(MAHA_PLAYER_HAS_SWITCH) && defined(MAHA_PLAYER_HAS_ARENA)
+    interaction::Switches switches;
+#endif
+    bool aiming_along_move{};
     movement::CharacterMotor motor;
     input::ActionMapper actions;
     input::ControlRoster controls;
@@ -955,7 +1065,17 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     if (arena_settings) {
         arena_round = new_arena(*character);
 #ifdef MAHA_STUDIO_PLAYER
-        if (saved) arena_round->restore(*saved);
+        if (saved) {
+            arena_round->restore(*saved);
+#ifdef MAHA_PLAYER_HAS_SWITCH
+            require(character->switches.restore(authoring, *character->motor.world(), saved->switches));
+#else
+            if (saved->switches.count) {
+                throw ValidationError("E_INTERACTION_STATE", "/settings",
+                    "Turn off active switches or stop play before removing the interaction module");
+            }
+#endif
+        }
 #endif
         arena_starts.push_back(arena_round->baseline());
     }
@@ -1105,6 +1225,12 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                 character->step(host, arena_round->tick(), window, display && display->width ? display->width : 960,
                     display && display->height ? display->height : 640, intents, arena_round->state() == arena::RoundState::playing,
                     automated_move);
+#ifdef MAHA_PLAYER_HAS_SWITCH
+                if (character->interact_pressed && character->interaction_yaw) {
+                    require(character->switches.press(host, authoring, *character->motor.world(),
+                        *character->motor.queries(), character->actor, *character->interaction_yaw));
+                }
+#endif
                 arena_round->after_motor(character->combat_aim, character->restart_pressed);
 #ifdef MAHA_DEVELOPMENT_OVERLAY
                 if (benchmark) {
@@ -1186,6 +1312,9 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                 presentation_frame.emplace(CharacterPresentationFrame{*presentation_state, view, owner});
             }
 #endif
+#if defined(MAHA_PLAYER_HAS_SWITCH) && defined(MAHA_PLAYER_HAS_ARENA)
+            if (character) character->switches.apply(snapshot);
+#endif
             assets.append_mesh_draws(snapshot, active_pose ? &*active_pose : nullptr,
                 presentation_frame ? &*presentation_frame : nullptr);
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
@@ -1202,7 +1331,15 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
             display->presented = true;
 #ifdef MAHA_STUDIO_PLAYER
             if (studio) studio->publish(display->renderer, snapshot, *arena_round, display->width, display->height,
+#ifdef MAHA_PLAYER_HAS_SWITCH
+                static_cast<unsigned>(character->switches.active_count()),
+#else
+                0,
+#endif
                 [&](auto& state) {
+#ifdef MAHA_PLAYER_HAS_SWITCH
+                    require(character->switches.checkpoint(state.switches));
+#endif
                     state.yaw = character->orientation.yaw_rad;
                     state.pitch = character->orientation.pitch_rad;
                     state.zoom = character->zoom_m;
@@ -1265,7 +1402,22 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
     if (character) {
         result["character_motor"] = character->snapshot();
-        if (character->camera_view) result["camera"] = character->camera_output;
+#if defined(MAHA_PLAYER_HAS_SWITCH) && defined(MAHA_PLAYER_HAS_ARENA)
+        result["interaction"] = character->switches.evidence();
+#endif
+        if (character->camera_view) {
+            auto& camera = character->camera_output;
+            camera["aim_mode"] = character->options.movement_aim ? "movement" : "auto";
+            camera["aim_source"] = character->aiming_along_move ? "movement" : character->aim_provider;
+            if (character->uses_relative_mouse()) {
+                camera["rotation_speed"] = character->options.rotation_speed;
+                camera["yaw_rad"] = character->orientation.yaw_rad;
+                camera["pitch_rad"] = character->orientation.pitch_rad;
+            }
+            if (character->camera_provider == "maha.camera.third_person")
+                camera["requested_distance_m"] = character->options.camera_distance;
+            result["camera"] = std::move(camera);
+        }
     }
 #endif
     if (display) {

@@ -2,6 +2,7 @@
 #include "engine/commands/authoring.hpp"
 #include "engine/commands/launch.hpp"
 #include "engine/commands/project.hpp"
+#include "engine/commands/module_settings.hpp"
 #include "engine/kernel/kernel.hpp"
 #include "engine/modules/resolver.hpp"
 #include "tests/save_fixture.hpp"
@@ -10,6 +11,7 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -197,6 +199,94 @@ void check_reload(Host& host, const fs::path& project, const Json& candidate, co
               << " at tick " << next["tick"] << '\n';
 }
 
+void check_module_state(const fs::path& project, const maha::modules::Catalog& catalog,
+                        const maha::commands::ProjectSnapshot& initial, const Json& without_switch,
+                        const Json& without_lock, const Json& without_receipt)
+{
+    const auto base = maha::modules::resolve(catalog, initial.document);
+    const auto receipt = Json::parse(std::ifstream(project / ".maha/build.json"));
+    maha::save::Build build{maha::kernel::Uuid::parse(initial.document.at("project_id").get<std::string>()).value(),
+                            receipt.at("artifact_sha256").get<std::string>()};
+    for (const auto& module : base.at("modules"))
+        build.versions.emplace(module.at("id").get<std::string>(), module.at("version").get<std::string>());
+    auto peaceful = initial.document;
+    maha::commands::set_module_settings(catalog, peaceful, {{"combat_enabled", false}, {"navigation_enabled", false}});
+    const auto lock = maha::modules::resolve(catalog, peaceful);
+    const auto changed = maha::commands::prepare_action_change(project, catalog, peaceful, lock, initial.revision + 1).build;
+
+    const maha::save::TestFolder folder;
+    Host host(folder);
+    auto& play = host.play;
+    play.start(host.window, project, catalog, initial.revision);
+    host.wait("module session", [](const Json& s) { return s["tick"] > 0; });
+    play.pause(true);
+    host.wait("switch pause", [](const Json& s) { return s["paused"].get<bool>(); });
+    play.quick_save();
+    host.save_result("saved");
+
+    // Seed the isolated slot instead of stealing keyboard focus from the desktop.
+    auto saved = folder.slot().read(build).state;
+    saved.switches.count = 1;
+    saved.switches.entities[0] = maha::kernel::Uuid::parse("73000000-0000-4000-8000-000000000110").value();
+    folder.slot().write(build, saved);
+    play.quick_load();
+    host.save_result("loaded");
+    const auto loaded = host.wait("restored switch frame", [](const Json& s) {
+        return s["visible"].get<bool>() && s["paused"].get<bool>() && s["reload"]["retiring"] == 0;
+    });
+    check(loaded["active_switches"] == 1 && loaded["tick"] == saved.tick, "Switch not rebound to the new world");
+    host.capture(saved.tick);
+    play.pause(false);
+    host.wait("real enemy attack", [](const Json& s) { return s["player_hp"] < 100; });
+    play.pause(true);
+    const auto before = host.wait("pause active attack", [](const Json& s) { return s["paused"].get<bool>(); });
+    play.quick_save();
+    host.save_result("saved");
+    const auto attack = folder.slot().read(build).state;
+    check(attack.switches == saved.switches && std::ranges::any_of(attack.fighters,
+        [](const auto& actor) { return actor.attack_id != 0; }), "Expected active attack and switch in checkpoint");
+
+    play.begin_reload(project, without_switch, without_lock, without_receipt);
+    const auto blocked = host.wait("reject active switch removal", [&](const Json&) { return !play.reloading(); });
+    check(blocked["reload"]["phase"] == "error" && blocked["pid"] == before["pid"] &&
+          blocked["tick"] == before["tick"] && blocked["active_switches"] == 1 &&
+          blocked["reload"]["error"].get<std::string>().contains("active switches"),
+          "An incompatible swap displaced the paused Player");
+    const auto swap = [&](const Json& document, const Json& selection, const Json& artifact) {
+        play.begin_reload(project, document, selection, artifact);
+        const auto stage = host.wait("module staging", [&](const Json&) { return play.reload_ready() || !play.reloading(); });
+        if (!play.reload_ready()) throw std::runtime_error("Module reload failed: " + stage.dump());
+        play.commit_reload();
+        const auto live = host.wait("module activation", [](const Json& s) {
+            return s["visible"].get<bool>() && s["paused"].get<bool>() && s["reload"]["retiring"] == 0;
+        });
+        check(live["tick"] == before["tick"] && live["player_hp"] == before["player_hp"] &&
+              live["player_position"] == before["player_position"] && live["active_switches"] == 1 &&
+              live["gpu"]["errors"] == 0, "Unexpected state loss at module activation");
+        return live;
+    };
+    const auto off = swap(peaceful, lock, changed);
+    check(off["combat_enabled"] == false && off["navigation_enabled"] == false, "Gameplay switches not applied");
+    play.quick_save();
+    host.save_result("saved");
+    const auto cancelled = folder.slot().read(build).state;
+    check(cancelled.switches == saved.switches && !cancelled.script.active_until &&
+          std::ranges::all_of(cancelled.fighters, [&](const auto& fighter) {
+              return !fighter.attack_id && fighter.cooldown_until <= cancelled.combat.tick;
+          }), "Disabling combat left a pending attack in the paused save");
+    const auto on = swap(initial.document, base, receipt);
+    check(on["combat_enabled"] == true && on["navigation_enabled"] == true, "Gameplay switches not restored");
+    play.quick_save();
+    host.save_result("saved");
+    const auto restored = folder.slot().read(build).state;
+    check(restored.switches == saved.switches && std::ranges::none_of(restored.fighters,
+        [](const auto& fighter) { return fighter.attack_id; }), "An old attack revived before the next tick");
+    play.stop();
+    host.wait("module stop", [](const Json& s) { return !s["active"].get<bool>(); });
+    std::cout << "Switch restore, removal rejection, paused combat off/on and quick saves at tick "
+              << on["tick"] << " HP " << on["player_hp"] << '\n';
+}
+
 void check_cold_load(const maha::save::TestFolder& folder, const fs::path& project,
                      const maha::modules::Catalog& catalog, std::uint64_t revision,
                      const fs::path& path, const Json& saved)
@@ -255,7 +345,8 @@ try {
     const auto catalog = maha::modules::load_catalog(root / "modules");
     const auto project = argc >= 3 ? fs::absolute(argv[2]) : root / "out" / ("play-" + maha::kernel::Uuid::generate().str());
     if (argc == 2) {
-        maha::commands::create_project(project, root / "presets/action.third_person.toon.preset.json", catalog);
+        maha::commands::create_project(project, root / "presets/action.third_person.toon.preset.json", catalog,
+                                       {{"interaction_enabled", true}});
         maha::commands::build_player(project, catalog, "development");
     }
     const auto initial = maha::commands::snapshot_project(project);
@@ -265,6 +356,7 @@ try {
         candidate = maha::commands::select_preset(initial.document,
             maha::modules::read_document(preset, maha::modules::DocumentKind::preset));
         candidate["settings"]["combat"]["rules"]["damage"] = 17;
+        if (argc == 2) maha::commands::set_module_setting(catalog, candidate, "interaction_enabled", false);
     }
     const auto lock = maha::modules::resolve(catalog, candidate);
     const auto receipt = argc == 3 ? Json::parse(std::ifstream(project / ".maha/build.json")) :
@@ -278,6 +370,7 @@ try {
         scene["entities"].at(0)["components"]["transform"]["translation"][0] = -3.0;
         maha::modules::replace_file_atomically(path, scene.dump());
     }
+    if (argc == 2) check_module_state(project, catalog, initial, candidate, lock, receipt);
     const maha::save::TestFolder folder;
     Host host(folder);
     auto& play = host.play;

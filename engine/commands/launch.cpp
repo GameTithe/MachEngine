@@ -1,5 +1,6 @@
 #include "engine/commands/launch.hpp"
 #include "engine/commands/movement_speed.hpp"
+#include "engine/modules/parameters.hpp"
 #include "engine/commands/prefab.hpp"
 #include "engine/commands/authoring.hpp"
 
@@ -38,7 +39,7 @@ namespace fs = std::filesystem;
 using modules::Json;
 using modules::ValidationError;
 
-constexpr unsigned studio_player_version = 3;
+constexpr unsigned studio_player_version = 4;
 const fs::path source_root = fs::u8path(MAHA_SOURCE_ROOT);
 const fs::path cmake_exe = fs::u8path(MAHA_CMAKE_COMMAND);
 
@@ -456,6 +457,13 @@ Json primitive_request(const fs::path& root, const ProjectSnapshot& project, con
     return request;
 }
 
+void apply_runtime_settings(Json& request, const modules::Catalog& catalog, const Json& project, const Json& selected)
+{
+    const auto fields = modules::module_parameters(catalog, project, selected);
+    request["module_settings"] = modules::runtime_parameters(fields);
+    if (fields.contains("damage")) request["combat"]["rules"]["damage"] = fields.at("damage").at("value");
+}
+
 fs::path request_scene(const Json& request)
 {
     return fs::u8path(request.at("scene").get_ref<const std::string&>());
@@ -690,7 +698,8 @@ Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const
         {"build_lock", path_text(built_lock_file)}, {"built_lock_sha256", modules::sha256(read_all(built_lock_file))},
         {"toolchain_lock_hash", toolchain_hash}
     };
-    if (target == PlayerTarget::studio) receipt["studio_player_version"] = studio_player_version;
+    if (configuration == "development" && modules::is_action_profile(profile))
+        receipt["studio_player_version"] = studio_player_version;
     if (scene_profile) {
         const auto source = Json::parse(read_all(compiler.path / "player-source.json"));
         for (const auto* key : {"source_revision", "source_dirty", "static_crt"}) receipt[key] = source.at(key);
@@ -701,7 +710,7 @@ Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const
     return receipt;
 }
 
-Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active, const Json& lock,
+Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active, const Json& lock, const modules::Catalog& catalog,
                            const VerifiedPlayer& player, const RunOptions& options, DWORD timeout = INFINITE, bool check_script = false)
 {
     const auto lock_sha256 = modules::sha256(lock.dump());
@@ -713,6 +722,8 @@ Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active,
         auto request = primitive_request(root, active, options);
         const auto& settings = active.document.at("settings");
         const auto& selected = lock.at("activation_order");
+        if (modules::is_action_profile(lock.at("project_profile").get_ref<const std::string&>()))
+            apply_runtime_settings(request, catalog, active.document, selected);
         if (options.headless && settings.contains("character_replay")
             && std::find(selected.begin(), selected.end(), "maha.move.character") != selected.end()) {
             request["character_replay"] = settings.at("character_replay");
@@ -790,7 +801,7 @@ Json inspect_build(const fs::path& project, const ProjectSnapshot& active, const
         if (!matches_build(player, active, lock)) return nullptr;
         return {{"build_id", player.receipt.at("build_id")}, {"engine_build_id", player.receipt.at("engine_build_id")},
                 {"configuration", player.receipt.at("configuration")}, {"cmake_config", player.cmake_config},
-                {"studio_ready", player.receipt.contains("studio_player_version") &&
+                {"studio_ready", player.cmake_config == "Release" && player.receipt.contains("studio_player_version") &&
                     player.receipt.at("studio_player_version") == studio_player_version}};
     } catch (const ValidationError&) {
         return nullptr;
@@ -825,6 +836,8 @@ Json run_player(const fs::path& project, const modules::Catalog& catalog, const 
         if (active.revision != options.studio->revision) {
             throw ValidationError("E_STALE_REVISION", "", "Project changed before entering play mode");
         }
+        if (player.receipt.value("studio_player_version", 0u) != studio_player_version)
+            throw ValidationError("E_BUILD_STALE", "", "Rebuild the Studio Player for this editor version");
         if (!options.studio->channel || player.receipt.at("configuration") != "development" ||
             !modules::is_action_profile(lock.at("project_profile").get_ref<const std::string&>()) ||
             options.headless || options.software_dx12 || options.ticks || options.benchmark_seconds ||
@@ -860,12 +873,14 @@ Json run_player(const fs::path& project, const modules::Catalog& catalog, const 
     if (options.reuse_native && !primitive) {
         throw ValidationError("E_ARGUMENT", "--reuse-native", "Native movement reuse requires foundation.primitive");
     }
-    return launch_prepared_player(root, active, lock, player, options);
+    return launch_prepared_player(root, active, lock, catalog, player, options);
 }
 
-Json run_prepared(const std::filesystem::path& root, const Json& candidate, const Json& lock,
+Json run_prepared(const std::filesystem::path& root, const modules::Catalog& catalog, const Json& candidate, const Json& lock,
                   const Json& receipt, const StudioRun& studio)
 {
+    if (receipt.value("studio_player_version", 0u) != studio_player_version)
+        throw ValidationError("E_BUILD_STALE", "", "Rebuild the Studio Player for this editor version");
     if (!studio.channel || receipt.at("configuration") != "development" ||
         !modules::is_action_profile(lock.at("project_profile").get_ref<const std::string&>()) ||
         candidate.at("preset").at("id") != lock.at("project_profile")) {
@@ -876,7 +891,7 @@ Json run_prepared(const std::filesystem::path& root, const Json& candidate, cons
     if (!matches_build(player, active, lock))
         throw ValidationError("E_BUILD_STALE", "", "Reload candidate and receipt do not match");
     validate_action_candidate(root, candidate);
-    return launch_prepared_player(root, active, lock, player, RunOptions{.studio = &studio});
+    return launch_prepared_player(root, active, lock, catalog, player, RunOptions{.studio = &studio});
 }
 
 void validate_action_candidate(const fs::path& project, const Json& candidate)
@@ -913,7 +928,7 @@ PreparedChange prepare_action_change(const fs::path& project, const modules::Cat
     };
     const bool check_script = script(original) != script(candidate);
     const std::uint64_t smoke_ticks = check_script ? 180 : 2;
-    auto player = launch_prepared_player(root, active, lock, verified,
+    auto player = launch_prepared_player(root, active, lock, catalog, verified,
         {.headless = true, .software_dx12 = software_dx12, .ticks = smoke_ticks, .capture = capture}, check_script ? 90'000 : 30'000, check_script);
     const auto& log = player.at("run_log").get_ref<const std::string&>();
     const auto gpu = player.value("gpu", Json::object());
@@ -984,6 +999,7 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     }
 
     auto session = primitive_request(root, active, {});
+    if (action) apply_runtime_settings(session, catalog, active.document, lock.at("activation_order"));
     const auto scene = request_scene(session);
     session["scene"] = "primitive.scene.json";
     session["asset_project"] = ".";

@@ -3,6 +3,7 @@
 #include "apps/player/studio_link.hpp"
 #include "engine/commands/launch.hpp"
 #include "engine/modules/resolver.hpp"
+#include "engine/modules/parameters.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -62,6 +63,21 @@ std::string player_diagnostic(const modules::ValidationError& failure)
     return message;
 }
 
+void cancel_attacks(detail::Checkpoint& state)
+{
+    // A paused swap can be followed by a save or another swap before a single tick runs.
+    state.script.active_until = 0;
+    if (state.enemy_state == arena::EnemyState::attack || state.enemy_state == arena::EnemyState::recover)
+        state.enemy_state = arena::EnemyState::idle;
+    for (auto& fighter : state.fighters) {
+        if (!fighter.attack_id) continue;
+        fighter.attack_id = fighter.attack_start = 0;
+        fighter.direction = {};
+        fighter.hit = {};
+        fighter.cooldown_until = 0;
+    }
+}
+
 bool same_state(const detail::Checkpoint& source, const detail::Checkpoint& candidate)
 {
     const auto equal = [](const kernel::Vec3& a, const kernel::Vec3& b) {
@@ -69,6 +85,7 @@ bool same_state(const detail::Checkpoint& source, const detail::Checkpoint& cand
     };
     if (source.version != detail::Checkpoint::schema || candidate.version != source.version ||
         source.scene_hash != candidate.scene_hash || source.script != candidate.script ||
+        source.switches != candidate.switches ||
         source.tick != candidate.tick || source.enemy_state != candidate.enemy_state ||
         source.player != candidate.player || source.enemy != candidate.enemy ||
         !equal(source.player_position, candidate.player_position) || !equal(source.enemy_position, candidate.enemy_position) ||
@@ -175,7 +192,7 @@ struct PlaySession::Session {
 struct PlaySession::Reload {
     std::string phase{"freezing"};
     std::string error;
-    bool was_paused{};
+    bool was_paused{}, combat_enabled{true};
     DWORD source_pid{}, target_pid{};
     std::uint32_t serial{};
     std::uint64_t revision{}, tick{};
@@ -245,9 +262,12 @@ void PlaySession::begin_reload(const std::filesystem::path& root, const Json& ca
     }
     auto reload = std::make_unique<Reload>();
     reload->revision = receipt.at("revision").get<std::uint64_t>();
-    reload->launch = [root, candidate, lock, receipt](const commands::StudioRun& studio, Binding& identity) {
+    const auto fields = modules::module_parameters(project_->catalog, candidate, lock.at("activation_order"));
+    if (fields.contains("combat_enabled"))
+        reload->combat_enabled = fields.at("combat_enabled").at("value").get<bool>();
+    reload->launch = [root, candidate, lock, receipt, source = project_](const commands::StudioRun& studio, Binding& identity) {
         identity.store(save_identity(candidate, lock, receipt, studio.revision));
-        return commands::run_prepared(root, candidate, lock, receipt, studio);
+        return commands::run_prepared(root, source->catalog, candidate, lock, receipt, studio);
     };
     begin_swap(std::move(reload));
 }
@@ -285,6 +305,10 @@ void PlaySession::update_reload(int x, int y, int width, int height)
         return reject_reload("Player did not restore and render in time");
     }
     const auto& source = session_->frame;
+    if (!reload.candidate && source.frozen == reload_serial_ && !reload.combat_enabled) {
+        if (!reload.restore) reload.restore = source.checkpoint;
+        cancel_attacks(*reload.restore);
+    }
     const auto& checkpoint = reload.restore ? *reload.restore : source.checkpoint;
     if (!reload.candidate) {
         if (source.frozen != reload_serial_) return;
@@ -317,7 +341,7 @@ void PlaySession::update_reload(int x, int y, int width, int height)
     }
     if (!frame.paused || frame.tick != reload.tick || !frame.submitted_frames || frame.validation_errors ||
         frame.visible || frame.focused || !frame.pid || frame.pid == reload.source_pid ||
-        !same_state(checkpoint, frame.checkpoint)) {
+        frame.combat_enabled != reload.combat_enabled || !same_state(checkpoint, frame.checkpoint)) {
         return reject_reload("Candidate did not preserve the declared state in its first DX12 frame");
     }
     reload.target_pid = frame.pid;
@@ -453,6 +477,7 @@ void PlaySession::update_persistence()
         auto reload = std::make_unique<Reload>();
         reload->revision = session_->channel->revision;
         reload->restore = result.state;
+        reload->combat_enabled = session_->frame.combat_enabled;
         reload->launch = [source = project_](const commands::StudioRun& studio, Binding& identity) {
             return source->run(studio, identity);
         };
@@ -506,7 +531,8 @@ Json PlaySession::state() const
         {"player_position", frame.player_position}, {"enemy_position", frame.enemy_position},
         {"player_hp", frame.player_hp}, {"enemy_hp", frame.enemy_hp}, {"phase", text(frame.phase)},
         {"cooldown_ticks", frame.cooldown_ticks}, {"revision", session_ ? session_->channel->revision : 0},
-        {"camera", text(frame.camera)}, {"damage", frame.damage},
+        {"camera", text(frame.camera)}, {"damage", frame.damage}, {"active_switches", frame.active_switches},
+        {"combat_enabled", frame.combat_enabled}, {"navigation_enabled", frame.navigation_enabled},
         {"gpu", {{"adapter", text(frame.adapter)}, {"submitted_frames", frame.submitted_frames},
                  {"software_adapter", frame.software_adapter}, {"resizes", frame.resizes},
                  {"debug_layer", frame.debug_layer}, {"errors", frame.validation_errors}}},
@@ -526,7 +552,7 @@ Json PlaySession::state() const
         state["reload"]["checkpoint"] = {
             {"tick", saved.tick}, {"round_tick", saved.script.tick}, {"combat_tick", saved.combat.tick},
             {"heartbeat_remaining", saved.script.heartbeat_remaining}, {"enemy_active_until", saved.script.active_until},
-            {"last_attack", saved.combat.last_attack}, {"dash_remaining", saved.dash_remaining}};
+            {"active_switches", saved.switches.count}, {"last_attack", saved.combat.last_attack}, {"dash_remaining", saved.dash_remaining}};
     }
     if (session_ && session_->finished && session_->output.is_object()) {
         const auto& output = session_->output;

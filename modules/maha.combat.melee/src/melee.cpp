@@ -101,6 +101,15 @@ struct Melee::Session {
     std::uint64_t tick{};
     std::uint64_t next_attack{};
     std::uint64_t rules_revision{};
+
+    Result<void> check_tick(std::uint64_t fixed_tick) const
+    {
+        if (!program || fixed_tick != tick + 1 ||
+            fixed_tick > exact_tick_limit - std::max(duration(rules), std::uint64_t(rules.immunity_ticks))) {
+            return std::unexpected(fail("E_COMBAT_TICK", "Combat requires the next fixed tick and accepted rules"));
+        }
+        return {};
+    }
 };
 
 Melee::Melee(std::unique_ptr<Session> session) : session_(std::move(session)) {}
@@ -166,16 +175,27 @@ Result<void> Melee::replace_rules(std::string_view source, std::uint64_t revisio
     return {};
 }
 
+Result<void> Melee::step_inactive(std::uint64_t fixed_tick)
+{
+    auto& session = *session_;
+    if (auto checked = session.check_tick(fixed_tick); !checked) return checked;
+    // Keep the restored checkpoint intact until the first resumed tick, then cancel pending strikes.
+    for (auto& fighter : session.fighters) {
+        if (!fighter.attack) continue;
+        fighter.attack.reset();
+        fighter.cooldown = 0;
+    }
+    session.tick = fixed_tick;
+    return {};
+}
+
 Result<std::vector<Event>> Melee::step(std::uint64_t fixed_tick, std::span<const AttackRequest> requests,
     std::span<const TargetAttack> targeted)
 {
     auto& session = *session_;
     const auto& rules = session.rules;
     const auto lock_ticks = duration(rules);
-    if (!session.program || fixed_tick != session.tick + 1
-        || fixed_tick > exact_tick_limit - std::max(lock_ticks, std::uint64_t(rules.immunity_ticks))) {
-        return std::unexpected(fail("E_COMBAT_TICK", "Combat requires the next fixed tick and accepted rules"));
-    }
+    if (auto checked = session.check_tick(fixed_tick); !checked) return std::unexpected(std::move(checked.error()));
     auto staged = session.fighters;
     std::vector<std::optional<Vec3>> presses(staged.size());
     std::vector<bool> received(staged.size());
