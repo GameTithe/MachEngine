@@ -156,7 +156,8 @@ int run(HINSTANCE instance, const Options& options)
         render::Dx12Renderer& renderer;
         ~Drain() { (void)renderer.wait_idle(); }
     } drain{renderer};
-    Editor editor(window.hwnd, options.workspace, options.project, options.pipe, theme, renderer, compositor);
+    Editor editor(window.hwnd, options.workspace, options.project, options.pipe, theme, renderer, compositor,
+                  modules::load_catalog(fs::u8path(MAHA_SOURCE_ROOT) / "modules"));
     if (!options.hidden) {
         if (options.reset_layout) editor.reset_layout();
         ShowWindow(window.hwnd, SW_SHOWMAXIMIZED);

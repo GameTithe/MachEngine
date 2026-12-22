@@ -1,7 +1,7 @@
 #include "editor.hpp"
 
 #include "engine/commands/launch.hpp"
-#include "engine/commands/movement_speed.hpp"
+#include "engine/modules/parameters.hpp"
 #include "engine/commands/assetdb.hpp"
 #include "engine/commands/combat_script.hpp"
 #include "engine/commands/project.hpp"
@@ -57,7 +57,7 @@ Json command_list()
         {"script", "Validate and replace the active combat Luau source on a clean stopped project. Supply expected_sha256 and source or null to reset."},
         {"asset_reimport", "Use a listed asset_id and its expected_key to cook and validate again"},
         {"prefab", "Create, instantiate, reapply, revert or detach by entity UUID and action"},
-        {"profile", "Set preset, integer damage [1,10000] or movement_speed [0.01,32] m/s"},
+        {"profile", "Set preset or fields from parameters. Legacy damage and movement_speed are accepted"},
         {"tool", "Choose select, move, rotate or scale"}, {"panel", "Set panel by id and visible boolean"},
         {"grid", "Set enabled boolean"}, {"snap", "Set enabled boolean"},
         {"camera", "Set editor camera value with target XYZ, yaw_deg, pitch_deg, distance_m"},
@@ -80,7 +80,12 @@ void validate_shape(const Json& command)
                 std::ranges::all_of(fields, [&](auto key) { return command.contains(key); }));
     };
     if (op == "profile") {
-        const auto fields = command.contains("preset") + command.contains("damage") + command.contains("movement_speed");
+        if (command.contains("fields")) {
+            const auto& values = command.at("fields");
+            require(values.is_object() && !values.empty() && !command.contains("damage") && !command.contains("movement_speed"));
+        }
+        const auto fields = command.contains("preset") + command.contains("damage") + command.contains("movement_speed") +
+                            command.contains("fields");
         require(fields && command.size() == 1u + fields);
     } else if (op == "script") {
         exact({"expected_sha256","source"});
@@ -132,9 +137,9 @@ struct Editor::ReloadGate {
 };
 
 Editor::Editor(void* window, fs::path workspace, fs::path project, std::string pipe, Theme& theme,
-    render::Dx12Renderer& renderer, Compositor& compositor)
+    render::Dx12Renderer& renderer, Compositor& compositor, modules::Catalog catalog)
     : window_(window), workspace_(std::move(workspace)), pipe_id_(std::move(pipe)), theme_(theme),
-      renderer_(renderer), compositor_(compositor), catalog_(modules::load_catalog(fs::u8path(MAHA_SOURCE_ROOT) / "modules")),
+      renderer_(renderer), compositor_(compositor), catalog_(std::move(catalog)),
       bridge_(pipe_id_), context_id_(kernel::Uuid::generate().str())
 {
     fs::create_directories(workspace_);
@@ -190,17 +195,10 @@ bool Editor::can_configure() const
         (last_mode_ == "paused" || last_mode_ == "playing") && runtime_.at("tick") != 0);
 }
 
-int Editor::damage() const
-{
-    const auto& combat = draft().project.at("settings").at("combat");
-    return combat.value("rules", Json::object()).value("damage",
-        document_.saved.at("parameters").at("damage").at("default").get<int>());
-}
-
 void Editor::sync_settings()
 {
-    damage_edit_ = damage();
-    speed_edit_ = commands::configured_movement_speed(draft().project.at("settings"));
+    parameters_ = modules::module_parameters(catalog_, draft().project, draft().activation_order);
+    field_edits_.clear();
 }
 
 void Editor::log(std::string message, std::string code)
@@ -284,7 +282,7 @@ void Editor::start_work(std::string op, const fs::path& path, const std::string&
         }
         if (op == "script") commands::edit_combat_script(doc.current.project, catalog_, arguments);
         if (op == "create" || op == "open") {
-            if (op == "create") commands::create_project(path, preset_file(preset), catalog_);
+            if (op == "create") commands::create_project(path, preset_file(preset), catalog_, arguments);
             return Document::load(path, catalog_);
         }
         if (op == "asset_reimport") {
@@ -488,9 +486,6 @@ Json Editor::state() const
         auto info = commands::prefab_info(draft().project.at("settings"), e.at("id").get<std::string>());
         if (!info.is_null()) e["prefab"] = std::move(info);
     }
-    auto params = document_.saved.at("parameters");
-    params["damage"]["value"] = damage();
-    params["movement_speed"]["value"] = commands::configured_movement_speed(draft().project.at("settings"));
     auto runtime = runtime_;
     runtime.erase("run_log");
     runtime.erase("run_diagnostics");
@@ -509,7 +504,7 @@ Json Editor::state() const
         {"context", context()}, {"selected", selected().empty() ? Json(nullptr) : Json(selected())},
         {"panels", panels}, {"controls", controls_}, {"scene", std::move(scene)},
         {"viewport", viewport_.state(true)}, {"camera", view_state_.at("camera")}, {"tool", tool_},
-        {"grid", viewport_.grid}, {"snap", viewport_.snap}, {"parameters", params},
+        {"grid", viewport_.grid}, {"snap", viewport_.snap}, {"parameters", parameters_},
         {"modules", {{"bindings", project.at("bindings")}, {"roots", project.at("modules")},
             {"presets", document_.saved.at("presets")}, {"installed", document_.saved.at("installed")},
             {"activation_order", draft().activation_order}, {"unavailable", document_.saved.at("unavailable")}}},

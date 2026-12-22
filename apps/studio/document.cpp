@@ -1,7 +1,7 @@
 #include "document.hpp"
 
 #include "engine/commands/launch.hpp"
-#include "engine/commands/movement_speed.hpp"
+#include "engine/commands/module_settings.hpp"
 #include "engine/commands/assetdb.hpp"
 #include "engine/commands/combat_script.hpp"
 #include "engine/commands/project.hpp"
@@ -70,19 +70,14 @@ void Draft::change(const fs::path& root, const modules::Catalog& catalog, const 
             if (plan.at("id") != preset) throw ValidationError("E_PROFILE", "", "Mismatched preset");
             project = commands::select_preset(project, plan);
         }
-        if (command.contains("damage")) {
-            const auto& value = command.at("damage");
-            if (!value.is_number_integer() || value < 1 || value > 10000)
-                throw ValidationError("E_ARGUMENT", "", "Damage must be an integer from 1 to 10000");
-            project["settings"]["combat"]["rules"]["damage"] = value;
+        auto values = command.value("fields", Json::object());
+        for (auto key : {"movement_speed", "damage"}) {
+            if (!command.contains(key)) continue;
+            if (values.contains(key)) throw ValidationError("E_ARGUMENT", key, "Setting supplied twice");
+            values[key] = command.at(key);
         }
-        if (command.contains("movement_speed")) {
-            const auto& value = command.at("movement_speed");
-            if (!commands::valid_movement_speed(value))
-                throw ValidationError("E_ARGUMENT", "/settings/movement_speed", "Expected a speed from 0.01 to 32 m/s");
-            project["settings"]["movement_speed"] = value;
-        }
-        activation_order = modules::resolve(catalog, project).at("activation_order");
+        commands::set_module_settings(catalog, project, values);
+        activation_order = modules::activation_order(catalog, project);
         label = "게임 설정 변경";
         return;
     }

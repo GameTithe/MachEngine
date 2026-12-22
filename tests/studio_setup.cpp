@@ -5,6 +5,7 @@
 #include "engine/kernel/kernel.hpp"
 #include <imgui_impl_dx12.h>
 
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <iostream>
@@ -26,7 +27,7 @@ template<class T> T checked(kernel::Result<T> result)
     if constexpr (!std::is_void_v<T>) return std::move(*result);
 }
 
-void test()
+void test(bool extension)
 {
     const auto id = kernel::Uuid::generate().str();
     const auto root = fs::current_path() / ("setup-" + id.substr(0, 8));
@@ -56,7 +57,18 @@ void test()
         render::Dx12Renderer& renderer;
         ~Drain() { (void)renderer.wait_idle(); }
     } drain{renderer};
-    Editor editor(window, root, {}, id, theme, renderer, compositor);
+    auto catalog = modules::load_catalog(fs::u8path(MAHA_SOURCE_ROOT) / "modules");
+    if (extension) {
+        // Contribute an arbitrary additional field without touching the installed package.
+        auto& manifest = catalog.packages.at("maha.interaction.switch").manifest;
+        manifest["editor"]["fields"]["test_duration"] = {
+            {"type", "number"}, {"label", "표시 시간"}, {"group", "조작"}, {"order", 40},
+            {"description", "표시 유지 시간"}, {"unit", "s"}, {"default", 2.5},
+            {"min", 1}, {"max", 4}, {"step", 0.1}, {"requires_any", {"maha.camera.third_person"}},
+            {"disabled_reason", "3인칭만 지원합니다."}};
+        modules::validate_document(manifest, modules::DocumentKind::module);
+    }
+    Editor editor(window, root, {}, id, theme, renderer, compositor, std::move(catalog));
     auto frame = [&](const char* capture = nullptr) {
         editor.update(false);
         ImGui_ImplDX12_NewFrame();
@@ -125,6 +137,33 @@ void test()
     };
 
     for (int i = 0; i < 5; ++i) frame();
+    if (extension) {
+        chord(ImGuiKey_Comma);
+        const auto present = [&] {
+            return std::ranges::any_of(editor.controls(), [](const Json& field) { return field.at("id") == "settings.test_duration"; });
+        };
+        check(!present(), "Inactive package leaked a setting");
+        click("settings.interaction_enabled");
+        const auto field = [&] { return control("settings.test_duration"); };
+        check(field().at("owner") == "maha.interaction.switch" && field().at("value") == 2.5, "Default not read");
+        click("settings.test_duration", 48);
+        check(field().at("value") == 4, "Contributed range was ignored");
+        click("settings.camera.first_person");
+        check(field().at("enabled") == false && field().at("disabled_reason") == "3인칭만 지원합니다.",
+              "Contributed dependency was ignored");
+        click("settings.camera.third_person");
+        check(field().at("enabled") == true && field().at("value") == 4, "Dependency change lost the field value");
+        click("settings.interaction_enabled");
+        check(!present(), "Removing an optional package left its setting visible");
+        chord(ImGuiKey_Z);
+        check(field().at("value") == 4, "Reactivating a package lost its settings");
+        click("reset.test_duration");
+        check(field().at("value") == 2.5, "Reset ignored the contributed default");
+        frame("extension.png");
+        checked(renderer.wait_idle());
+        check(renderer.validation_errors().empty(), "DX12 validation failed");
+        return;
+    }
     chord(ImGuiKey_N);
     check(control("project.create").at("enabled") == false, "Empty name accepted");
     io.AddInputCharactersUTF8("CON");
@@ -199,6 +238,78 @@ void test()
     check(speed() > initial, "Redo did not reapply speed");
     click("reset.movement_speed");
     check(speed() == initial && editor.title().starts_with(L"TestWorld"), "Reset failed");
+
+    const auto field = [&](const std::string& key) -> const Json& { return control("settings." + key); };
+    const auto value = [&](const std::string& key) { return field(key).at("value"); };
+    const auto disabled = [&](const std::string& id) {
+        const auto& item = control(id);
+        check(item.at("enabled") == false && !item.value("disabled_reason", "").empty(),
+              id + " should be disabled with a reason");
+    };
+    const auto no_distance = [&] {
+        for (const auto& item : editor.controls())
+            check(item.at("id") != "settings.camera_distance", "Third-person distance leaked into another camera");
+    };
+    const auto choose = [&](const std::string& key, const std::string& option) {
+        click("settings." + key);
+        click("settings." + key + "." + option);
+        check(value(key) == option, "Failed to select " + key + " = " + option);
+    };
+    const auto toggle = [&](const std::string& key) {
+        const bool before = value(key).get<bool>();
+        click("settings." + key);
+        check(value(key) == !before, "Toggle did not change " + key);
+    };
+
+    no_distance();
+    disabled("settings.rotation_speed");
+    click("settings.camera.first_person");
+    no_distance();
+    check(field("rotation_speed").at("enabled") == true, "First person cannot adjust rotation speed");
+    click("settings.camera.third_person");
+    choices("settings", "third_person", "pbr");
+    click("hierarchy." + project.at("settings").at("combat").at("actors").at(0).at("id").get<std::string>());
+    check(value("camera_distance") == 4.0 && value("rotation_speed") == 1.0, "Wrong camera defaults");
+    check(value("movement_mode") == "wasd" && value("aim_mode") == "auto", "Wrong control defaults");
+    check(value("combat_enabled") == true && value("navigation_enabled") == true &&
+          field("damage").at("enabled") == true && control("combat.damage").at("enabled") == true,
+          "Wrong gameplay defaults");
+    frame("fields.png");
+    click("settings.camera_distance", 20.f);
+    click("settings.rotation_speed", 20.f);
+    check(value("camera_distance").get<double>() > 4 && value("rotation_speed").get<double>() > 1,
+          "Camera drags did not update both fields");
+    choose("movement_mode", "arrows");
+    choose("aim_mode", "movement");
+    toggle("navigation_enabled");
+    toggle("interaction_enabled");
+    toggle("combat_enabled");
+    disabled("settings.damage");
+    disabled("combat.damage");
+    io.AddMousePosEvent(2,2);
+    frame();
+    frame("changed.png");
+    chord(ImGuiKey_Z);
+    check(value("combat_enabled") == true && field("damage").at("enabled") == true &&
+          control("combat.damage").at("enabled") == true && value("navigation_enabled") == false,
+          "Combat undo changed another module or left damage disabled");
+    chord(ImGuiKey_Y);
+    check(value("combat_enabled") == false, "Combat redo failed");
+    disabled("settings.damage");
+    disabled("combat.damage");
+
+    toggle("combat_enabled");
+    toggle("interaction_enabled");
+    toggle("navigation_enabled");
+    choose("aim_mode", "auto");
+    choose("movement_mode", "wasd");
+    click("reset.rotation_speed");
+    click("reset.camera_distance");
+    check(value("camera_distance") == 4.0 && value("rotation_speed") == 1.0, "Camera defaults were not restored");
+    click("settings.camera.top_down");
+    choices("settings", "top_down", "pbr");
+    check(editor.title().starts_with(L"TestWorld"), "Restoring optional defaults left a dirty project");
+
     theme.apply(1.5f);
     editor.reset_layout();
     frame();
@@ -224,15 +335,62 @@ void test()
     chord(ImGuiKey_Comma);
     choices("settings", "top_down", "pbr");
     frame("toolbar-compact.png");
+    theme.apply(1.f);
+    editor.reset_layout();
+    frame();
+    frame();
+    chord(ImGuiKey_N);
+    io.AddInputCharactersUTF8("Configured");
+    frame();
+    click("project.details");
+    check(control("project.camera_distance").at("value") == 4.0, "Missing wizard metadata");
+    click("project.camera_distance", 20.f);
+    const auto distance = control("project.camera_distance").at("value");
+    check(distance.get<double>() > 4.0, "Wizard distance was not applied");
+    click("project.movement_mode");
+    click("project.movement_mode.arrows");
+    const auto previous_order = control("project.details").at("activation_order");
+    click("project.interaction_enabled");
+    const auto next_order = control("project.details").at("activation_order");
+    check(next_order.size() == previous_order.size() + 1 &&
+          std::ranges::find(next_order, "maha.interaction.switch") != next_order.end(), "Stale wizard module graph");
+    click("project.combat_enabled");
+    check(control("project.damage").at("enabled") == false, "Wizard ignored combat dependency");
+    check(control("project.create").at("bounds")[1].get<float>() + 30.f <= height,
+          "Expanded wizard clipped its create action");
+    io.AddMousePosEvent(2, 2);
+    frame();
+    frame("configured.png");
+    click("project.create");
+    const auto configured_deadline = std::chrono::steady_clock::now() + 30s;
+    while (!editor.title().starts_with(L"Configured")) {
+        check(std::chrono::steady_clock::now() < configured_deadline, "Configured project did not open");
+        frame();
+    }
+    const auto configured = Json::parse(std::ifstream(root / "Configured" / "project.maha.json"));
+    const auto& prefs = configured.at("settings").at("module_settings");
+    check(prefs.at("camera_distance") == distance && prefs.at("movement_mode") == "arrows" &&
+          prefs.at("combat_enabled") == false && !prefs.contains("interaction_enabled"), "Wizard lost settings");
+    check(std::ranges::any_of(configured.at("modules"), [](const Json& item) {
+        return item.at("id") == "maha.interaction.switch";
+    }), "Wizard did not activate the optional module");
+    click("profile");
+    check(value("movement_mode") == "arrows" && value("interaction_enabled") == true &&
+        value("combat_enabled") == false && value("camera_distance") == distance, "Creation and settings disagree");
+    chord(ImGuiKey_N);
+    if (control("project.details").at("value") == false) click("project.details");
+    check(control("project.camera_distance").at("value") == 4.0 &&
+          control("project.interaction_enabled").at("value") == false, "Wizard leaked previous choices");
+    click("project.cancel");
     checked(renderer.wait_idle());
     check(renderer.validation_errors().empty(), "DX12 validation failed");
 }
 }
 
-int main()
+int main(int argc, char** argv)
 {
     try {
-        test();
+        test(argc == 2 && std::string_view(argv[1]) == "--extension");
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

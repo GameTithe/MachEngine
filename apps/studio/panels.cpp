@@ -418,14 +418,7 @@ void Editor::inspector()
         tint(muted,"초기 HP   " + actor.at("health").dump());
         ImGui::SameLine(122*s);
         ImGui::AlignTextToFramePadding();
-        tint(muted,"공격력");
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(-1);
-        ImGui::DragInt("##damage",&damage_edit_,.5f,1,10000,"%d",ImGuiSliderFlags_AlwaysClamp);
-        record("combat.damage","공격력",can_edit(),{},damage_edit_,"integer");
-        if (ImGui::IsItemActive()) modifying_ = true;
-        if (ImGui::IsItemDeactivatedAfterEdit()) submit({{"op","profile"},{"damage",damage_edit_}});
-        tooltip("이 장면의 근접 전투 공통 규칙");
+        parameter_row("damage", parameters_.at("damage"), false, true);
     }
     ImGui::SeparatorText("Prefab");
     const auto prefab = [&](const char* action, const char* label, bool enabled = true) {

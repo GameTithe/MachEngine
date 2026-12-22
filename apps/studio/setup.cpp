@@ -1,9 +1,11 @@
 #include "style.hpp"
+#include "engine/commands/project.hpp"
 
 #include <imgui_stdlib.h>
 #include <algorithm>
 #include <cctype>
 #include <format>
+#include <map>
 
 namespace maha::studio {
 using namespace ui;
@@ -66,13 +68,24 @@ void binding_table(const Json& labels, const Json& current, const Json& next)
     ImGui::EndTable();
 }
 
-void controls_hint(const Json& labels, const Json& bindings)
+void controls_hint(const Json& labels, const Json& bindings, const Json& parameters)
 {
     const auto role = [&](const char* slot) {
-        const auto id = bindings.at(slot).get<std::string>();
+        const auto id = bindings.value(slot, std::string(slot));
         return labels.value(id, id);
     };
-    ImGui::TextWrapped("%s   /   %s 조준", role("control.player").c_str(), role("aim.player").c_str());
+    const auto selected = [&](const char* key) {
+        if (!parameters.contains(key) || !parameters.at(key).contains("options")) return std::string{};
+        const auto& field = parameters.at(key);
+        for (const auto& option : field.at("options")) {
+            if (option.at("value") != field.at("value")) continue;
+            if (option.contains("binding")) return role(option.at("binding").get_ref<const std::string&>().c_str());
+            return option.at("label").get<std::string>();
+        }
+        return std::string{};
+    };
+    ImGui::TextWrapped("%s · %s   /   %s 조준", selected("movement_mode").c_str(),
+        role("control.player").c_str(), selected("aim_mode").c_str());
     if (bindings.at("control.player") == "maha.control.top_down")
         tint(muted, "클릭 이동은 미지원 · 경로 탐색과 클릭 조작 모듈이 필요합니다.");
     else if (bindings.at("camera.primary") == "maha.camera.first_person")
@@ -87,7 +100,7 @@ std::string Editor::ProjectChoices::preset() const
     return std::format("action.{}.{}", provider_key(camera), provider_key(style));
 }
 
-void Editor::module_choices(ChoiceArea area, bool compact)
+void Editor::module_choices(ChoiceArea area, bool compact, std::string_view role)
 {
     const auto& saved = document_.saved;
     const auto& presets = saved.at("presets");
@@ -100,11 +113,15 @@ void Editor::module_choices(ChoiceArea area, bool compact)
     const auto s = theme_.scale;
 
     const auto row = [&](const char* group, const char* title, const char* slot, const char* keep,
-                         std::string& pending, std::initializer_list<std::string_view> providers, float menu_width) {
+                         std::string& pending, float menu_width) {
+        if (!role.empty() && role != slot) return;
+        const auto& choices = saved.at("providers");
+        if (!choices.contains(slot) || choices.at(slot).empty()) return;
+        const auto& providers = choices.at(slot);
         const auto key = std::format("{}.{}", prefix, group);
         const auto& current = creating ? pending : bindings.at(slot).get_ref<const std::string&>();
         const auto caption = [&](std::string_view provider) {
-            return provider == "maha.render.pbr" ? std::string("PBR") : labels.value(std::string(provider), std::string(provider));
+            return labels.value(std::string(provider), std::string(provider));
         };
         const auto preview = compact ? caption(current) : std::format("{}   {}", title, caption(current));
         ImGui::PushID(key.c_str());
@@ -127,7 +144,8 @@ void Editor::module_choices(ChoiceArea area, bool compact)
         const auto count = static_cast<float>(providers.size());
         const float width = (ImGui::GetContentRegionAvail().x - (count-1)*ImGui::GetStyle().ItemSpacing.x) / count;
         bool first = true;
-        for (const auto provider : providers) {
+        for (const auto& entry : providers) {
+            const auto& provider = entry.get_ref<const std::string&>();
             // During creation, two valid pairs may have no valid intermediate pair.
             // In an open project each click must preserve the other binding.
             const auto found = std::ranges::find_if(presets, [&](const Json& item) {
@@ -155,7 +173,7 @@ void Editor::module_choices(ChoiceArea area, bool compact)
                     ImGui::PushStyleColor(ImGuiCol_ButtonActive, accent);
                     ImGui::PushStyleColor(ImGuiCol_Text, inset);
                 }
-                pressed = ImGui::Button(label.c_str(), {std::max(1.f, width),29*s});
+                pressed = ImGui::Button(label.c_str(), {std::max(1.f, width), ImGui::GetFrameHeight()});
                 if (selected) ImGui::PopStyleColor(4);
             }
             ImGui::EndDisabled();
@@ -173,7 +191,7 @@ void Editor::module_choices(ChoiceArea area, bool compact)
                 ImGui::SetNextWindowSize({std::min(474*s, ImGui::GetMainViewport()->Size.x * .94f), 0});
                 if (ImGui::BeginTooltip()) {
                     tint(amber, std::format("{} 변경    /    {} → {}", title, caption(current), label));
-                    if (next.at("camera.primary") != bindings.at("camera.primary")) controls_hint(labels, next);
+                    if (next.at("camera.primary") != bindings.at("camera.primary")) controls_hint(labels, next, parameters_);
                     binding_table(labels, bindings, next);
                     ImGui::EndTooltip();
                 }
@@ -186,11 +204,9 @@ void Editor::module_choices(ChoiceArea area, bool compact)
         }
         ImGui::PopID();
     };
-    row("style", "렌더", "render.style", "camera.primary", new_choices_.style,
-        {"maha.render.toon","maha.render.pbr"}, compact ? 76 : 112);
+    row("style", "렌더", "render.style", "camera.primary", new_choices_.style, compact ? 76 : 112);
     if (toolbar) ImGui::SameLine(0,8*s);
-    row("camera", "카메라", "camera.primary", "render.style", new_choices_.camera,
-        {"maha.camera.first_person","maha.camera.third_person","maha.camera.top_down"}, compact ? 86 : 134);
+    row("camera", "카메라", "camera.primary", "render.style", new_choices_.camera, compact ? 86 : 134);
 }
 
 void Editor::project_setup()
@@ -202,6 +218,9 @@ void Editor::project_setup()
         new_name_.clear();
         new_error_.clear();
         new_choices_ = {};
+        new_overrides_.clear();
+        preview_preset_.clear();
+        field_edits_.clear();
         if (!presets.empty() && !preset_info(presets, new_choices_.preset())) {
             const auto& bindings = presets.front().at("bindings");
             new_choices_ = {bindings.at("render.style").get<std::string>(),bindings.at("camera.primary").get<std::string>()};
@@ -210,10 +229,10 @@ void Editor::project_setup()
     }
     auto* view = ImGui::GetMainViewport();
     const auto s = theme_.scale;
-    ImGui::SetNextWindowPos(view->GetCenter(), ImGuiCond_Appearing, {.5f,.5f});
+    ImGui::SetNextWindowPos(view->GetCenter(), ImGuiCond_Always, {.5f,.5f});
     const auto width = std::min(544*s, view->Size.x * .96f);
     ImGui::SetNextWindowSizeConstraints({width,0}, {width,view->Size.y * .94f});
-    if (!ImGui::BeginPopupModal("새 프로젝트", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (!ImGui::BeginPopupModal("새 프로젝트", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) return;
     strong(theme_, "아레나");
     ImGui::SameLine();
     tint(muted, "Windows x64   /   DirectX 12");
@@ -230,13 +249,34 @@ void Editor::project_setup()
     module_choices(ChoiceArea::project);
     const auto selection = new_choices_.preset();
     const auto* preset = preset_info(presets, selection);
-    const bool ready = preset && preset->at("target") == "windows-x64";
-    ImGui::SeparatorText("조작과 필수 모듈");
+    const bool available = preset && preset->at("target") == "windows-x64";
+    if (available && (preview_preset_ != selection || preview_overrides_ != new_overrides_)) {
+        preview_preset_ = selection;
+        preview_overrides_ = new_overrides_;
+        preview_error_.clear();
+        try {
+            new_preview_ = commands::preview_project(preset_file(selection), catalog_, new_overrides_);
+        } catch (const std::exception& error) {
+            preview_error_ = error.what();
+        }
+    }
+    const bool ready = available && preview_error_.empty();
+    ImGui::SeparatorText("조작과 모듈 구성");
     if (ready) {
-        const auto& order = preset->at("activation_order");
+        const auto& order = new_preview_.at("activation_order");
         const auto& bindings = preset->at("bindings");
-        controls_hint(saved.at("labels"), bindings);
-        tint(aqua, std::format("필수 모듈 {}개 · 의존성 및 충돌 검사 통과", order.size()));
+        const auto& parameters = new_preview_.at("parameters");
+        controls_hint(saved.at("labels"), bindings, parameters);
+        tint(aqua, std::format("선택 모듈 {}개 · 의존성 및 충돌 검사 통과", order.size()));
+        const bool expand = ImGui::TreeNode("모듈 세부 설정");
+        record("project.details", "모듈 세부 설정", true, {}, expand, "section");
+        controls_.back()["activation_order"] = order;
+        if (expand) {
+            if (ImGui::BeginChild("project-fields", {0, std::min(345*s, view->Size.y * .34f)}))
+                game_settings(parameters, true);
+            ImGui::EndChild();
+            ImGui::TreePop();
+        }
         if (ImGui::TreeNode("연결과 활성화 순서")) {
             binding_table(saved.at("labels"), bindings, bindings);
             unsigned i = 1;
@@ -245,16 +285,23 @@ void Editor::project_setup()
         }
     } else {
         tint(red, "이 조합으로 프로젝트를 만들 수 없습니다.");
+        if (available && !preview_error_.empty()) {
+            ImGui::TextWrapped("%s", preview_error_.c_str());
+            if (ImGui::Button("모듈 설정 초기화")) {
+                new_overrides_.clear();
+                preview_preset_.clear();
+            }
+        }
         if (const auto* issue = preset_info(saved.at("unavailable"), selection))
             ImGui::TextWrapped("%s   %s", issue->at("code").get_ref<const std::string&>().c_str(),
                                issue->at("message").get_ref<const std::string&>().c_str());
     }
     ImGui::Separator();
-    const bool valid = ready && !new_name_.empty() && new_error_.empty() && can_edit() && !dirty_ && !assistant_.valid();
+    const bool valid = ready && preview_overrides_ == new_overrides_ && !new_name_.empty() && new_error_.empty() && can_edit() && !dirty_ && !assistant_.valid();
     if (button("project.create", "프로젝트 만들기", Glyph::plus, valid, {}, true)) {
         new_error_ = name_error(workspace_, new_name_);
         if (new_error_.empty()) {
-            start_work("create", workspace_ / fs::u8path(new_name_), selection);
+            start_work("create", workspace_ / fs::u8path(new_name_), selection, new_preview_.at("changes"));
             ImGui::CloseCurrentPopup();
         }
     }
@@ -263,43 +310,200 @@ void Editor::project_setup()
     ImGui::EndPopup();
 }
 
-void Editor::game_settings()
+void Editor::parameter_row(const std::string& key, const Json& field, bool creating, bool inspector)
 {
-    const auto& params = document_.saved.at("parameters");
-    const auto& labels = document_.saved.at("labels");
+    const auto& current = field.at("value");
+    const auto& initial = field.at("default");
+    const auto& label = field.at("label").get_ref<const std::string&>();
+    const auto& type = field.at("type").get_ref<const std::string&>();
+    const auto id = (creating ? "project." : inspector ? "combat." : "settings.") + key;
     const auto s = theme_.scale;
-    const bool enabled = can_configure();
-    const auto field = [&](const char* key, auto& value) {
-        using T = std::remove_reference_t<decltype(value)>;
-        constexpr bool integral = std::is_integral_v<T>;
-        const auto& meta = params.at(key);
-        const auto min = meta.at("min").get<T>(), max = meta.at("max").get<T>(), initial = meta.at("default").get<T>();
-        const auto& label = labels.at(key).get_ref<const std::string&>();
-        const auto unit = meta.value("unit", "");
-        ImGui::PushID(key);
-        ImGui::AlignTextToFramePadding();
-        tint(ink, label);
-        ImGui::SameLine(0, 74*s - ImGui::GetItemRectSize().x);
-        ImGui::SetNextItemWidth(std::clamp(ImGui::GetContentRegionAvail().x-84*s, 70*s, 132*s));
-        ImGui::BeginDisabled(!enabled);
-        const auto fmt = integral ? std::string("%d") : "%.2f " + unit;
-        ImGui::DragScalar("##value", integral ? ImGuiDataType_S32 : ImGuiDataType_Double, &value,
-            integral ? .5f : .05f, &min, &max, fmt.c_str(), ImGuiSliderFlags_AlwaysClamp);
-        record(std::string("settings.") + key, label, enabled, {}, value, integral ? "integer" : "number");
-        if (ImGui::IsItemActive()) modifying_ = true;
-        if (ImGui::IsItemDeactivatedAfterEdit()) submit({{"op","profile"}, {key,value}});
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("%s", std::format("범위 {} ~ {} {}   /   기본값 {} {}\n드래그로 조정 · Ctrl+클릭으로 직접 입력",
-                min, max, unit, initial, unit).c_str());
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        const auto tip = std::format("{} 기본값 {} {} 복원", label, initial, unit);
-        button((std::string("reset.") + key).c_str(), "기본값", Glyph::none, enabled && value != initial,
-               {{"op","profile"}, {key,initial}}, false, 0, tip.c_str());
-        ImGui::PopID();
+    const bool enabled = (creating || (inspector ? can_edit() : can_configure())) && field.at("enabled") == true;
+    const auto command = [&](const Json& value) {
+        if (creating || !enabled || value == current) return Json{};
+        return Json{{"op","profile"},{"fields",{{key,value}}}};
     };
-    field("movement_speed", speed_edit_);
-    field("damage", damage_edit_);
+    const auto commit = [&](const Json& value) {
+        if (!enabled || value == current) return;
+        if (!creating) submit(command(value));
+        else new_overrides_[key] = value;
+    };
+    const auto annotate = [&] {
+        auto& item = controls_.back();
+        item["owner"] = field.at("owner");
+        if (!enabled) item["disabled_reason"] = field.at("enabled") == false ? field.at("reason") : Json("현재 변경할 수 없습니다.");
+        if (!ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort)) return;
+        if (ImGui::BeginTooltip()) {
+            ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + 360*s);
+            tint(aqua, label);
+            if (field.at("enabled") == false) tint(amber, field.at("reason").get<std::string>());
+            tint(ink, field.at("description").get<std::string>());
+            if (field.contains("min")) tint(muted, std::format("범위 {} ~ {} {}   /   기본값 {} {}",
+                field.at("min").dump(), field.at("max").dump(), field.at("unit").get<std::string>(),
+                initial.dump(), field.at("unit").get<std::string>()));
+            tint(muted, field.at("owner").get<std::string>());
+            if (!field.at("dependencies").empty()) {
+                std::string required;
+                for (const auto& dep : field.at("dependencies")) {
+                    const auto& name = dep.at("id").get_ref<const std::string&>();
+                    if (!required.empty()) required += ", ";
+                    required += document_.saved.at("labels").value(name, name);
+                }
+                tint(muted, "필수 모듈   " + required);
+            }
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+    };
+
+    ImGui::PushID(id.c_str());
+    ImGui::AlignTextToFramePadding();
+    tint(inspector ? muted : ink, label);
+    const auto label_width = ImGui::GetItemRectSize().x;
+    if (inspector || ImGui::GetContentRegionAvail().x >= std::max(200*s, label_width + 135*s))
+        ImGui::SameLine(0, inspector ? 8*s : std::max(6*s, 89*s - label_width));
+
+    const auto width = ImGui::GetContentRegionAvail().x;
+    const bool number = type == "number" || type == "integer";
+    const bool reset = number && !inspector;
+    ImGui::BeginDisabled(!enabled);
+    if (number) {
+        const auto editing = field_edits_.contains(id) ? field_edits_.at(id) : current;
+        ImGui::SetNextItemWidth(std::max(1.f, width - (reset ? 64*s + ImGui::GetStyle().ItemSpacing.x : 0.f)));
+        const auto step = field.at("step").get<float>();
+        std::string format = type == "integer" ? "%d" : step < .0001f ? "%.6f" : step < .01f ? "%.4f" : "%.2f";
+        const auto& unit = field.at("unit").get_ref<const std::string&>();
+        if (!unit.empty()) format += ' ';
+        for (const char ch : unit) {
+            if (ch == '%') format += '%';
+            format += ch;
+        }
+        Json next;
+        if (type == "integer") {
+            auto value = editing.get<int>();
+            ImGui::DragInt("##value", &value, step, field.at("min").get<int>(), field.at("max").get<int>(),
+                           format.c_str(), ImGuiSliderFlags_AlwaysClamp);
+            next = value;
+        } else {
+            auto value = editing.get<double>();
+            const auto min = field.at("min").get<double>(), max = field.at("max").get<double>();
+            ImGui::DragScalar("##value", ImGuiDataType_Double, &value, step, &min, &max, format.c_str(),
+                              ImGuiSliderFlags_AlwaysClamp);
+            next = value;
+        }
+        if (ImGui::IsItemActive()) {
+            field_edits_[id] = next;
+            if (!creating) modifying_ = true;
+        } else field_edits_.erase(id);
+        if (ImGui::IsItemDeactivatedAfterEdit()) commit(next);
+        record(id, label, enabled, {}, next, type);
+    } else if (type == "enum") {
+        const auto caption = [&](const Json& choice) {
+            if (choice.contains("binding")) {
+                const auto& slot = choice.at("binding").get_ref<const std::string&>();
+                const auto* preset = creating ? preset_info(document_.saved.at("presets"), new_choices_.preset()) : nullptr;
+                const auto& bindings = preset ? preset->at("bindings") : draft().project.at("bindings");
+                const auto owner = bindings.value(slot, slot);
+                return document_.saved.at("labels").value(owner, owner);
+            }
+            return choice.at("label").get<std::string>();
+        };
+        const auto& choices = field.at("options");
+        const auto selected = std::ranges::find_if(choices, [&](const Json& option) { return option.at("value") == current; });
+        ImGui::SetNextItemWidth(-1);
+        const auto caption_text = selected == choices.end() ? current.dump() : caption(*selected);
+        if (ImGui::BeginCombo("##value", caption_text.c_str())) {
+            for (const auto& option : choices) {
+                const auto& next = option.at("value");
+                const auto title = caption(option);
+                ImGui::PushID(next.get_ref<const std::string&>().c_str());
+                if (ImGui::Selectable(title.c_str(), next == current)) commit(next);
+                record(id + "." + next.get<std::string>(), title, enabled, command(next), next == current, "radio");
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        record(id, label, enabled, {}, current, "combo");
+    } else {
+        auto checked = current.get<bool>();
+        if (ImGui::Checkbox(checked ? "활성화###value" : "비활성화###value", &checked)) commit(checked);
+        record(id, label, enabled, command(!current.get<bool>()), current, "boolean");
+    }
+    ImGui::EndDisabled();
+    annotate();
+    if (reset) {
+        ImGui::SameLine();
+        const auto reset_id = (creating ? "project.reset." : "reset.") + key;
+        const bool available = enabled && current != initial;
+        ImGui::BeginDisabled(!available);
+        if (ImGui::Button("기본값", {64*s, ImGui::GetFrameHeight()})) commit(initial);
+        ImGui::EndDisabled();
+        record(reset_id, "기본값", available, command(initial));
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("기본값으로 복원");
+    }
+    ImGui::PopID();
+}
+
+void Editor::game_settings(const Json& parameters, bool creating)
+{
+    const auto s = theme_.scale;
+    const float width = ImGui::GetContentRegionAvail().x / s;
+    const int columns = creating || width < 590 ? 1 : width < 900 ? 2 : 3;
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {8*s, 3*s});
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {7*s, 4*s});
+    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, {13*s, 2*s});
+    ImGui::PushStyleColor(ImGuiCol_Header, color(IM_COL32(44,57,70,255)));
+    const bool compact = !creating && ImGui::GetContentRegionAvail().y < 175*s;
+    std::map<std::string, std::vector<std::string>> groups;
+    for (const auto& [key, field] : parameters.items())
+        groups[field.at("group").get<std::string>()].push_back(key);
+    const auto section = [&](const std::string& name, std::string_view role = {}) {
+        const auto it = groups.find(name);
+        if (it == groups.end() && role.empty()) return;
+        const bool show = (compact && !role.empty()) || ImGui::CollapsingHeader(name.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
+        if (show) {
+            if (!role.empty()) module_choices(ChoiceArea::settings, false, role);
+            if (it != groups.end()) {
+                auto& keys = it->second;
+                std::sort(keys.begin(), keys.end(), [&](const auto& a, const auto& b) {
+                    const auto& left = parameters.at(a).at("order");
+                    const auto& right = parameters.at(b).at("order");
+                    return left == right ? a < b : left < right;
+                });
+                for (const auto& key : keys) parameter_row(key, parameters.at(key), creating);
+            }
+        }
+        if (it != groups.end()) groups.erase(it);
+    };
+    const bool table = columns > 1 && ImGui::BeginTable("module-groups", columns, ImGuiTableFlags_BordersInnerV |
+                                       ImGuiTableFlags_NoPadOuterX | ImGuiTableFlags_SizingStretchProp);
+    if (table) {
+        ImGui::TableSetupColumn("시점", ImGuiTableColumnFlags_WidthStretch, 1.17f);
+        ImGui::TableSetupColumn("입력", ImGuiTableColumnFlags_WidthStretch, 1.f);
+        if (columns == 3) ImGui::TableSetupColumn("규칙", ImGuiTableColumnFlags_WidthStretch, 1.f);
+        ImGui::TableNextColumn();
+    }
+    section("렌더링", creating ? "" : "render.style");
+    section("카메라", creating ? "" : "camera.primary");
+    if (table) ImGui::TableNextColumn();
+    section("조작");
+    const auto hint = [&] {
+        ImGui::PushTextWrapPos(0);
+        controls_hint(document_.saved.at("labels"), draft().project.at("bindings"), parameters);
+        ImGui::PopTextWrapPos();
+    };
+    if (table && columns == 3) {
+        ImGui::Spacing();
+        hint();
+        ImGui::TableNextColumn();
+    }
+    section("게임플레이");
+    if (table) ImGui::EndTable();
+    if (!creating && (!table || columns != 3)) hint();
+    // Fields in groups contributed by new packages need no Studio-specific renderer.
+    while (!groups.empty()) section(groups.begin()->first);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(3);
 }
 
 void Editor::modules_panel()
@@ -319,29 +523,13 @@ void Editor::modules_panel()
         tint(muted, play_.active() ? "플레이 중 변경 시 현재 라운드를 복원합니다." : "Ctrl+S  저장 및 검증     Ctrl+Z  실행 취소");
     }
     ImGui::Separator();
-    if (ImGui::GetContentRegionAvail().x >= 740*s) {
-        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, {16*s, 2*s});
-        if (ImGui::BeginTable("project-options", 2, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_NoPadOuterX)) {
-            ImGui::TableSetupColumn("형식", ImGuiTableColumnFlags_WidthFixed, 415*s);
-            ImGui::TableSetupColumn("게임 설정", ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableNextColumn();
-            module_choices(ChoiceArea::settings);
-            ImGui::TableNextColumn();
-            game_settings();
-            ImGui::EndTable();
-        }
-        ImGui::PopStyleVar();
-    } else {
-        module_choices(ChoiceArea::settings);
-        game_settings();
-    }
-    controls_hint(labels, bindings);
+    game_settings(parameters_);
     if (ImGui::CollapsingHeader("현재 연결")) binding_table(labels, bindings, bindings);
     for (const auto& issue : saved.at("unavailable"))
         ImGui::TextWrapped("%s", (issue.at("id").get<std::string>() + "   " + issue.at("code").get<std::string>() +
             "   " + issue.at("message").get<std::string>()).c_str());
     const auto& installed = saved.at("installed");
-    if (!ImGui::CollapsingHeader(std::format("설치됨 {}   /   선택됨 {}   /   활성화됨 {}###packages",
+    if (!ImGui::CollapsingHeader(std::format("설치됨 {}   /   활성 모듈 {}   /   연결된 역할 {}###packages",
             installed.size(), order.size(), bindings.size()).c_str())) return;
     ImGui::SetNextItemWidth(-1);
     ImGui::InputTextWithHint("##filter", "모듈 이름 또는 ID로 검색", &module_filter_);

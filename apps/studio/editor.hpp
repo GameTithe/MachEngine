@@ -35,7 +35,7 @@ struct Theme {
 class Editor {
 public:
     Editor(void* window, fs::path workspace, fs::path project, std::string pipe, Theme& theme,
-           render::Dx12Renderer& renderer, Compositor& compositor);
+           render::Dx12Renderer& renderer, Compositor& compositor, modules::Catalog catalog);
     ~Editor();
     void update(bool minimized);
     void reset_layout() { reset_layout_ = true; }
@@ -87,8 +87,9 @@ private:
     std::string name_edit_, editing_id_, drag_id_, new_error_, asset_id_;
     std::array<float, 4> drag_value_{};
     std::string module_filter_;
-    double speed_edit_{};
-    int damage_edit_{};
+    Json parameters_, new_overrides_ = Json::object(), field_edits_ = Json::object();
+    Json new_preview_, preview_overrides_;
+    std::string preview_preset_, preview_error_;
     std::optional<Json> local_;
     std::vector<fs::path> projects_;
     Json controls_, job_, events_ = Json::array(), view_state_, runtime_;
@@ -119,7 +120,6 @@ private:
     const Draft& draft() const { return document_.current; }
     const std::string& selected() const { return draft().selected; }
     const Json* selection() const { return find_entity(draft().scene, selected()); }
-    int damage() const;
     void sync_settings();
     void log(std::string message, std::string code = {});
     void fail(const std::exception& e);
@@ -149,8 +149,9 @@ private:
     void dialog();
     void project_setup();
     enum class ChoiceArea { project, settings, toolbar };
-    void module_choices(ChoiceArea area, bool compact = false);
-    void game_settings();
+    void module_choices(ChoiceArea area, bool compact = false, std::string_view role = {});
+    void parameter_row(const std::string& key, const Json& field, bool creating = false, bool inspector = false);
+    void game_settings(const Json& parameters, bool creating = false);
     void hierarchy();
     void inspector();
     void scene();

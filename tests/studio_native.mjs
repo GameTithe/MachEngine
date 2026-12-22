@@ -112,7 +112,16 @@ async function test() {
     await command({op:"scene",field:"translation",entity:cube,value:[0,1,.5]});
     await assert.rejects(command({op:"scene",field:"color",entity:cube,value:[0,0,1,1]}),
         {code:"E_PREFAB_CONFLICT"});
+    const changes = { camera_distance: 5.5, rotation_speed: 1.35, movement_mode: "arrows", aim_mode: "movement" };
+    for (const fields of [{ missing: 1 }, { rotation_speed: 6 }, { camera_distance: 5.5, aim_mode: false },
+        { combat_enabled: false, damage: 30 }]) {
+        await assert.rejects(command({op:"profile", fields}), {code:"E_ARGUMENT"});
+    }
+    assert.equal((await state()).parameters.camera_distance.value, 4);
+    await command({op:"profile", fields:changes});
     const draft = await state();
+    for (const [key, value] of Object.entries(changes)) assert.equal(draft.parameters[key].value, value);
+    assert.equal(inspect().settings.module_settings, undefined);
     assert.equal(entity(draft,instance).prefab.role,"instance");
     assert.deepEqual(entity(draft,instance).components.mesh_renderer.color,color);
     assert.equal(draft.revision,0);
@@ -134,6 +143,7 @@ async function test() {
     assert.ok(!saved.dirty && saved.history.can_undo);
     const onDisk = inspect();
     assert.equal(onDisk.revision,1);
+    assert.deepEqual(onDisk.settings.module_settings, changes);
     assert.equal(onDisk.build.configuration,"development");
     assert.equal(onDisk.build.cmake_config,"Release");
     assert.equal(onDisk.build.studio_ready,true);
@@ -188,6 +198,9 @@ async function test() {
     assert.notEqual(advanced.runtime.pid,paused.runtime.pid);
     assert.equal(advanced.runtime.tick,tick);
     assert.equal(advanced.runtime.player_hp,paused.runtime.player_hp);
+    assert.equal(advanced.runtime.combat_enabled,true);
+    assert.equal(advanced.runtime.navigation_enabled,true);
+    assert.equal(advanced.runtime.active_switches,0);
     save("restored",advanced);
     await assert.rejects(command({op:"scene",entity:cube,field:"delete",value:true}),{code:"E_BUSY"});
     await command({op:"panel",panel:"modules",visible:true});
@@ -195,7 +208,10 @@ async function test() {
     const options = await until(s=>s.panels.modules.visible && setting(s,"style.pbr")?.enabled);
     assert.equal(setting(options,"style.toon").value,true);
     assert.equal(setting(options,"camera.third_person").value,true);
-    const style = await job(setting(options,"style.pbr").command);
+    assert.deepEqual(setting(options,"interaction_enabled").command, {op:"profile",fields:{interaction_enabled:true}});
+    const style = await job({...setting(options,"style.pbr").command, fields:{
+        combat_enabled:false, navigation_enabled:false, interaction_enabled:true
+    }});
     assert.equal(style.preset,"action.third_person.pbr");
     assert.equal(style.revision,2);
     assert.equal(style.mode,"paused");
@@ -203,11 +219,25 @@ async function test() {
     assert.equal(style.runtime.player_hp,advanced.runtime.player_hp);
     assert.equal(style.runtime.camera,advanced.runtime.camera);
     assert.equal(style.runtime.damage,advanced.runtime.damage);
+    assert.equal(style.runtime.combat_enabled,false);
+    assert.equal(style.runtime.navigation_enabled,false);
+    assert.ok(style.modules.activation_order.includes("maha.interaction.switch"));
+    assert.equal(style.parameters.damage.enabled,false);
+    assert.equal(setting(style,"damage").enabled,false);
+    assert.ok(setting(style,"damage").disabled_reason);
+    const gated = await job({op:"quick_save"});
+    assert.equal(gated.runtime.save.tick, tick);
+    const back = await job({op:"quick_load"});
+    assert.equal(back.runtime.tick,tick);
+    assert.equal(back.runtime.combat_enabled,false);
+    assert.equal(back.runtime.navigation_enabled,false);
     assert.deepEqual(style.modules.bindings,{...options.modules.bindings,"render.style":"maha.render.pbr"});
     assert.equal(style.runtime.reload.phase,"applied");
     assert.equal(style.runtime.gpu.errors,0);
     save("style",style);
-    const switched = await job({...setting(style,"camera.top_down").command,damage:17,movement_speed:7.25});
+    const switched = await job({...setting(style,"camera.top_down").command,fields:{
+        damage:17, movement_speed:7.25, combat_enabled:true, navigation_enabled:true, interaction_enabled:false
+    }});
     assert.equal(switched.preset,"action.top_down.pbr");
     assert.equal(switched.modules.bindings["render.style"],style.modules.bindings["render.style"]);
     assert.equal(switched.modules.bindings["control.player"],"maha.control.top_down");
@@ -220,9 +250,16 @@ async function test() {
     assert.equal(switched.runtime.tick,advanced.runtime.tick);
     assert.equal(switched.runtime.player_hp,advanced.runtime.player_hp);
     assert.equal(switched.runtime.damage,17);
+    assert.equal(switched.runtime.combat_enabled,true);
+    assert.equal(switched.runtime.navigation_enabled,true);
+    assert.equal(switched.modules.activation_order.includes("maha.interaction.switch"),false);
     assert.equal(switched.parameters.movement_speed.value,7.25);
     assert.equal(inspect().settings.movement_speed,7.25);
     assert.equal(switched.revision,3);
+    assert.equal(switched.parameters.camera_distance,undefined);
+    assert.equal(switched.parameters.rotation_speed.enabled,false);
+    assert.ok(switched.parameters.rotation_speed.reason);
+    assert.deepEqual(inspect().settings.module_settings,changes);
     await capture("reload");
     save("reload",switched);
     assert.equal((await state()).renderer.skinned_draws,playing.renderer.skinned_draws);
@@ -238,10 +275,18 @@ async function test() {
     assert.equal(undone.preset,style.preset);
     assert.equal(undone.parameters.movement_speed.value,start.parameters.movement_speed.value);
     assert.equal(undone.revision,4);
+    assert.equal(undone.parameters.camera_distance.value,5.5);
+    assert.equal(undone.parameters.rotation_speed.value,1.35);
+    assert.equal(undone.parameters.rotation_speed.enabled,true);
+    assert.equal(undone.parameters.combat_enabled.value,false);
+    assert.equal(undone.parameters.damage.enabled,false);
+    assert.equal(undone.parameters.interaction_enabled.value,true);
     const redone = await job({op:"redo"});
     assert.equal(redone.preset,"action.top_down.pbr");
     assert.equal(redone.parameters.movement_speed.value,7.25);
     assert.equal(redone.revision,5);
+    assert.equal(redone.parameters.camera_distance,undefined);
+    assert.deepEqual(inspect().settings.module_settings, changes);
     assert.equal(redone.history.can_redo,false);
     assert.equal(redone.renderer.errors,0);
     assert.equal(inspect().revision,5);
