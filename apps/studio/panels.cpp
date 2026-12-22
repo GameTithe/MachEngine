@@ -134,6 +134,8 @@ void Editor::scene()
     if (size.x < 8 || size.y < 8) return;
     auto p = ImGui::GetCursorScreenPos();
     const auto result = viewport_.draw(compositor_.texture(),size,selected(),tool_,can_edit() && !popup());
+    // A queued Play action can change the session after ImGui has already requested this frame's edit image.
+    edit_view_visible_ = true;
     record("scene.viewport","장면 뷰포트",true,{},tool_,"viewport");
     if (result.selection) {
         submit({{"op","select"},{"entity",result.selection->empty() ? Json(nullptr) : Json(*result.selection)}});

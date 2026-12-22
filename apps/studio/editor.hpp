@@ -43,7 +43,11 @@ public:
     void after_present(unsigned width, unsigned height);
     void request_close();
     bool done() const { return done_; }
-    const contracts::RenderSnapshot& snapshot() const { return viewport_.snapshot(); }
+    const contracts::RenderSnapshot& snapshot() const
+    {
+        static const contracts::RenderSnapshot ui_only{};
+        return edit_view_visible_ ? viewport_.snapshot() : ui_only;
+    }
     std::wstring title() const;
 private:
     void* window_;
@@ -58,6 +62,7 @@ private:
     PlaySession play_;
     Bridge bridge_;
     Region game_{};
+    bool edit_view_visible_{};
     std::string style_, tool_{"move"}, context_id_, last_mode_{"stopped"}, last_view_;
     std::uint64_t serial_{}, edit_revision_{};
     bool done_{}, close_requested_{}, closing_{}, reset_layout_{}, reveal_{}, pending_new_{};

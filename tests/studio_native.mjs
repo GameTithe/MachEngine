@@ -81,6 +81,12 @@ async function test() {
     assert.ok(!(await state()).controls.some(c => c.panel === "inspector"));
     await command({op:"panel",panel:"inspector",visible:true});
     await until(s=>s.panels.inspector.visible);
+    await command({op:"panel",panel:"scene",visible:false});
+    const hidden = await until(s=>!s.panels.scene.visible && !s.viewport.visible);
+    const uiOnly = await until(s=>s.renderer.submitted_frames >= hidden.renderer.submitted_frames + 3);
+    assert.equal(uiOnly.renderer.skinned_draws,hidden.renderer.skinned_draws);
+    await command({op:"panel",panel:"scene",visible:true});
+    await until(s=>s.viewport.visible && s.renderer.skinned_draws > uiOnly.renderer.skinned_draws);
     await command({op:"scene",field:"create",value:[0,0,.5]});
     const cube = (await state()).selected;
     assert.notEqual(cube,start.selected);
@@ -142,7 +148,10 @@ async function test() {
     assert.equal(bad.script.sha256,saved.script.sha256);
     assert.equal(inspect().build.build_id,onDisk.build.build_id);
     await command({op:"play"});
-    await until(s=>s.mode==="playing" && s.runtime.tick > 2);
+    const playing = await until(s=>s.mode==="playing" && s.runtime.tick > 2);
+    assert.ok(playing.runtime.visible && !playing.viewport.visible);
+    const active = await until(s=>s.runtime.gpu.submitted_frames > playing.runtime.gpu.submitted_frames);
+    assert.equal(active.renderer.skinned_draws,playing.renderer.skinned_draws);
     await command({op:"pause"});
     const paused = await until(s=>s.mode==="paused");
     const tick = paused.runtime.tick;
@@ -175,10 +184,12 @@ async function test() {
     assert.equal(switched.revision,2);
     await capture("reload");
     save("reload",switched);
+    assert.equal((await state()).renderer.skinned_draws,playing.renderer.skinned_draws);
     await command({op:"resume"});
     await until(s=>s.mode==="playing" && s.runtime.tick>tick+3);
     await command({op:"stop"});
     const stopped = await until(s=>s.mode==="stopped");
+    assert.ok(stopped.viewport.visible && stopped.renderer.skinned_draws > playing.renderer.skinned_draws);
     assert.deepEqual(stopped.scene,switched.scene);
     assert.equal(stopped.runtime.gpu.errors,0);
     assert.equal(stopped.renderer.errors,0);

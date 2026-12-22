@@ -508,6 +508,7 @@ void Editor::draw()
     dockspace();
     shortcuts();
     game_ = {};
+    edit_view_visible_ = false;
     modifying_ = false;
     for (auto& p : panels_) {
         p.visible = p.focused = false;
@@ -545,7 +546,7 @@ void Editor::draw()
         catch (const std::exception& e) { fail(e); }
         local_.reset();
     }
-    viewport_.sync(selected(), tool_, can_edit() && !popup(), panel("scene").visible && !play_.active());
+    viewport_.sync(selected(), tool_, can_edit() && !popup(), edit_view_visible_);
     view_state_ = viewport_.state();
     modifying_ = modifying_ || !view_state_.at("drag_axis").is_null() || !view_state_.at("preview").is_null() || popup();
     auto signature = view_state_.at("camera").dump() + view_state_.at("bounds").dump() + filter_ +
