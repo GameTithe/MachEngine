@@ -161,6 +161,21 @@ async function test() {
     await delay(230);
     assert.equal((await state()).runtime.tick,tick);
     assert.notDeepEqual(initial,await capture("paused"));
+    const stable = await state();
+    const previews = await Promise.allSettled([bridge({op:"screenshot"}), bridge({op:"screenshot"})]);
+    assert.ok(previews.some(p=>p.status==="fulfilled"));
+    for (const preview of previews) {
+        if (preview.status === "rejected") {
+            assert.equal(preview.reason.code,"E_BUSY");
+        } else {
+            assert.equal(preview.value.revision,stable.revision);
+            assert.equal(preview.value.context,stable.context);
+            assert.equal(preview.value.mimeType,"image/png");
+        }
+    }
+    const frozen = await state();
+    assert.equal(frozen.runtime.tick,tick);
+    assert.equal(frozen.runtime.gpu.submitted_frames,paused.runtime.gpu.submitted_frames);
     assert.ok(paused.controls.some(c=>c.id==="quick_save" && c.enabled));
     const checkpoint = await job({op:"quick_save"});
     assert.equal(checkpoint.runtime.save.phase,"saved");

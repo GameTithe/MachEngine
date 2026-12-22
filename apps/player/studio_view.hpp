@@ -90,6 +90,7 @@ public:
         } else if (!show && visible()) {
             ShowWindow(window, SW_HIDE);
         }
+        if (!show || !visible() || !paused()) paused_image_ = false;
         frame_.visible = show;
         if (show && view_.focus != focused_ && GetForegroundWindow() == parent()) {
             SetFocus(window);
@@ -112,6 +113,16 @@ public:
     {
         if (stepped_ == view_.steps) return false;
         ++stepped_;
+        return true;
+    }
+
+    bool reuse_paused_image(render::Dx12Renderer& renderer, unsigned width, unsigned height)
+    {
+        if (!paused_image_ || frame_.width != width || frame_.height != height ||
+            (view_.freeze && frame_.frozen != view_.freeze)) return false;
+        // Still publish focus changes and capture replies while the simulation is stopped.
+        capture(renderer);
+        link_->response.write(frame_);
         return true;
     }
 
@@ -175,21 +186,33 @@ public:
                 copy(frame_.freeze_error, error.what());
             }
         }
+        paused_image_ = paused() && visible();
+        captured_image_ = false;
+        capture(renderer);
+        link_->response.write(frame_);
+    }
+
+private:
+    void capture(render::Dx12Renderer& renderer)
+    {
         if (view_.capture != frame_.capture.id) {
-            frame_.capture = {.id = view_.capture, .tick = snapshot.tick};
+            if (captured_image_) {
+                frame_.capture.id = view_.capture;
+                return;
+            }
+            frame_.capture = {.id = view_.capture, .tick = frame_.tick};
             const auto preview = render::Dx12Preview::capture_bmp(renderer, link_->bmp, link_->max_width, link_->max_height);
             if (preview) {
                 frame_.capture.width = preview->width;
                 frame_.capture.height = preview->height;
                 frame_.capture.bytes = preview->bytes;
+                captured_image_ = true;
             } else {
                 copy(frame_.capture.error, preview.error().code);
             }
         }
-        link_->response.write(frame_);
     }
 
-private:
     bool valid_parent() const
     {
         DWORD owner{};
@@ -209,7 +232,7 @@ private:
     std::array<char, 65> hash_{};
     studio::detail::View view_;
     studio::detail::Frame frame_;
-    bool resumed_{};
+    bool resumed_{}, paused_image_{}, captured_image_{};
     std::uint32_t focused_{}, stepped_{};
 };
 

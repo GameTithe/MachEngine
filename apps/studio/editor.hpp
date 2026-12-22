@@ -91,6 +91,7 @@ private:
     bool script_changed_{};
     std::future<Document> work_;
     std::shared_ptr<Query> capture_, observation_;
+    std::future<std::vector<std::byte>> encoding_;
     unsigned frames_{};
     std::uint32_t capture_id_{};
     std::chrono::steady_clock::time_point capture_start_{}, started_{};

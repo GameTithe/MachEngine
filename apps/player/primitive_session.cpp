@@ -1060,6 +1060,10 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                 StudioView::resize_paused_camera(*character->camera_view, display->width, display->height);
             }
             steps = studio->take_step() || !character->camera_view ? 1 : 0;
+            if (!steps && studio->reuse_paused_image(display->renderer, display->width, display->height)) {
+                if (!rate.fps) MsgWaitForMultipleObjectsEx(0, nullptr, 8, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                continue;
+            }
             require(clock.step(steps));
         } else
 #endif

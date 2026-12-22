@@ -151,13 +151,18 @@ struct Pixels {
 };
 }
 
-std::string capture_png(render::Dx12Renderer& renderer, unsigned width, unsigned height,
-                        std::span<const std::byte> game, Region region)
+void read_editor_bmp(render::Dx12Renderer& renderer, unsigned width, unsigned height, std::vector<std::byte>& image)
 {
     constexpr unsigned max_w = 3840, max_h = 2160;
-    std::vector<std::byte> image(64 + std::min(max_w, width) * std::min(max_h, height) * 4);
+    const auto bytes = 64 + std::min(max_w, width) * std::min(max_h, height) * 4;
+    if (image.size() < bytes) image.resize(bytes);
     const auto captured = render::Dx12Preview::capture_bmp(renderer, image, max_w, max_h);
     if (!captured) throw std::runtime_error(captured.error().message);
+}
+
+std::string encode_png(std::span<std::byte> image, unsigned width, unsigned height,
+                       std::span<const std::byte> game, Region region)
+{
     const Pixels ui(image);
     auto* dest = image.data() + ui.offset;
     if (!game.empty() && region.width > 0 && region.height > 0) {
@@ -174,6 +179,11 @@ std::string capture_png(render::Dx12Renderer& renderer, unsigned width, unsigned
             }
         }
     }
+    // WIC interfaces belong to the encoding worker's apartment.
+    require(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+    struct Apartment {
+        ~Apartment() { CoUninitialize(); }
+    } apartment;
     ComPtr<IWICImagingFactory> factory;
     require(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)));
     ComPtr<IWICBitmap> frame;

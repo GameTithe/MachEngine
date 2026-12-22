@@ -6,6 +6,7 @@
 #include <span>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace maha::studio {
 
@@ -27,8 +28,9 @@ struct Region {
     int x{}, y{}, width{}, height{};
 };
 
-std::string capture_png(render::Dx12Renderer& renderer, unsigned width, unsigned height,
-                        std::span<const std::byte> game, Region region);
+void read_editor_bmp(render::Dx12Renderer& renderer, unsigned width, unsigned height, std::vector<std::byte>& image);
+std::string encode_png(std::span<std::byte> image, unsigned width, unsigned height,
+                       std::span<const std::byte> game, Region region);
 std::string encode_base64(std::string_view bytes);
 
 }

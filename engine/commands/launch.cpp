@@ -38,7 +38,7 @@ namespace fs = std::filesystem;
 using modules::Json;
 using modules::ValidationError;
 
-constexpr unsigned studio_player_version = 2;
+constexpr unsigned studio_player_version = 3;
 const fs::path source_root = fs::u8path(MAHA_SOURCE_ROOT);
 const fs::path cmake_exe = fs::u8path(MAHA_CMAKE_COMMAND);
 

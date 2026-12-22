@@ -611,7 +611,8 @@ void Editor::update(bool minimized)
                 observation_ = query;
             } else if (query->message == Json{{"op", "screenshot"}}) {
                 if (minimized) reject("E_BUSY", "Restore the editor window to capture it");
-                if (capture_) reject("E_BUSY", "Capture in progress");
+                if (capture_ || (encoding_.valid() && encoding_.wait_for(0ms) != std::future_status::ready))
+                    reject("E_BUSY", "Capture in progress");
                 capture_id_ = play_.active() && game_.width && runtime_.at("visible") == true ? play_.request_capture() : 0;
                 capture_start_ = Clock::now();
                 capture_ = query;
@@ -642,9 +643,25 @@ void Editor::after_present(unsigned width, unsigned height)
     try {
         auto bmp = capture_id_ ? play_.capture_bmp(capture_id_) : std::vector<std::byte>{};
         if (capture_id_ && bmp.empty()) reject("E_CAPTURE", "Could not read game preview");
-        auto png = capture_png(renderer_, width, height, bmp, game_);
-        capture_->answer.set_value({{"ok", true}, {"result", {{"mimeType", "image/png"},
-            {"data", encode_base64(png)}, {"revision", revision()}, {"context", context()}}}});
+        // Recycle one buffer. The worker owns the pixels and metadata of this exact frame.
+        auto image = encoding_.valid() ? encoding_.get() : std::vector<std::byte>{};
+        read_editor_bmp(renderer_, width, height, image);
+        encoding_ = std::async(std::launch::async, [query = capture_, image = std::move(image), bmp = std::move(bmp),
+            width, height, region = game_, rev = revision(), token = context()]() mutable {
+            try {
+                auto data = encode_base64(encode_png(image, width, height, bmp, region));
+                if (!query->expired) {
+                    Json result{{"mimeType", "image/png"}, {"revision", rev}, {"context", token}};
+                    result["data"] = std::move(data);
+                    Json response{{"ok", true}};
+                    response["result"] = std::move(result);
+                    query->answer.set_value(std::move(response));
+                }
+            } catch (const std::exception& e) {
+                if (!query->expired) query->answer.set_value(error_reply(error_code(e), describe(e)));
+            }
+            return std::move(image);
+        });
     } catch (const std::exception& e) {
         capture_->answer.set_value(error_reply(error_code(e), describe(e)));
     }

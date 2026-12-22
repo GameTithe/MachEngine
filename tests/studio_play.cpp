@@ -301,11 +301,14 @@ try {
     const auto paused_tick = state["tick"].get<std::uint64_t>();
     const auto deadline = Clock::now() + 250ms;
     host.wait("stable pause", [&](const Json& current) {
+        check(current["gpu"]["submitted_frames"] == state["gpu"]["submitted_frames"], "Paused game redrew an unchanged scene");
         check(current["tick"] == paused_tick && current["player_position"] == state["player_position"] &&
             current["enemy_position"] == state["enemy_position"], "Paused world advanced");
         return Clock::now() >= deadline;
     });
     host.capture(paused_tick);
+    host.capture(paused_tick);
+    check(host.poll()["gpu"]["submitted_frames"] == state["gpu"]["submitted_frames"], "Paused captures forced new submissions");
     play.step();
     host.wait("one tick", [&](const Json& s) { return s["mode"] == "paused" && s["tick"] == paused_tick + 1; });
     play.step();
