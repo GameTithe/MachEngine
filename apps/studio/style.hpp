@@ -34,5 +34,4 @@ inline void strong(Theme& theme, const char* label)
 }
 void icon(Glyph glyph, ImVec2 center, ImU32 rgba, float size = 16);
 void badge(const char* label, ImU32 rgba);
-std::string profile_label(const std::string& profile);
 }

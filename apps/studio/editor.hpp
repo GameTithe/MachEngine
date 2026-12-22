@@ -22,7 +22,7 @@ struct Panel {
 };
 
 enum class Glyph { none, play, pause, step, stop, save, undo, redo, build, cube, move, select, rotate, scale,
-    plus, grid, magnet, target, arrow, sparkle, camera, group, cross, file, diamond, reload, folder, list };
+    plus, grid, magnet, target, arrow, sparkle, camera, group, cross, file, diamond, reload, folder, list, settings };
 
 struct Theme {
     float scale{1};
@@ -144,6 +144,8 @@ private:
     void shortcuts();
     void dialog();
     void project_setup();
+    enum class ChoiceArea { project, settings, toolbar };
+    void module_choices(ChoiceArea area, bool compact = false);
     void game_settings();
     void hierarchy();
     void inspector();

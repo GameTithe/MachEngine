@@ -77,6 +77,113 @@ void controls_hint(const Json& labels, const Json& bindings)
 }
 }
 
+void Editor::module_choices(ChoiceArea area, bool compact)
+{
+    const auto& saved = document_.saved;
+    const auto& presets = saved.at("presets");
+    const auto& labels = saved.at("labels");
+    const bool creating = area == ChoiceArea::project;
+    const bool toolbar = area == ChoiceArea::toolbar;
+    const auto* initial = creating ? preset_info(presets, new_preset_) : nullptr;
+    if (creating && !initial) return;
+    const auto& bindings = (creating ? *initial : draft().project).at("bindings");
+    const auto prefix = creating ? "project" : toolbar ? "toolbar" : "settings";
+    const auto enabled = creating || can_configure();
+    const auto s = theme_.scale;
+
+    const auto row = [&](const char* group, const char* title, const char* slot, const char* keep,
+                         std::initializer_list<std::string_view> providers, float menu_width) {
+        const auto key = std::format("{}.{}", prefix, group);
+        const auto& current = bindings.at(slot).get_ref<const std::string&>();
+        const auto caption = [&](std::string_view provider) {
+            return provider == "maha.render.pbr" ? std::string("PBR") : labels.value(std::string(provider), std::string(provider));
+        };
+        const auto preview = compact ? caption(current) : std::format("{}   {}", title, caption(current));
+        ImGui::PushID(key.c_str());
+        if (toolbar) {
+            ImGui::SetNextItemWidth(menu_width*s);
+            ImGui::BeginDisabled(!enabled);
+            const bool open = ImGui::BeginCombo("##choice", preview.c_str());
+            if (!open) {
+                ImGui::EndDisabled();
+                record(key, title, enabled, {}, current, "combo");
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s 형식 변경", title);
+                ImGui::PopID();
+                return;
+            }
+        } else {
+            ImGui::AlignTextToFramePadding();
+            tint(ink, std::string(title) + " 형식");
+            if (ImGui::GetContentRegionAvail().x >= 283*s) ImGui::SameLine(0, (82*s - ImGui::GetItemRectSize().x));
+        }
+        const auto count = static_cast<float>(providers.size());
+        const float width = (ImGui::GetContentRegionAvail().x - (count-1)*ImGui::GetStyle().ItemSpacing.x) / count;
+        bool first = true;
+        for (const auto provider : providers) {
+            // Match the other binding exactly, even when an inspection excludes a preset.
+            const auto found = std::ranges::find_if(presets, [&](const Json& item) {
+                const auto& next = item.at("bindings");
+                return item.at("target") == "windows-x64" && next.at(slot).get_ref<const std::string&>() == provider &&
+                    next.at(keep) == bindings.at(keep);
+            });
+            const bool available = found != presets.end();
+            const bool selected = current == provider;
+            const bool selectable = enabled && available;
+            const auto id = std::format("{}.{}", key, provider.substr(provider.rfind('.')+1));
+            const auto label = caption(provider);
+            Json command;
+            if (!creating && selectable && !selected) command = {{"op","profile"},{"preset",found->at("id")}};
+            if (!toolbar && !first) ImGui::SameLine();
+            first = false;
+            ImGui::BeginDisabled(!selectable);
+            bool pressed{};
+            if (toolbar) {
+                pressed = ImGui::Selectable(label.c_str(), selected);
+            } else {
+                if (selected) {
+                    ImGui::PushStyleColor(ImGuiCol_Button, accent);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, aqua);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, accent);
+                    ImGui::PushStyleColor(ImGuiCol_Text, inset);
+                }
+                pressed = ImGui::Button(label.c_str(), {std::max(1.f, width),29*s});
+                if (selected) ImGui::PopStyleColor(4);
+            }
+            ImGui::EndDisabled();
+            record(id, label, selectable, command, selected, "radio");
+            if (pressed && !selected && selectable) {
+                if (creating) new_preset_ = found->at("id").get<std::string>();
+                else submit(std::move(command));
+            }
+            if (selected || !(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) ||
+                              (ImGui::GetIO().NavVisible && ImGui::IsItemFocused()))) continue;
+            if (!available) {
+                ImGui::SetTooltip("현재 선택과 함께 사용할 수 없는 형식입니다.");
+            } else if (!creating) {
+                const auto& next = found->at("bindings");
+                ImGui::SetNextWindowSize({std::min(474*s, ImGui::GetMainViewport()->Size.x * .94f), 0});
+                if (ImGui::BeginTooltip()) {
+                    tint(amber, std::format("{} 변경    /    {} → {}", title, caption(current), label));
+                    if (next.at("camera.primary") != bindings.at("camera.primary")) controls_hint(labels, next);
+                    binding_table(labels, bindings, next);
+                    ImGui::EndTooltip();
+                }
+            }
+        }
+        if (toolbar) {
+            ImGui::EndCombo();
+            ImGui::EndDisabled();
+            record(key, title, enabled, {}, current, "combo");
+        }
+        ImGui::PopID();
+    };
+    row("style", "렌더", "render.style", "camera.primary",
+        {"maha.render.toon","maha.render.pbr"}, compact ? 76 : 112);
+    if (toolbar) ImGui::SameLine(0,8*s);
+    row("camera", "카메라", "camera.primary", "render.style",
+        {"maha.camera.first_person","maha.camera.third_person","maha.camera.top_down"}, compact ? 86 : 134);
+}
+
 void Editor::project_setup()
 {
     const auto& saved = document_.saved;
@@ -107,23 +214,8 @@ void Editor::project_setup()
     if (!new_error_.empty()) tint(red, new_error_);
     else tint(muted, utf8(workspace_ / fs::u8path(new_name_)));
     ImGui::PopTextWrapPos();
-    ImGui::SeparatorText("카메라");
-    const auto start = new_preset_.find('.') + 1;
-    std::string camera = new_preset_.substr(start, new_preset_.rfind('.') - start);
-    std::string style = new_preset_.substr(new_preset_.rfind('.') + 1);
-    const auto option = [&](const char* group, std::string& field, const char* key, const char* label, int index, int count) {
-        if (index) ImGui::SameLine();
-        const float w = (ImGui::GetContentRegionAvail().x - (count-index-1)*ImGui::GetStyle().ItemSpacing.x) / (count-index);
-        if (button(std::format("project.{}.{}", group, key).c_str(), label, Glyph::none, true, {}, field == key, w/s))
-            field = key;
-    };
-    option("camera", camera, "first_person", "1인칭", 0, 3);
-    option("camera", camera, "third_person", "3인칭", 1, 3);
-    option("camera", camera, "top_down", "탑다운", 2, 3);
-    ImGui::SeparatorText("화풍");
-    option("style", style, "toon", "툰", 0, 2);
-    option("style", style, "pbr", "물리 기반 렌더링 (PBR)", 1, 2);
-    new_preset_ = "action." + camera + "." + style;
+    ImGui::Separator();
+    module_choices(ChoiceArea::project);
     const auto* preset = preset_info(presets, new_preset_);
     const bool ready = preset && preset->at("target") == "windows-x64";
     ImGui::SeparatorText("조작과 필수 모듈");
@@ -164,7 +256,6 @@ void Editor::game_settings()
     const auto& labels = document_.saved.at("labels");
     const auto s = theme_.scale;
     const bool enabled = can_configure();
-    const bool wide = ImGui::GetContentRegionAvail().x >= 595*s;
     const auto field = [&](const char* key, auto& value) {
         using T = std::remove_reference_t<decltype(value)>;
         constexpr bool integral = std::is_integral_v<T>;
@@ -175,7 +266,7 @@ void Editor::game_settings()
         ImGui::PushID(key);
         ImGui::AlignTextToFramePadding();
         tint(ink, label);
-        ImGui::SameLine();
+        ImGui::SameLine(0, 74*s - ImGui::GetItemRectSize().x);
         ImGui::SetNextItemWidth(std::clamp(ImGui::GetContentRegionAvail().x-84*s, 70*s, 132*s));
         ImGui::BeginDisabled(!enabled);
         const auto fmt = integral ? std::string("%d") : "%.2f " + unit;
@@ -195,7 +286,6 @@ void Editor::game_settings()
         ImGui::PopID();
     };
     field("movement_speed", speed_edit_);
-    if (wide) ImGui::SameLine(0,26*s);
     field("damage", damage_edit_);
 }
 
@@ -205,7 +295,6 @@ void Editor::modules_panel()
     const auto& saved = document_.saved;
     const auto& labels = saved.at("labels");
     const auto& bindings = draft().project.at("bindings");
-    const auto& profile = draft().project.at("preset").at("id").get_ref<const std::string&>();
     const auto& order = draft().activation_order;
     const bool verified = play_.active() && !busy() && !dirty_ && runtime_.at("revision") == revision() &&
         runtime_.at("gpu").at("submitted_frames") > 0 && runtime_.at("gpu").at("errors") == 0;
@@ -216,34 +305,27 @@ void Editor::modules_panel()
         ImGui::SameLine();
         tint(muted, play_.active() ? "플레이 중 변경 시 현재 라운드를 복원합니다." : "Ctrl+S  저장 및 검증     Ctrl+Z  실행 취소");
     }
-    game_settings();
-    ImGui::SeparatorText("카메라와 화풍");
-    const auto& presets = saved.at("presets");
-    const auto columns = std::clamp(static_cast<int>((ImGui::GetContentRegionAvail().x+ImGui::GetStyle().ItemSpacing.x) /
-        (130*s+ImGui::GetStyle().ItemSpacing.x)), 1, 6);
-    unsigned i{};
-    for (const auto& preset : presets) {
-        const auto& id = preset.at("id").get_ref<const std::string&>();
-        if (i++ % columns) ImGui::SameLine();
-        const bool current = id == profile;
-        const Json command = current ? Json{} : Json{{"op","profile"},{"preset",id}};
-        button(id.c_str(), profile_label(id).c_str(), Glyph::none, can_configure(), command, current, 130);
-        if (!current && (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) ||
-                         (ImGui::GetIO().NavVisible && ImGui::IsItemFocused()))) {
-            const auto& next = preset.at("bindings");
-            ImGui::SetNextWindowSize({std::min(474*s, ImGui::GetMainViewport()->Size.x * .94f), 0});
-            if (ImGui::BeginTooltip()) {
-                tint(amber, "전환 미리보기    /    " + profile_label(id));
-                controls_hint(labels, next);
-                binding_table(labels, bindings, next);
-                ImGui::EndTooltip();
-            }
+    ImGui::Separator();
+    if (ImGui::GetContentRegionAvail().x >= 740*s) {
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, {16*s, 2*s});
+        if (ImGui::BeginTable("project-options", 2, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_NoPadOuterX)) {
+            ImGui::TableSetupColumn("형식", ImGuiTableColumnFlags_WidthFixed, 415*s);
+            ImGui::TableSetupColumn("게임 설정", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableNextColumn();
+            module_choices(ChoiceArea::settings);
+            ImGui::TableNextColumn();
+            game_settings();
+            ImGui::EndTable();
         }
+        ImGui::PopStyleVar();
+    } else {
+        module_choices(ChoiceArea::settings);
+        game_settings();
     }
     controls_hint(labels, bindings);
     if (ImGui::CollapsingHeader("현재 연결")) binding_table(labels, bindings, bindings);
     for (const auto& issue : saved.at("unavailable"))
-        ImGui::TextWrapped("%s", (profile_label(issue.at("id")) + "   " + issue.at("code").get<std::string>() +
+        ImGui::TextWrapped("%s", (issue.at("id").get<std::string>() + "   " + issue.at("code").get<std::string>() +
             "   " + issue.at("message").get<std::string>()).c_str());
     const auto& installed = saved.at("installed");
     if (!ImGui::CollapsingHeader(std::format("설치됨 {}   /   선택됨 {}   /   활성화됨 {}###packages",

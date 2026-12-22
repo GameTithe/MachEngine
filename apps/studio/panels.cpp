@@ -556,9 +556,14 @@ void Editor::assets()
         strong(theme_,entity_name(*source).c_str());
         button("asset.instance","인스턴스 생성",Glyph::plus,can_edit(),{{"op","prefab"},{"action","instantiate"},{"entity",asset_id_}});
     } else {
-        strong(theme_,"Arena");
-        tint(muted,profile_label(draft().project.at("preset").at("id").get<std::string>()));
-        button("asset.modules","모듈 열기",Glyph::list,true,{{"op","panel"},{"panel","modules"},{"visible",true}});
+        strong(theme_,document_.saved.at("name").get_ref<const std::string&>().c_str());
+        const auto& labels = document_.saved.at("labels");
+        const auto& bindings = draft().project.at("bindings");
+        for (auto slot : {"render.style","camera.primary"}) {
+            const auto id = bindings.at(slot).get<std::string>();
+            tint(muted, labels.at(slot).get<std::string>() + "    " + labels.value(id, id));
+        }
+        button("asset.modules","프로젝트 설정",Glyph::list,true,{{"op","panel"},{"panel","modules"},{"visible",true}});
     }
     if (split) ImGui::EndChild();
 }

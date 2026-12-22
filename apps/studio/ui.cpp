@@ -1,5 +1,4 @@
 #include "style.hpp"
-#include "engine/modules/player_profile.hpp"
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
 #include <algorithm>
@@ -8,12 +7,6 @@
 
 namespace maha::studio {
 namespace ui {
-std::string profile_label(const std::string& profile)
-{
-    return std::string(profile.contains("third_person") ? "3인칭" :
-        profile.contains("top_down") ? "탑다운" : "1인칭") + (profile.ends_with(".toon") ? "  /  Toon" : "  /  PBR");
-}
-
 void icon(Glyph glyph, ImVec2 c, ImU32 rgba, float size)
 {
     auto& draw = *ImGui::GetWindowDrawList();
@@ -80,6 +73,13 @@ void icon(Glyph glyph, ImVec2 c, ImU32 rgba, float size)
     case Glyph::file:
         draw.AddRect(p(-.6f,-.85f),p(.6f,.85f),rgba,1,t); l(-.3f,-.24f,.3f,-.24f); l(-.3f,.18f,.3f,.18f); break;
     case Glyph::list: for (auto y : {-.55f,0.f,.55f}) { l(-.8f,y,-.68f,y); l(-.32f,y,.8f,y); } break;
+    case Glyph::settings:
+        for (float d : {-1.f, 1.f}) {
+            const auto x = d*.32f, y = d*.45f;
+            l(-.87f,y,x-.24f,y); l(x+.24f,y,.87f,y);
+            draw.AddCircle(p(x,y),.24f*r,rgba,12,t);
+        }
+        break;
     case Glyph::build:
     case Glyph::cube:
         for (auto d : {-.8f,.8f}) {
@@ -305,14 +305,18 @@ void Editor::toolbar()
         button("step","",Glyph::step,paused && !busy(),{{"op","step"}},false,34,"한 틱 실행  F7");
         ImGui::SameLine(0,4*s);
         button("stop","",Glyph::stop,active,{{"op","stop"}},false,34,"정지  Shift+F5");
-        const auto profile = profile_label(draft().project.at("preset").at("id").get<std::string>());
-        const auto remaining = width - (ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x);
-        const auto show_profile = remaining > 290*s;
-        if (remaining > 96*s) {
-            ImGui::SameLine(width - (show_profile ? 256.f : 92.f)*s);
-            if (show_profile) {
-                button("profile",profile.c_str(),Glyph::camera,true,{{"op","panel"},{"panel","modules"},{"visible",true}},
-                       false,154,"프로젝트 설정  Ctrl+,");
+        const auto remaining = (width - ImGui::GetItemRectMax().x + ImGui::GetWindowPos().x) / s;
+        if (remaining > 96) {
+            const bool full = remaining >= 416, dropdowns = remaining >= 330;
+            const bool settings = remaining >= 154;
+            ImGui::SameLine(width - (full ? 402 : dropdowns ? 318 : settings ? 140 : 92)*s);
+            if (dropdowns) {
+                module_choices(ChoiceArea::toolbar, !full);
+                ImGui::SameLine(0,8*s);
+            }
+            if (settings) {
+                button("profile","",Glyph::settings,true,{{"op","panel"},{"panel","modules"},{"visible",true}},
+                       false,38,"프로젝트 설정  Ctrl+,");
                 ImGui::SameLine(0,10*s);
             }
             button("build","빌드",Glyph::build,can_edit(),{{"op","build"}},false,78,"개발용 Player 빌드");

@@ -79,6 +79,24 @@ void test()
             if (item.at("id") == name && item.at("visible") == true) return item;
         throw std::runtime_error("Missing visible control " + name);
     };
+    auto choices = [&](const std::string& panel, const std::string& camera, const std::string& style) {
+        const auto option = [&](const std::string& suffix, const std::string& next_camera, const std::string& next_style) {
+            const auto name = panel + "." + suffix;
+            const auto& item = control(name);
+            const bool selected = camera == next_camera && style == next_style;
+            check(item.at("value") == selected, "Incorrect selection for " + name);
+            if (panel == "project") return;
+            if (selected) {
+                check(!item.contains("command"), "Reselecting would reload " + name);
+            } else {
+                const auto preset = "action." + next_camera + "." + next_style;
+                check(item.at("enabled") == true && item.at("command") == Json{{"op","profile"},{"preset",preset}},
+                      name + " should select " + preset);
+            }
+        };
+        for (const std::string key : {"toon", "pbr"}) option("style." + key, camera, key);
+        for (const std::string key : {"first_person", "third_person", "top_down"}) option("camera." + key, key, style);
+    };
     auto chord = [&](ImGuiKey key) {
         for (bool down : {true, false}) {
             io.AddKeyEvent(ImGuiMod_Ctrl, down);
@@ -119,8 +137,11 @@ void test()
     check(control("project.name").at("value") == "", "Stale name after cancel");
     io.AddInputCharactersUTF8("TestWorld");
     frame();
+    choices("project", "third_person", "toon");
     click("project.camera.top_down");
+    choices("project", "top_down", "toon");
     click("project.style.pbr");
+    choices("project", "top_down", "pbr");
     frame("wizard.png");
     click("project.create");
     const auto deadline = std::chrono::steady_clock::now() + 30s;
@@ -137,12 +158,37 @@ void test()
           bindings.at("aim.player") == "maha.aim.cursor_ground" &&
           bindings.at("render.style") == "maha.render.pbr", "Wizard produced the wrong module selection");
     click("profile");
+    choices("settings", "top_down", "pbr");
     frame("modules.png");
-    const auto hover = control("action.first_person.toon").at("bounds").get<std::array<float, 4>>();
+    const auto hover = control("settings.camera.first_person").at("bounds").get<std::array<float, 4>>();
     io.AddMousePosEvent(hover[0] + hover[2] / 2, hover[1] + hover[3] / 2);
     frame();
     frame("preview.png");
     check(editor.title().starts_with(L"TestWorld"), "Preview edited the project");
+    click("settings.style.toon");
+    choices("settings", "top_down", "toon");
+    click("settings.camera.first_person");
+    choices("settings", "first_person", "toon");
+    if (control("settings.camera.first_person").at("enabled") == true) click("settings.camera.first_person");
+    chord(ImGuiKey_Z);
+    choices("settings", "top_down", "toon");
+    chord(ImGuiKey_Y);
+    choices("settings", "first_person", "toon");
+
+    click("toolbar.style");
+    frame("toolbar.png");
+    click("toolbar.style.pbr");
+    choices("settings", "first_person", "pbr");
+    click("toolbar.camera");
+    click("toolbar.camera.third_person");
+    choices("settings", "third_person", "pbr");
+    click("settings.style.toon");
+    choices("settings", "third_person", "toon");
+    click("settings.style.pbr");
+    click("settings.camera.top_down");
+    choices("settings", "top_down", "pbr");
+    check(editor.title().starts_with(L"TestWorld"), "Returning to the original choices left the project dirty");
+
     const auto speed = [&] { return control("settings.movement_speed").at("value").get<double>(); };
     const auto initial = speed();
     click("settings.movement_speed", 30.f);
@@ -153,6 +199,31 @@ void test()
     check(speed() > initial, "Redo did not reapply speed");
     click("reset.movement_speed");
     check(speed() == initial && editor.title().starts_with(L"TestWorld"), "Reset failed");
+    theme.apply(1.5f);
+    editor.reset_layout();
+    frame();
+    frame();
+    click("profile");
+    choices("settings", "top_down", "pbr");
+    const auto right = [&](const char* id) {
+        const auto& bounds = control(id).at("bounds");
+        return bounds[0].get<float>() + bounds[2].get<float>();
+    };
+    check(right("stop") <= control("toolbar.style").at("bounds")[0].get<float>() &&
+          right("toolbar.style") <= control("toolbar.camera").at("bounds")[0].get<float>() &&
+          right("toolbar.camera") <= control("profile").at("bounds")[0].get<float>() &&
+          right("build") <= width, "Compact toolbar overlaps or exceeds the viewport");
+    frame("compact.png");
+    theme.apply(1.75f);
+    editor.reset_layout();
+    frame();
+    frame();
+    check(right("stop") <= control("toolbar.style").at("bounds")[0].get<float>() &&
+          right("toolbar.camera") <= control("profile").at("bounds")[0].get<float>(),
+          "Short camera and render menus overlap controls");
+    chord(ImGuiKey_Comma);
+    choices("settings", "top_down", "pbr");
+    frame("toolbar-compact.png");
     checked(renderer.wait_idle());
     check(renderer.validation_errors().empty(), "DX12 validation failed");
 }
