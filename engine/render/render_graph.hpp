@@ -41,11 +41,13 @@ struct GraphPass {
     std::string name;
     std::vector<GraphUse> uses;
     std::vector<std::string> after;
+    bool operator==(const GraphPass&) const = default;
 };
 
 struct RenderGraph {
     std::vector<GraphResource> resources;
     std::vector<GraphPass> passes;
+    bool operator==(const RenderGraph&) const = default;
 };
 
 struct GraphTransition {

@@ -254,6 +254,18 @@ struct Programs {
     bool requires_toon{};
 };
 
+struct CachedStyle {
+    RenderGraph graph;
+    std::string material, resolve;
+    std::shared_ptr<const Programs> programs;
+
+    bool matches(const RenderGraph& candidate, SceneStyleShaders style) const
+    {
+        return programs && programs->requires_ibl == style.requires_ibl && programs->requires_toon == style.requires_toon
+            && material == style.material && resolve == style.resolve && graph == candidate;
+    }
+};
+
 CompiledGraph validate_scene_graph(const RenderGraph& graph)
 {
     auto compiled = compile_graph(graph);
@@ -860,6 +872,7 @@ struct Dx12Scene::State {
     std::shared_ptr<const Programs> programs;
     std::shared_ptr<const IblUpload> cached_ibl;
     GeometryCache geometry;
+    std::array<CachedStyle, 2> styles;
     std::map<std::string, std::shared_ptr<const RenderAsset>> builtins;
     std::uint64_t generation{};
 
@@ -985,8 +998,20 @@ void Dx12Scene::resize(unsigned width, unsigned height)
 
 void Dx12Scene::install(const RenderGraph& graph, std::string_view shader, SceneStyleShaders style)
 {
-    auto candidate = create_programs(state_->device, graph, shader, style, state_->shader_compile_ms);
-    state_->programs = std::move(candidate);
+    if (shader.empty()) {
+        // Retain the two most recent styles on this device for profile switches and undo.
+        auto& [current, previous] = state_->styles;
+        if (!current.matches(graph, style)) {
+            if (!previous.matches(graph, style)) {
+                auto candidate = create_programs(state_->device, graph, shader, style, state_->shader_compile_ms);
+                previous = {graph, std::string(style.material), std::string(style.resolve), std::move(candidate)};
+            }
+            std::swap(current, previous);
+        }
+        state_->programs = current.programs;
+    } else {
+        state_->programs = create_programs(state_->device, graph, shader, style, state_->shader_compile_ms);
+    }
     ++state_->generation;
 }
 

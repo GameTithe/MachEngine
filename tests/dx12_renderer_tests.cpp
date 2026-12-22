@@ -692,6 +692,23 @@ void verify_toon(const std::filesystem::path& directory)
     const auto graph = scene_render_graph();
     const auto sources = maha::toon::shader_sources();
     checked(renderer.install_style_pipeline(graph, sources));
+    checked(renderer.install_scene_pipeline(graph, {}));
+    const auto compile_time = [&] {
+        checked(renderer.begin_measurement());
+        return checked(renderer.end_measurement()).shader_compile_ms;
+    };
+    const auto compiled = renderer.stats();
+    const auto initial_compile_ms = compile_time();
+    checked(renderer.install_style_pipeline(graph, sources));
+    require(compile_time() == initial_compile_ms
+        && renderer.stats().pipeline_generation == compiled.pipeline_generation + 1,
+        "Returning to the same Toon pipeline recompiled its shaders or lost the generation");
+    auto invalid_sources = sources;
+    invalid_sources.resolve = "invalid shader";
+    const auto failed = renderer.install_style_pipeline(graph, invalid_sources);
+    require(!failed && failed.error().code == "E_DX12_SHADER"
+        && renderer.stats().pipeline_generation == compiled.pipeline_generation + 1,
+        "A changed resolve shader bypassed compilation or replaced Toon after failure");
     const auto generation = renderer.stats().pipeline_generation;
     RenderSnapshot snapshot;
     snapshot.lighting.light_direction = {0, 0, 1};
