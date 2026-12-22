@@ -447,10 +447,15 @@ Targets create_targets(ID3D12Device* device, unsigned width, unsigned height)
     return result;
 }
 
+struct Geometry {
+    Resource vertices, indices;
+    std::uint32_t highest_joint{};
+};
+using GeometryKey = std::pair<std::shared_ptr<const RenderAsset>, unsigned>;
+using GeometryCache = std::map<GeometryKey, Geometry>;
+
 struct GpuDraw {
     Resource vertices, indices, constants, palette, skinned;
-    std::shared_ptr<const RenderAsset> asset;
-    unsigned primitive{};
     unsigned vertex_count{}, index_count{}, rasterizer{};
     bool visible{}, cast_shadows{};
 };
@@ -666,33 +671,32 @@ void validate_material(const RenderAsset& asset, const RenderMaterial& material)
     }
 }
 
-void validate_geometry(const RenderMeshDraw& draw, const RenderPrimitive& primitive, std::uint64_t tick)
+std::uint32_t validate_geometry(const RenderAsset& asset, const RenderPrimitive& primitive)
 {
     if (primitive.vertices.empty() || primitive.vertices.size() > 2'000'000 || primitive.indices.empty()
         || primitive.indices.size() > 6'000'000 || primitive.indices.size() % 3 != 0
         || std::ranges::any_of(primitive.indices, [&](auto index) { return index >= primitive.vertices.size(); })) {
-        fail("E_RENDER_MESH", "Invalid indexed triangle geometry", draw.asset->content_id);
+        fail("E_RENDER_MESH", "Invalid indexed triangle geometry", asset.content_id);
     }
-    if (primitive.skinned && (!draw.pose || draw.pose->tick != tick || draw.pose->joint_palette.empty()
-        || draw.pose->joint_palette.size() > 128)) {
-        fail("E_RENDER_PALETTE", "A skinned draw requires the current tick's bounded joint palette", draw.asset->content_id);
-    }
+    std::uint32_t highest_joint{};
     for (const auto& vertex : primitive.vertices) {
         if (!finite(vertex.position) || !finite(vertex.normal) || !finite(vertex.tangent)
             || !finite(vertex.uv0) || !finite(vertex.uv1) || !finite(vertex.color)) {
-            fail("E_RENDER_MESH", "Vertex contains non-finite attributes", draw.asset->content_id);
+            fail("E_RENDER_MESH", "Vertex contains non-finite attributes", asset.content_id);
         }
         if (!primitive.skinned) continue;
         double sum{};
         for (unsigned i = 0; i < 4; ++i) {
             const auto weight = vertex.weights[i];
-            if (!std::isfinite(weight) || weight < 0 || weight > 1 || vertex.joints[i] >= draw.pose->joint_palette.size()) {
-                fail("E_RENDER_PALETTE", "A vertex influence exceeds its palette or weight range", draw.asset->content_id);
+            if (!std::isfinite(weight) || weight < 0 || weight > 1) {
+                fail("E_RENDER_PALETTE", "A vertex influence exceeds its weight range", asset.content_id);
             }
+            highest_joint = std::max(highest_joint, vertex.joints[i]);
             sum += weight;
         }
-        if (std::abs(sum - 1) > 1e-5) fail("E_RENDER_PALETTE", "Skin weights must sum to one", draw.asset->content_id);
+        if (std::abs(sum - 1) > 1e-5) fail("E_RENDER_PALETTE", "Skin weights must sum to one", asset.content_id);
     }
+    return highest_joint;
 }
 
 std::shared_ptr<const RenderAsset> primitive_asset(std::string_view name)
@@ -855,6 +859,7 @@ struct Dx12Scene::State {
     std::optional<Targets> targets;
     std::shared_ptr<const Programs> programs;
     std::shared_ptr<const IblUpload> cached_ibl;
+    GeometryCache geometry;
     std::map<std::string, std::shared_ptr<const RenderAsset>> builtins;
     std::uint64_t generation{};
 
@@ -1066,6 +1071,7 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
         {-lx, -ly, -lz}, up);
     const auto light = *light_view * light_projection;
     std::map<std::array<std::uint8_t, 16>, unsigned> entity_masks;
+    GeometryCache frame_geometry;
     unsigned next_mask = 1;
 
     for (unsigned i = 0; i < count; ++i) {
@@ -1076,7 +1082,18 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
         const auto& primitive = asset.primitives[draw.primitive];
         if (primitive.material >= asset.materials.size()) fail("E_RENDER_MATERIAL", "Primitive material index is out of range", asset.content_id);
         const auto& material = asset.materials[primitive.material];
-        validate_geometry(draw, primitive, snapshot.tick);
+        // Only immutable inputs are shared. Every instance still supplies its own current pose.
+        auto [geometry_entry, first_instance] = frame_geometry.try_emplace(GeometryKey{draw.asset, draw.primitive});
+        auto& geometry = geometry_entry->second;
+        if (first_instance) {
+            const auto cached = state_->geometry.find(geometry_entry->first);
+            if (cached != state_->geometry.end()) geometry = cached->second;
+            else geometry.highest_joint = validate_geometry(asset, primitive);
+        }
+        if (primitive.skinned && (!draw.pose || draw.pose->tick != snapshot.tick
+            || geometry.highest_joint >= draw.pose->joint_palette.size() || draw.pose->joint_palette.size() > 128)) {
+            fail("E_RENDER_PALETTE", "A skinned draw requires a bounded current palette covering all joints", asset.content_id);
+        }
         validate_material(asset, material);
         if (work->programs->requires_toon && (draw.viewmodel || !material.toon)) {
             fail("E_RENDER_TOON_MATERIAL", "Toon requires a world-space opaque or mask draw and a prepared Toon variant", asset.content_id);
@@ -1169,12 +1186,12 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
         result.rasterizer = material.double_sided ? 0 : mirrored ? 2 : 1;
         result.visible = draw.visible;
         result.cast_shadows = draw.casts_shadow && material.cast_shadows;
-        if (result.asset != draw.asset || result.primitive != draw.primitive) {
-            upload_bytes(device, result.vertices, std::as_bytes(std::span{primitive.vertices}));
-            upload_bytes(device, result.indices, std::as_bytes(std::span{primitive.indices}));
-            result.asset = draw.asset;
-            result.primitive = draw.primitive;
+        if (!geometry.vertices) {
+            upload_bytes(device, geometry.vertices, std::as_bytes(std::span{primitive.vertices}));
+            upload_bytes(device, geometry.indices, std::as_bytes(std::span{primitive.indices}));
         }
+        result.vertices = geometry.vertices;
+        result.indices = geometry.indices;
         upload_bytes(device, result.constants, std::as_bytes(std::span{&constants, 1}));
         if (primitive.skinned) {
             std::vector<std::array<float, 16>> palette;
@@ -1196,6 +1213,8 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
             result.palette.Reset();
         }
     }
+    // Bound the lookup to one frame. In-flight draws retain their own resource references.
+    state_->geometry = std::move(frame_geometry);
     return work;
 }
 

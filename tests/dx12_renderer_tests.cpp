@@ -385,6 +385,13 @@ void verify_scene_graph()
     ++stale.tick;
     const auto failed_pose = renderer.draw(stale, false);
     require(!failed_pose && failed_pose.error().code == "E_RENDER_PALETTE", "Scene accepted a stale pose palette");
+    auto reimport = snapshot;
+    auto broken = std::make_shared<maha::contracts::RenderAsset>(*snapshot.mesh_draws.front().asset);
+    broken->primitives.front().indices.back() = 3;
+    reimport.mesh_draws.front().asset = broken;
+    const auto failed_reimport = renderer.draw(reimport, false);
+    require(!failed_reimport && failed_reimport.error().code == "E_RENDER_MESH",
+        "Reimport with the same content ID reused validation of a different asset");
     checked(renderer.capture_bmp("dx12-asset-retained.bmp"));
     require(renderer.stats().pipeline_generation == serial
         && read_bmp("dx12-asset-retained.bmp", width, height).pixels == before.pixels,
@@ -505,6 +512,14 @@ SceneOutput geometry_pixel(Pixel input, bool front : SV_IsFrontFace) {
         snapshot.mesh_draws = {{asset, 0, item("unused", {2, 0, 0}, 1, {}).world, pose,
             {static_cast<float>(i) / 2, 1, 1, 1}}};
         checked(renderer.draw(snapshot, false));
+        auto short_pose = std::make_shared<RenderPose>(*pose);
+        short_pose->joint_palette.pop_back();
+        auto invalid = snapshot;
+        invalid.mesh_draws.push_back(snapshot.mesh_draws.front());
+        invalid.mesh_draws.back().pose = short_pose;
+        const auto result = renderer.draw(invalid, false);
+        require(!result && result.error().code == "E_RENDER_PALETTE",
+            "A second instance of cached geometry used a palette missing its highest joint");
         const auto bmp = std::string("dx12-skinned-frame-") + cases[i] + ".bmp";
         checked(renderer.capture_bmp(bmp));
         const auto image = read_bmp(bmp, width, height);
