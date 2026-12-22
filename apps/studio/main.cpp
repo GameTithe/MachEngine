@@ -9,6 +9,7 @@
 #include <imgui_impl_dx12.h>
 
 #include <algorithm>
+#include <chrono>
 #include <fstream>
 #include <thread>
 
@@ -162,6 +163,9 @@ int run(HINSTANCE instance, const Options& options)
         UpdateWindow(window.hwnd);
     }
     std::wstring title;
+    using Clock = std::chrono::steady_clock;
+    constexpr auto background_period = 1'000'000'000ns / 30;
+    auto next_frame = Clock::time_point{};
     while (!editor.done()) {
         MSG msg{};
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -172,6 +176,18 @@ int run(HINSTANCE instance, const Options& options)
         if (window.closing) {
             window.closing = false;
             editor.request_close();
+        }
+        if (!window.minimized && (options.hidden || GetForegroundWindow() != window.hwnd)) {
+            const auto now = Clock::now();
+            if (now < next_frame) {
+                const auto wait = std::chrono::ceil<std::chrono::milliseconds>(next_frame - now);
+                MsgWaitForMultipleObjectsEx(0, nullptr, static_cast<DWORD>(wait.count()), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                continue;
+            }
+            // Render and Present consume this interval. Drop missed frames after a long stall.
+            next_frame = (now - next_frame >= background_period ? now : next_frame) + background_period;
+        } else {
+            next_frame = {};
         }
         if (window.width && window.height && (width != window.width || height != window.height)) {
             width = window.width;
@@ -206,7 +222,6 @@ int run(HINSTANCE instance, const Options& options)
             title = caption;
             SetWindowTextW(window.hwnd, title.c_str());
         }
-        if (options.hidden || GetForegroundWindow() != window.hwnd) std::this_thread::sleep_for(15ms);
     }
     checked(renderer.wait_idle());
     return renderer.validation_errors().empty() ? 0 : 2;
