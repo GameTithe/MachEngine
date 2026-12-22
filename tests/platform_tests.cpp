@@ -16,7 +16,7 @@ void check(bool value, const char* message)
 }
 
 namespace {
-unsigned cursor_queries{};
+unsigned cursor_queries{}, vertical{}, horizontal{}, menus{};
 WNDPROC original_proc{};
 
 LRESULT CALLBACK track_cursor(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
@@ -25,6 +25,9 @@ LRESULT CALLBACK track_cursor(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         ++cursor_queries;
         return TRUE;
     }
+    if (msg == WM_MOUSEWHEEL) { ++vertical; return 0; }
+    if (msg == WM_MOUSEHWHEEL) { ++horizontal; return 0; }
+    if (msg == WM_CONTEXTMENU) { ++menus; return 0; }
     return CallWindowProcW(original_proc, hwnd, msg, wparam, lparam);
 }
 }
@@ -69,6 +72,14 @@ try {
         const auto handled = SendMessageW(hwnd, WM_SETCURSOR, reinterpret_cast<WPARAM>(hwnd),
                                           MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
         SetCursor(cursor);
+        for (int i = 0; i < 60; ++i) {
+            SendMessageW(hwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), MAKELPARAM(20, 15));
+            SendMessageW(hwnd, WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA), MAKELPARAM(20, 15));
+        }
+        SendMessageW(hwnd, WM_RBUTTONUP, 0, MAKELPARAM(20, 15));
+        check(!vertical && !horizontal && !menus, "Embedded input waited for its editor");
+        check(first.pump().has_value() && vertical == 60 && horizontal == 60 && menus == 1,
+            "Embedded input was dropped or delivered more than once");
         SetWindowLongPtrW(first_handle, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(original_proc));
         check(handled && cursor_queries == 0, "Embedded mouse look synchronously queried its editor");
     }

@@ -95,6 +95,15 @@ struct Window::State {
             state->mouse_delta = {};
             state->record(EventKind::focus_lost);
             break;
+        case WM_MOUSEWHEEL:
+        case WM_MOUSEHWHEEL:
+        case WM_CONTEXTMENU:
+            // Keep Studio's shortcuts and scrolling without waiting on its UI thread in DefWindowProc.
+            if (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD) {
+                if (const auto parent = GetParent(hwnd)) PostMessageW(parent, message, wparam, lparam);
+                return 0;
+            }
+            break;
         case WM_SETCURSOR:
             // DefWindowProc synchronously asks the Studio process on every pointer move.
             if (LOWORD(lparam) == HTCLIENT && reinterpret_cast<HWND>(wparam) == hwnd &&
