@@ -140,7 +140,7 @@ Editor::Editor(void* window, fs::path workspace, fs::path project, std::string p
     fs::create_directories(workspace_);
     if (project.empty()) {
         project = workspace_ / "Arena";
-        if (!fs::exists(project)) commands::create_project(project, preset_file(new_preset_), catalog_);
+        if (!fs::exists(project)) commands::create_project(project, preset_file(new_choices_.preset()), catalog_);
     }
     auto initial = Document::load(project, catalog_);
     const auto& actors = initial.current.project.at("settings").at("combat").at("actors");

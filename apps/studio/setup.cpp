@@ -9,6 +9,11 @@ namespace maha::studio {
 using namespace ui;
 
 namespace {
+std::string_view provider_key(std::string_view id)
+{
+    return id.substr(id.rfind('.') + 1);
+}
+
 const Json* preset_info(const Json& list, const std::string& id)
 {
     const auto it = std::ranges::find_if(list, [&](const Json& item) { return item.at("id") == id; });
@@ -77,6 +82,11 @@ void controls_hint(const Json& labels, const Json& bindings)
 }
 }
 
+std::string Editor::ProjectChoices::preset() const
+{
+    return std::format("action.{}.{}", provider_key(camera), provider_key(style));
+}
+
 void Editor::module_choices(ChoiceArea area, bool compact)
 {
     const auto& saved = document_.saved;
@@ -84,17 +94,15 @@ void Editor::module_choices(ChoiceArea area, bool compact)
     const auto& labels = saved.at("labels");
     const bool creating = area == ChoiceArea::project;
     const bool toolbar = area == ChoiceArea::toolbar;
-    const auto* initial = creating ? preset_info(presets, new_preset_) : nullptr;
-    if (creating && !initial) return;
-    const auto& bindings = (creating ? *initial : draft().project).at("bindings");
+    const auto& bindings = draft().project.at("bindings");
     const auto prefix = creating ? "project" : toolbar ? "toolbar" : "settings";
     const auto enabled = creating || can_configure();
     const auto s = theme_.scale;
 
     const auto row = [&](const char* group, const char* title, const char* slot, const char* keep,
-                         std::initializer_list<std::string_view> providers, float menu_width) {
+                         std::string& pending, std::initializer_list<std::string_view> providers, float menu_width) {
         const auto key = std::format("{}.{}", prefix, group);
-        const auto& current = bindings.at(slot).get_ref<const std::string&>();
+        const auto& current = creating ? pending : bindings.at(slot).get_ref<const std::string&>();
         const auto caption = [&](std::string_view provider) {
             return provider == "maha.render.pbr" ? std::string("PBR") : labels.value(std::string(provider), std::string(provider));
         };
@@ -120,16 +128,17 @@ void Editor::module_choices(ChoiceArea area, bool compact)
         const float width = (ImGui::GetContentRegionAvail().x - (count-1)*ImGui::GetStyle().ItemSpacing.x) / count;
         bool first = true;
         for (const auto provider : providers) {
-            // Match the other binding exactly, even when an inspection excludes a preset.
+            // During creation, two valid pairs may have no valid intermediate pair.
+            // In an open project each click must preserve the other binding.
             const auto found = std::ranges::find_if(presets, [&](const Json& item) {
                 const auto& next = item.at("bindings");
                 return item.at("target") == "windows-x64" && next.at(slot).get_ref<const std::string&>() == provider &&
-                    next.at(keep) == bindings.at(keep);
+                    (creating || next.at(keep) == bindings.at(keep));
             });
             const bool available = found != presets.end();
             const bool selected = current == provider;
             const bool selectable = enabled && available;
-            const auto id = std::format("{}.{}", key, provider.substr(provider.rfind('.')+1));
+            const auto id = std::format("{}.{}", key, provider_key(provider));
             const auto label = caption(provider);
             Json command;
             if (!creating && selectable && !selected) command = {{"op","profile"},{"preset",found->at("id")}};
@@ -152,7 +161,7 @@ void Editor::module_choices(ChoiceArea area, bool compact)
             ImGui::EndDisabled();
             record(id, label, selectable, command, selected, "radio");
             if (pressed && !selected && selectable) {
-                if (creating) new_preset_ = found->at("id").get<std::string>();
+                if (creating) pending = provider;
                 else submit(std::move(command));
             }
             if (selected || !(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) ||
@@ -177,10 +186,10 @@ void Editor::module_choices(ChoiceArea area, bool compact)
         }
         ImGui::PopID();
     };
-    row("style", "렌더", "render.style", "camera.primary",
+    row("style", "렌더", "render.style", "camera.primary", new_choices_.style,
         {"maha.render.toon","maha.render.pbr"}, compact ? 76 : 112);
     if (toolbar) ImGui::SameLine(0,8*s);
-    row("camera", "카메라", "camera.primary", "render.style",
+    row("camera", "카메라", "camera.primary", "render.style", new_choices_.camera,
         {"maha.camera.first_person","maha.camera.third_person","maha.camera.top_down"}, compact ? 86 : 134);
 }
 
@@ -192,8 +201,11 @@ void Editor::project_setup()
         pending_new_ = false;
         new_name_.clear();
         new_error_.clear();
-        new_preset_ = "action.third_person.toon";
-        if (!preset_info(presets, new_preset_) && !presets.empty()) new_preset_ = presets.front().at("id");
+        new_choices_ = {};
+        if (!presets.empty() && !preset_info(presets, new_choices_.preset())) {
+            const auto& bindings = presets.front().at("bindings");
+            new_choices_ = {bindings.at("render.style").get<std::string>(),bindings.at("camera.primary").get<std::string>()};
+        }
         ImGui::OpenPopup("새 프로젝트");
     }
     auto* view = ImGui::GetMainViewport();
@@ -216,7 +228,8 @@ void Editor::project_setup()
     ImGui::PopTextWrapPos();
     ImGui::Separator();
     module_choices(ChoiceArea::project);
-    const auto* preset = preset_info(presets, new_preset_);
+    const auto selection = new_choices_.preset();
+    const auto* preset = preset_info(presets, selection);
     const bool ready = preset && preset->at("target") == "windows-x64";
     ImGui::SeparatorText("조작과 필수 모듈");
     if (ready) {
@@ -232,7 +245,7 @@ void Editor::project_setup()
         }
     } else {
         tint(red, "이 조합으로 프로젝트를 만들 수 없습니다.");
-        if (const auto* issue = preset_info(saved.at("unavailable"), new_preset_))
+        if (const auto* issue = preset_info(saved.at("unavailable"), selection))
             ImGui::TextWrapped("%s   %s", issue->at("code").get_ref<const std::string&>().c_str(),
                                issue->at("message").get_ref<const std::string&>().c_str());
     }
@@ -241,7 +254,7 @@ void Editor::project_setup()
     if (button("project.create", "프로젝트 만들기", Glyph::plus, valid, {}, true)) {
         new_error_ = name_error(workspace_, new_name_);
         if (new_error_.empty()) {
-            start_work("create", workspace_ / fs::u8path(new_name_), new_preset_);
+            start_work("create", workspace_ / fs::u8path(new_name_), selection);
             ImGui::CloseCurrentPopup();
         }
     }

@@ -79,7 +79,11 @@ private:
         {"script", "Luau###script", "Luau"},
         {"assistant", "AI 어시스턴트###assistant", "AI 어시스턴트"},
     }};
-    std::string focus_panel_, current_panel_, filter_, new_name_, new_preset_{"action.third_person.toon"};
+    std::string focus_panel_, current_panel_, filter_, new_name_;
+    struct ProjectChoices {
+        std::string style{"maha.render.toon"}, camera{"maha.camera.third_person"};
+        std::string preset() const;
+    } new_choices_;
     std::string name_edit_, editing_id_, drag_id_, new_error_, asset_id_;
     std::array<float, 4> drag_value_{};
     std::string module_filter_;
