@@ -64,7 +64,7 @@ void test(bool extension)
         manifest["editor"]["fields"]["test_duration"] = {
             {"type", "number"}, {"label", "표시 시간"}, {"group", "조작"}, {"order", 40},
             {"description", "표시 유지 시간"}, {"unit", "s"}, {"default", 2.5},
-            {"min", 1}, {"max", 4}, {"step", 0.1}, {"requires_any", {"maha.camera.third_person"}},
+            {"min", 1}, {"max", 4}, {"step", 0.125}, {"requires_any", {"maha.camera.third_person"}},
             {"disabled_reason", "3인칭만 지원합니다."}};
         modules::validate_document(manifest, modules::DocumentKind::module);
     }
@@ -146,6 +146,11 @@ void test(bool extension)
         click("settings.interaction_enabled");
         const auto field = [&] { return control("settings.test_duration"); };
         check(field().at("owner") == "maha.interaction.switch" && field().at("value") == 2.5, "Default not read");
+        click("settings.test_duration", 7);
+        check(field().at("value") == 3.375, "Drag rounded the module step to " + field().at("value").dump());
+        frame("fractional.png");
+        click("reset.test_duration");
+        check(field().at("value") == 2.5, "Could not reset the fractional value");
         click("settings.test_duration", 48);
         check(field().at("value") == 4, "Contributed range was ignored");
         click("settings.camera.first_person");

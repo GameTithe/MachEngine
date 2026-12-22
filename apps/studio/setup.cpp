@@ -4,6 +4,7 @@
 #include <imgui_stdlib.h>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <format>
 #include <map>
 
@@ -14,6 +15,22 @@ namespace {
 std::string_view provider_key(std::string_view id)
 {
     return id.substr(id.rfind('.') + 1);
+}
+
+std::string number_format(const Json& field, double value)
+{
+    // ImGui rounds dragged values to the display precision, including steps such as 0.125.
+    int digits = 2;
+    double scale = 100;
+    for (const double n : {value, field.at("step").get<double>(), field.at("default").get<double>(),
+                           field.at("min").get<double>(), field.at("max").get<double>()}) {
+        while (std::round(n * scale) / scale != n) {
+            if (digits == 12) return "%.17g";
+            scale *= 10;
+            ++digits;
+        }
+    }
+    return std::format("%.{}f", digits);
 }
 
 const Json* preset_info(const Json& list, const std::string& id)
@@ -371,7 +388,7 @@ void Editor::parameter_row(const std::string& key, const Json& field, bool creat
         const auto editing = field_edits_.contains(id) ? field_edits_.at(id) : current;
         ImGui::SetNextItemWidth(std::max(1.f, width - (reset ? 64*s + ImGui::GetStyle().ItemSpacing.x : 0.f)));
         const auto step = field.at("step").get<float>();
-        std::string format = type == "integer" ? "%d" : step < .0001f ? "%.6f" : step < .01f ? "%.4f" : "%.2f";
+        std::string format = type == "integer" ? "%d" : number_format(field, editing.get<double>());
         const auto& unit = field.at("unit").get_ref<const std::string&>();
         if (!unit.empty()) format += ' ';
         for (const char ch : unit) {
