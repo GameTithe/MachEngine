@@ -179,12 +179,13 @@ Document Document::publish(const modules::Catalog& catalog, std::string_view act
             throw ValidationError("E_STALE_REVISION", "", "Project changed before applying this operation");
         commands::apply_change(root, plan, request_id, catalog, nullptr,
             [&](const Json& candidate, const Json& lock, std::uint64_t revision) {
-                auto verified = commands::prepare_action_change(root, catalog, candidate, lock, revision);
+                auto verified = commands::prepare_action_change(root, catalog, candidate, lock, revision,
+                                                                 false, commands::PlayerTarget::studio);
                 if (stage) stage(candidate, lock, verified.build);
                 return verified;
             });
     } else if (action == "build" || action == "play") {
-        commands::build_player(root, catalog, "development");
+        commands::build_player(root, catalog, "development", commands::PlayerTarget::studio);
     }
     return load(root, catalog, current.selected);
 }

@@ -27,8 +27,10 @@ struct RunOptions {
     const StudioRun* studio{};
 };
 
+enum class PlayerTarget { standard, studio };
+
 modules::Json build_player(const std::filesystem::path& project, const modules::Catalog& catalog,
-                           std::string_view configuration);
+                           std::string_view configuration, PlayerTarget target = PlayerTarget::standard);
 modules::Json inspect_build(const std::filesystem::path& project, const ProjectSnapshot& active, const Json& lock);
 modules::Json run_player(const std::filesystem::path& project, const modules::Catalog& catalog,
                          const RunOptions& options = {});
@@ -37,7 +39,7 @@ Json run_prepared(const std::filesystem::path& root, const Json& candidate, cons
 void validate_action_candidate(const std::filesystem::path& project, const modules::Json& candidate);
 PreparedChange prepare_action_change(const std::filesystem::path& project, const modules::Catalog& catalog,
     const modules::Json& candidate, const modules::Json& lock, std::uint64_t next_revision,
-    bool software_dx12 = false);
+    bool software_dx12 = false, PlayerTarget target = PlayerTarget::standard);
 modules::Json package_player(const std::filesystem::path& project, const modules::Catalog& catalog,
                              const std::filesystem::path& output, bool software_dx12 = false);
 Json ask_studio(std::string_view pipe, std::string_view prompt, std::uint64_t revision,

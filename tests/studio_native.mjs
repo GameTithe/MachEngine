@@ -134,6 +134,8 @@ async function test() {
     assert.ok(!saved.dirty && saved.history.can_undo);
     const onDisk = inspect();
     assert.equal(onDisk.revision,1);
+    assert.equal(onDisk.build.configuration,"development");
+    assert.equal(onDisk.build.cmake_config,"Release");
     assert.deepEqual(entity(onDisk,cube).components,entity(draft,cube).components);
     assert.deepEqual(entity(onDisk,instance).components,entity(draft,instance).components);
     assert.equal(entity(onDisk,cube).name,"저장할 상자");
@@ -202,7 +204,11 @@ async function test() {
     assert.equal(redone.history.can_redo,false);
     assert.equal(redone.renderer.errors,0);
     assert.equal(inspect().revision,4);
-    assert.equal(JSON.parse(readFileSync(join(project,".maha","build.json"))).revision,4);
+    const finalBuild = JSON.parse(readFileSync(join(project,".maha","build.json")));
+    assert.equal(finalBuild.revision,4);
+    assert.equal(finalBuild.configuration,"development");
+    assert.equal(finalBuild.static_crt,false);
+    assert.equal(finalBuild.cmake_config,"Release");
     save("final", redone);
     child.stdin.write("q");
     const [status] = await Promise.race([closed,delay(10_000,[null],{ref:false})]);

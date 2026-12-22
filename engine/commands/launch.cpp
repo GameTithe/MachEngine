@@ -276,16 +276,22 @@ void require_success(const fs::path& executable, const std::vector<std::wstring>
     }
 }
 
-std::string build_configuration(std::string_view configuration)
+std::string build_configuration(std::string_view configuration, PlayerTarget target)
 {
+    if (target == PlayerTarget::studio) {
+        if (configuration != "development")
+            throw ValidationError("E_ARGUMENT", "--configuration", "Studio requires a development Player");
+        // Keep the development preset's embedded controls with optimized native code.
+        return "Release";
+    }
     if (configuration == "development" || configuration == "tests") return "Debug";
     if (configuration == "shipping") return "Release";
     throw ValidationError("E_ARGUMENT", "--configuration", "Expected development, tests or shipping");
 }
 
-fs::path artifact_path(const fs::path& build_dir, std::string_view configuration)
+fs::path artifact_path(const fs::path& build_dir, std::string_view mode)
 {
-    return build_dir / "artifacts" / build_configuration(configuration) / "maha_foundation_player.exe";
+    return build_dir / "artifacts" / mode / "maha_foundation_player.exe";
 }
 
 std::string movement_base_sha256(Json project)
@@ -359,6 +365,7 @@ struct VerifiedPlayer {
     Json lock;
     fs::path directory;
     fs::path executable;
+    std::string cmake_config;
 };
 
 VerifiedPlayer verify_player(Json receipt, const fs::path& receipt_path)
@@ -369,14 +376,23 @@ VerifiedPlayer verify_player(Json receipt, const fs::path& receipt_path)
         throw ValidationError("E_BUILD_STALE", path_text(receipt_path), "Invalid build ID");
     }
     const auto build_dir = source_root / "out" / "player-build" / id;
-    const auto asset = artifact_path(build_dir, receipt.at("configuration").get<std::string>());
+    // Older receipts used the default CMake configuration for their preset.
+    const auto& configuration = receipt.at("configuration").get_ref<const std::string&>();
+    const auto recorded_mode = receipt.find("cmake_config");
+    const auto target = configuration == "development" && recorded_mode != receipt.end() && *recorded_mode == "Release"
+        ? PlayerTarget::studio : PlayerTarget::standard;
+    const auto mode = build_configuration(configuration, target);
+    if (recorded_mode != receipt.end() && *recorded_mode != mode) {
+        throw ValidationError("E_BUILD_STALE", path_text(receipt_path), "Invalid Player build configuration");
+    }
+    const auto asset = artifact_path(build_dir, mode);
     auto lock = modules::read_document(build_dir / "selected.lock.json", modules::DocumentKind::lock);
     if (!receipt.at("revision").is_number_unsigned() || receipt.at("engine_build_id") != receipt.at("artifact_sha256")
         || modules::sha256(read_all(asset)) != receipt.at("artifact_sha256").get<std::string>()
         || modules::sha256(lock.dump()) != receipt.at("lock_sha256").get<std::string>()) {
         throw ValidationError("E_BUILD_STALE", path_text(build_dir), "Build artifact or selected lock changed");
     }
-    return {std::move(receipt), std::move(lock), build_dir, asset};
+    return {std::move(receipt), std::move(lock), build_dir, asset, mode};
 }
 
 VerifiedPlayer cached_player(const fs::path& root)
@@ -614,9 +630,9 @@ NativeBuildDirectory action_compile_directory(const fs::path& artifact_directory
 }
 
 Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const ProjectSnapshot& active,
-                    const Json& lock, std::string_view configuration)
+                    const Json& lock, std::string_view configuration, PlayerTarget target)
 {
-    const auto mode = build_configuration(configuration);
+    const auto mode = build_configuration(configuration, target);
     for (const auto& module : lock.at("modules")) {
         const auto id = module.at("id").get<std::string>();
         if (module.at("kind") != "native") {
@@ -652,10 +668,10 @@ Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const
         throw ValidationError("E_BUILD_STALE", path_text(toolchain_file), "Toolchain changed during the build");
     }
     if (scene_profile) validate_scene(request_scene(primitive_request(root, active, {})), root, &active.document);
-    const auto artifact = artifact_path(build_dir, configuration);
+    const auto artifact = artifact_path(build_dir, mode);
     if (compiler.lease) {
         fs::create_directories(artifact.parent_path());
-        fs::copy_file(artifact_path(compiler.path, configuration), artifact);
+        fs::copy_file(artifact_path(compiler.path, mode), artifact);
     }
     const auto artifact_hash = modules::sha256(read_all(artifact));
     auto build_lock = lock;
@@ -674,7 +690,8 @@ Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const
     const auto selection_hash = modules::sha256(lock.dump());
     Json receipt = {
         {"artifact", path_text(artifact)}, {"artifact_sha256", artifact_hash}, {"engine_build_id", artifact_hash},
-        {"build_id", id}, {"configuration", configuration}, {"lock_sha256", selection_hash}, {"revision", active.revision},
+        {"build_id", id}, {"configuration", configuration}, {"cmake_config", mode},
+        {"lock_sha256", selection_hash}, {"revision", active.revision},
         {"configure_log", path_text(build_dir / "configure.log")}, {"build_log", path_text(build_dir / "build.log")},
         {"build_lock", path_text(built_lock_file)}, {"built_lock_sha256", modules::sha256(read_all(built_lock_file))},
         {"toolchain_lock_hash", toolchain_hash}
@@ -776,7 +793,8 @@ Json inspect_build(const fs::path& project, const ProjectSnapshot& active, const
         if (!fs::is_regular_file(project / ".maha" / "build.json")) return nullptr;
         const auto player = cached_player(project);
         if (!matches_build(player, active, lock)) return nullptr;
-        return {{"build_id", player.receipt.at("build_id")}, {"engine_build_id", player.receipt.at("engine_build_id")}};
+        return {{"build_id", player.receipt.at("build_id")}, {"engine_build_id", player.receipt.at("engine_build_id")},
+                {"configuration", player.receipt.at("configuration")}, {"cmake_config", player.cmake_config}};
     } catch (const ValidationError&) {
         return nullptr;
     } catch (const Json::exception&) {
@@ -786,12 +804,13 @@ Json inspect_build(const fs::path& project, const ProjectSnapshot& active, const
     }
 }
 
-Json build_player(const fs::path& project, const modules::Catalog& catalog, std::string_view configuration)
+Json build_player(const fs::path& project, const modules::Catalog& catalog, std::string_view configuration,
+                  PlayerTarget target)
 {
     const auto root = fs::absolute(project);
     const auto active = snapshot_project(root);
     const auto lock = modules::resolve(catalog, active.document);
-    auto receipt = prepare_player(root, catalog, active, lock, configuration);
+    auto receipt = prepare_player(root, catalog, active, lock, configuration, target);
     publish_build_receipt(root, catalog, receipt.at("lock_sha256").get_ref<const std::string&>(), receipt);
     return receipt;
 }
@@ -878,7 +897,7 @@ void validate_action_candidate(const fs::path& project, const Json& candidate)
 }
 
 PreparedChange prepare_action_change(const fs::path& project, const modules::Catalog& catalog, const Json& candidate,
-                                     const Json& lock, std::uint64_t next_revision, bool software_dx12)
+                                     const Json& lock, std::uint64_t next_revision, bool software_dx12, PlayerTarget target)
 {
     const auto& profile = candidate.at("preset").at("id").get_ref<const std::string&>();
     if (!modules::is_action_profile(profile) || lock.at("project_profile") != profile) {
@@ -886,7 +905,7 @@ PreparedChange prepare_action_change(const fs::path& project, const modules::Cat
     }
     const auto root = fs::absolute(project);
     const ProjectSnapshot active{candidate, next_revision};
-    auto build = prepare_player(root, catalog, active, lock, "development");
+    auto build = prepare_player(root, catalog, active, lock, "development", target);
     const auto built_lock = fs::u8path(build.at("build_lock").get_ref<const std::string&>());
     const auto verified = verify_player(build, built_lock);
     const auto capture = verified.directory / "candidate.bmp";

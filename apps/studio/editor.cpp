@@ -421,7 +421,9 @@ void Editor::apply(const Json& command)
         } else if (op == "refresh" || op == "build" || op == "play" || op == "save") {
             if (op == "refresh" && dirty_) reject("E_UNSAVED", "Save the draft before refreshing");
             if (op == "save" && !dirty_) return;
-            if (op == "play" && !dirty_ && !document_.saved.at("build").is_null()) start_play();
+            const auto& build = document_.saved.at("build");
+            if (op == "play" && !dirty_ && !build.is_null() && build.at("configuration") == "development" &&
+                build.at("cmake_config") == "Release") start_play();
             else start_work(op);
         } else {
             Draft next;
