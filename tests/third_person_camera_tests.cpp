@@ -119,8 +119,60 @@ struct Rig {
     }
 };
 
+json exercise_shoulder(const std::filesystem::path& fixture)
+{
+    Rig rig(fixture);
+    ThirdPersonCamera camera({.pivot_offset_m = {0, 0.75, 1.4}});
+    const auto look = rig.controls_at({std::numbers::pi, 0.22}).look;
+    const auto clipped = rig.view(camera, look);
+    check(clipped.obstruction && clipped.obstruction->entity == rig.wall
+        && near(clipped.view.description.position_m.y, -0.43) && near(clipped.arm_length_m, 4),
+        "Arena shoulder entered a wall instead of shortening its lateral offset");
+    rig.clear_eye(clipped);
+
+    const auto turning = rig.controls_at({std::numbers::pi, 0.22}, {0.1, 0.03}).look;
+    const auto turned = rig.view(camera, turning);
+    const auto ray = take(camera::view_ray(turned.view.sample, {width / 2.0, height / 2.0}));
+    const auto forward = camera::forward_from_angles(turning.yaw_rad, turning.pitch_rad);
+    check(turned.obstruction && turned.obstruction->entity == rig.ceiling && turned.arm_length_m < 4,
+        "Shoulder collision masked the camera arm's ceiling hit");
+    check(near(ray.unit_direction.x, forward.x)
+        && near(ray.unit_direction.y, forward.y) && near(ray.unit_direction.z, forward.z),
+        "Clipping the shoulder changed the orbit aim during mouse look");
+    rig.clear_eye(turned);
+
+    const auto grazing = rig.view(camera, rig.controls_at({std::numbers::pi - 0.5, 0.22}).look);
+    check(grazing.obstruction && grazing.obstruction->entity == rig.wall && grazing.below_preferred_minimum,
+        "A wall touching both the shoulder and the arm must retract both");
+    rig.clear_eye(grazing);
+
+    rig.move_wall(-0.39);
+    const auto across = rig.view(camera, look);
+    check(across.obstruction && near(across.view.description.position_m.y, -0.02),
+        "Shoulder passed through a thin wall with its endpoint in the clear");
+    rig.clear_eye(across);
+    rig.move_wall(-6);
+    const auto same_tick = rig.view(camera, look);
+    check(!same_tick.obstruction && near(same_tick.view.description.position_m.y, across.view.description.position_m.y, 1e-8),
+        "Shoulder recovered twice within one tick");
+    rig.advance();
+    const auto recovering = rig.view(camera, rig.controls_at({std::numbers::pi, 0.22}).look);
+    const auto expected = 0.75 - (0.75 - 0.02) * std::exp(-1.0 / (60 * 0.20));
+    check(near(recovering.view.description.position_m.y, -expected), "Shoulder recovery did not use fixed time");
+    rig.clear_eye(recovering);
+    for (int tick = 0; tick < 60; ++tick) rig.advance();
+    const auto restored = rig.view(camera, rig.controls_at({std::numbers::pi, 0.22}).look);
+    check(near(restored.view.description.position_m.y, -0.75) && restored.arm_length_m > 3.95,
+        "Shoulder and arm did not recover after the wall cleared");
+    rig.clear_eye(restored);
+    return {{"clipped_eye_m", vec(clipped.view.description.position_m)}, {"turning_aim", vec(ray.unit_direction)},
+        {"grazing_arm_m", grazing.arm_length_m}, {"thin_wall_eye_m", vec(across.view.description.position_m)},
+        {"recovering_eye_m", vec(recovering.view.description.position_m)}, {"restored_eye_m", vec(restored.view.description.position_m)}};
+}
+
 json exercise(const std::filesystem::path& fixture)
 {
+    const auto shoulder = exercise_shoulder(fixture);
     Rig rig(fixture);
     ThirdPersonCamera open_camera;
     const auto open = rig.view(open_camera, rig.controls_at({0, 0}).look);
@@ -212,7 +264,7 @@ json exercise(const std::filesystem::path& fixture)
     return {{"open_arm_m", open.arm_length_m}, {"wall_arm_m", wall.arm_length_m},
         {"ceiling_arm_m", ceiling.arm_length_m}, {"recovering_arm_m", recovering.arm_length_m},
         {"restored_arm_m", restored.arm_length_m}, {"reblocked_arm_m", reblocked.arm_length_m},
-        {"tight_arm_m", tight.arm_length_m},
+        {"tight_arm_m", tight.arm_length_m}, {"arena_shoulder", shoulder},
         {"wall_view_id", wall.view.sample.id}, {"wall_eye_m", vec(wall.view.description.position_m)},
         {"wall_aim_direction", vec(ray.unit_direction)}, {"ceiling_contact_m", vec(ceiling.obstruction->position)},
         {"occupied_pivot", "E_CAMERA_OBSTRUCTED"}, {"missing_provider", "E_CAMERA_QUERY"}, {"retired_target", "E_STALE_HANDLE"}};
