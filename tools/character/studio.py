@@ -29,6 +29,8 @@ class Studio:
         panel.pack(fill="x")
         self.prompt = ttk.Entry(panel)
         self.prompt.pack(fill="x", pady=4)
+        self.prompt.insert(0, self.inputs.get("prompt", ""))
+        self.prompt.bind("<KeyRelease>", self.save_prompt)
         self.buttons = []
 
         def row(actions):
@@ -63,6 +65,10 @@ class Studio:
         root.minsize(720, 500)
         if self.inputs.get("sheet"):
             self.show("sheet")
+
+    def save_prompt(self, _event=None):
+        self.inputs["prompt"] = self.prompt.get()
+        save(self.state, self.inputs)
 
     def close(self):
         if self.process:
@@ -107,6 +113,7 @@ class Studio:
             self.status.set("먼저 원화나 4면도를 선택하세요.")
             return
         prompt = self.prompt.get().strip() if key == "concept" else ""
+        self.save_prompt()
         if key == "concept" and not prompt:
             self.status.set("설명이나 수정 요청을 입력하세요.")
             return
@@ -135,6 +142,7 @@ class Studio:
             self.status.set(f"입력 파일을 다시 선택하세요 · {missing[0]}")
             return
         self.inputs["quality"] = level
+        self.save_prompt()
         save(self.state, self.inputs)
         args = ["build", "--sheet", self.inputs["sheet"], "--quality", level, "--job", self.job,
                 "--approve", "--rig"]

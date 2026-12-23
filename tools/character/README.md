@@ -2,6 +2,10 @@
 
 게임 실행과 분리된 Python 작업창과 CLI다. 원화 승인, 4면 입력, Pixal3D Multiview, Blender 후처리, 프로젝트 등록을 독립적으로 실행한다. 작업 중인 모델은 프로젝트 밖에 둔다.
 
+MachStudio의 `캐릭터 생성` 도킹 패널에서 프로젝트별 작업창을 열거나 재개할 수 있다. 생성·등록 후 `등록 에셋 새로고침`을 누르면 AssetDB에서 모델을 선택해 장면에 배치하고 프리팹으로 만들 수 있다. 배치와 툰 조명 편집은 MachStudio의 초안 히스토리에 포함되며 실행 취소·다시 실행을 지원한다. 툰 조명 편집에는 ambient, shadow_strength, softness, face_fill, light_lux, exposure_ev, light_direction, outline_color를 제공한다.
+
+네이티브 패널은 작업 중간 파일을 저장소 밖의 `out/character-jobs/<project-id>`에 보관한다. `out/`은 Git에서 제외된다. 작업창의 `design.json`은 이미지 경로, 프롬프트, 품질 선택을 보존하고, `studio.log`의 마지막 단계 상태는 MachStudio에서 다시 볼 수 있다. Python 3, Tk/Pillow 의존성 및 `assetcook.exe`가 필요하다.
+
 ## 환경
 
 - Python 3.12에서 `python -m pip install -r tools/character/requirements.txt`로 클라이언트를 준비한다.
