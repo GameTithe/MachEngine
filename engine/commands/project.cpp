@@ -177,7 +177,7 @@ Json preview_project(const fs::path& preset_file, const modules::Catalog& catalo
 }
 
 Json create_project(const fs::path& project_directory, const fs::path& preset_file, const modules::Catalog& catalog,
-                    const Json& overrides)
+                    const Json& overrides, const std::function<void()>& before_publish)
 {
     if (project_directory.empty()) {
         throw ValidationError("E_PROJECT_CREATE", "project", "Project directory is required");
@@ -202,6 +202,7 @@ Json create_project(const fs::path& project_directory, const fs::path& preset_fi
     staging.write(manifest);
     const auto seeded = modules::is_action_profile(preset.at("id").get_ref<const std::string&>());
     if (seeded) seed_action_project(staging.path(), manifest);
+    if (before_publish) before_publish();
     staging.publish(destination, existing_empty, seeded);
     return manifest;
 }
@@ -287,14 +288,17 @@ Json inspect_project(const fs::path& root, const modules::Catalog& catalog)
             {"default", fallback_movement_speed},
             {"value", configured_movement_speed(settings)}, {"unit", "m/s"}};
     }
+    std::string verification_inputs;
     if (modules::is_action_profile(profile)) {
-        validate_action_candidate(root, project);
+        validate_action_candidate(root, project, &verification_inputs);
         std::ifstream input(action_scene(root, project), std::ios::binary);
         result["scene"] = Json::parse(input);
         result["parameters"] = modules::module_parameters(catalog, project, result.at("lock").at("activation_order"));
         for (const auto& [key, field] : result.at("parameters").items()) result["labels"][key] = field.at("label");
     }
-    result["build"] = inspect_build(root, active, result.at("lock"));
+    auto inspected = inspect_build(root, active, result.at("lock"), verification_inputs);
+    result["build"] = std::move(inspected.build);
+    result["verification"] = std::move(inspected.verification);
     auto history = project_history(root);
     if (history.at("revision") != active.revision ||
         history.at("entries").back().at("project_sha256") != modules::sha256(project.dump(2) + '\n')) {

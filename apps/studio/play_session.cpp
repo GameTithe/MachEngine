@@ -557,6 +557,7 @@ Json PlaySession::state() const
     if (session_ && session_->finished && session_->output.is_object()) {
         const auto& output = session_->output;
         if (output.contains("gpu")) state["gpu"].update(output.at("gpu"));
+        if (output.contains("verification")) state["verification"] = output.at("verification");
         if (output.contains("render_style")) state["render_style"] = output.at("render_style");
         state["run_log"] = output.value("run_log", "");
         state["run_diagnostics"] = output.value("run_diagnostics", "");

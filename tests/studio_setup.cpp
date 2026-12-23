@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include "apps/studio/editor.hpp"
+#include "engine/commands/project.hpp"
 #include "engine/kernel/kernel.hpp"
 #include <imgui_impl_dx12.h>
 
@@ -58,7 +59,21 @@ void test(bool extension)
         ~Drain() { (void)renderer.wait_idle(); }
     } drain{renderer};
     auto catalog = modules::load_catalog(fs::u8path(MAHA_SOURCE_ROOT) / "modules");
+    if (!extension) {
+        struct Cancelled {};
+        try {
+            commands::create_project(root / "Cancelled",preset_file("action.third_person.toon"),catalog,{},[&] {
+                check(!fs::exists(root / "Cancelled"),"Project visible before publication");
+                throw Cancelled{};
+            });
+            throw std::runtime_error("A cancelled creation was published");
+        } catch (const Cancelled&) {
+            check(fs::is_empty(root),"Cancelled project or staging files left in workspace");
+        }
+    }
     if (extension) {
+        // Keep the top-down camera installed, but make its required control unavailable.
+        catalog.packages.at("maha.control.top_down").manifest["implementation_status"] = "planned";
         // Contribute an arbitrary additional field without touching the installed package.
         auto& manifest = catalog.packages.at("maha.interaction.switch").manifest;
         manifest["editor"]["fields"]["test_duration"] = {
@@ -143,6 +158,18 @@ void test(bool extension)
             return std::ranges::any_of(editor.controls(), [](const Json& field) { return field.at("id") == "settings.test_duration"; });
         };
         check(!present(), "Inactive package leaked a setting");
+        check(control("settings.camera.top_down").at("enabled") == false, "Camera with unavailable control accepted");
+        click("settings.roles");
+        check(control("settings.roles.aim").at("enabled") == false &&
+              control("settings.roles.aim").at("value") == "maha.aim.camera_ray",
+              "Unavailable top-down profile contributed its aim provider");
+        click("settings.roles.control");
+        check(std::ranges::none_of(editor.controls(), [](const Json& item) {
+            return item.at("id") == "settings.roles.control.top_down.top_down";
+        }), "Unavailable control was offered");
+        click("settings.roles.control.look.first_person");
+        click("settings.roles.cancel");
+        check(control("settings.camera.third_person").at("value") == true, "Cancel changed camera");
         click("settings.interaction_enabled");
         const auto field = [&] { return control("settings.test_duration"); };
         check(field().at("owner") == "maha.interaction.switch" && field().at("value") == 2.5, "Default not read");
@@ -186,6 +213,33 @@ void test(bool extension)
     choices("project", "top_down", "toon");
     click("project.style.pbr");
     choices("project", "top_down", "pbr");
+    click("project.roles");
+    check(control("project.roles.apply").at("enabled") == false &&
+          control("project.roles.movement").at("enabled") == false &&
+          control("project.roles.movement").at("value") == "maha.move.character" &&
+          control("project.roles.movement").contains("disabled_reason"), "Wizard advertised unsupported movement");
+    click("project.roles.control");
+    click("project.roles.control.look.first_person");
+    check(control("project.roles.apply").at("hide_local_head") == true &&
+          control("project.roles.aim").at("value") == "maha.aim.camera_ray" &&
+          !control("project.roles.apply").contains("command"), "Wizard preview did not follow the control binding");
+    io.AddKeyEvent(ImGuiKey_Escape, true);
+    frame();
+    io.AddKeyEvent(ImGuiKey_Escape, false);
+    frame();
+    choices("project", "top_down", "pbr");
+    click("project.roles");
+    check(control("project.roles.apply").at("enabled") == false, "Dismissed role preview leaked into the wizard");
+    click("project.roles.control");
+    click("project.roles.control.look.first_person");
+    click("project.roles.apply");
+    choices("project", "first_person", "pbr");
+    click("project.roles");
+    click("project.roles.aim");
+    click("project.roles.aim.cursor_ground.top_down");
+    check(control("project.roles.control").at("value") == "maha.control.top_down", "Aim did not update control");
+    click("project.roles.apply");
+    choices("project", "top_down", "pbr");
     frame("wizard.png");
     click("project.create");
     const auto deadline = std::chrono::steady_clock::now() + 30s;
@@ -204,10 +258,28 @@ void test(bool extension)
     click("profile");
     choices("settings", "top_down", "pbr");
     frame("modules.png");
+    click("settings.roles");
+    click("settings.roles.aim");
+    check(control("settings.roles.aim.camera_ray.first_person").at("label") !=
+          control("settings.roles.aim.camera_ray.third_person").at("label"), "Ambiguous camera for common aim");
+    click("settings.roles.aim.camera_ray.third_person");
+    const auto& apply = control("settings.roles.apply");
+    check(apply.at("command") == Json{{"op","profile"},{"preset","action.third_person.pbr"}} &&
+          apply.at("bindings").at("control.player") == "maha.control.orbit" &&
+          apply.at("hide_local_head") == false && editor.title().starts_with(L"TestWorld"),
+          "Role preview edited the project or selected the wrong profile");
+    frame("role-preview.png");
+    click("settings.roles.apply");
+    choices("settings", "third_person", "pbr");
+    chord(ImGuiKey_Z);
+    choices("settings", "top_down", "pbr");
     const auto hover = control("settings.camera.first_person").at("bounds").get<std::array<float, 4>>();
     io.AddMousePosEvent(hover[0] + hover[2] / 2, hover[1] + hover[3] / 2);
     frame();
     frame("preview.png");
+    check(control("settings.camera.first_person").at("hide_local_head") == true &&
+          control("settings.camera.first_person").at("bindings").at("control.player") == "maha.control.look",
+          "Camera preview omitted the local head or control change");
     check(editor.title().starts_with(L"TestWorld"), "Preview edited the project");
     click("settings.style.toon");
     choices("settings", "top_down", "toon");

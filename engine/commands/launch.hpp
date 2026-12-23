@@ -3,6 +3,7 @@
 #include "engine/commands/journal.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <stop_token>
 
 namespace maha::commands {
@@ -28,18 +29,28 @@ struct RunOptions {
 };
 
 enum class PlayerTarget { standard, studio };
+enum class BuildStep { configure, compile, verify, publish };
+using BuildProgress = std::function<void(BuildStep)>;
+
+struct BuildInspection {
+    Json build = nullptr;
+    Json verification = {{"verified", false}};
+};
 
 modules::Json build_player(const std::filesystem::path& project, const modules::Catalog& catalog,
-                           std::string_view configuration, PlayerTarget target = PlayerTarget::standard);
-modules::Json inspect_build(const std::filesystem::path& project, const ProjectSnapshot& active, const Json& lock);
+                           std::string_view configuration, PlayerTarget target = PlayerTarget::standard,
+                           const BuildProgress& progress = {});
+BuildInspection inspect_build(const std::filesystem::path& project, const ProjectSnapshot& active,
+                              const Json& lock, std::string_view verification_inputs);
 modules::Json run_player(const std::filesystem::path& project, const modules::Catalog& catalog,
                          const RunOptions& options = {});
 Json run_prepared(const std::filesystem::path& root, const modules::Catalog& catalog, const Json& candidate, const Json& lock,
                   const Json& receipt, const StudioRun& studio);
-void validate_action_candidate(const std::filesystem::path& project, const modules::Json& candidate);
+void validate_action_candidate(const std::filesystem::path& project, const modules::Json& candidate,
+                               std::string* verification_inputs = nullptr);
 PreparedChange prepare_action_change(const std::filesystem::path& project, const modules::Catalog& catalog,
     const modules::Json& candidate, const modules::Json& lock, std::uint64_t next_revision,
-    bool software_dx12 = false, PlayerTarget target = PlayerTarget::standard);
+    bool software_dx12 = false, PlayerTarget target = PlayerTarget::standard, const BuildProgress& progress = {});
 modules::Json package_player(const std::filesystem::path& project, const modules::Catalog& catalog,
                              const std::filesystem::path& output, bool software_dx12 = false);
 Json ask_studio(std::string_view pipe, std::string_view prompt, std::uint64_t revision,

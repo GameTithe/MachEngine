@@ -169,7 +169,7 @@ Json Document::history() const
 }
 
 Document Document::publish(const modules::Catalog& catalog, std::string_view action, const std::string& request_id,
-                           const StagePlayer& stage) const
+                           const StagePlayer& stage, const commands::BuildProgress& progress) const
 {
     const auto fresh = commands::snapshot_project(root);
     if (fresh.revision != base.revision || fresh.document != base.document)
@@ -182,12 +182,13 @@ Document Document::publish(const modules::Catalog& catalog, std::string_view act
         commands::apply_change(root, plan, request_id, catalog, nullptr,
             [&](const Json& candidate, const Json& lock, std::uint64_t revision) {
                 auto verified = commands::prepare_action_change(root, catalog, candidate, lock, revision,
-                                                                 false, commands::PlayerTarget::studio);
+                                                                 false, commands::PlayerTarget::studio, progress);
                 if (stage) stage(candidate, lock, verified.build);
+                if (progress) progress(commands::BuildStep::publish);
                 return verified;
             });
     } else if (action == "build" || action == "play") {
-        commands::build_player(root, catalog, "development", commands::PlayerTarget::studio);
+        commands::build_player(root, catalog, "development", commands::PlayerTarget::studio, progress);
     }
     return load(root, catalog, current.selected);
 }

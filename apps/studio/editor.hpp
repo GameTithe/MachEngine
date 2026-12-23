@@ -8,6 +8,7 @@
 
 #include <array>
 #include <chrono>
+#include <deque>
 #include <future>
 #include <memory>
 #include <optional>
@@ -89,10 +90,13 @@ private:
     std::string module_filter_;
     Json parameters_, new_overrides_ = Json::object(), field_edits_ = Json::object();
     Json new_preview_, preview_overrides_;
-    std::string preview_preset_, preview_error_;
+    std::string preview_preset_, preview_error_, pending_role_preset_;
     std::optional<Json> local_;
     std::vector<fs::path> projects_;
     Json controls_, job_, events_ = Json::array(), view_state_, runtime_;
+    struct WorkControl;
+    std::shared_ptr<WorkControl> work_control_;
+    std::deque<Json> recent_jobs_;
     struct ReloadGate;
     std::shared_ptr<ReloadGate> gate_;
     std::string script_text_;
@@ -125,7 +129,12 @@ private:
     void fail(const std::exception& e);
     void load_view(const Document& document, const Draft& next);
     void install(Document next);
-    void start_work(std::string op, const fs::path& path = {}, const std::string& preset = {}, Json arguments = {});
+    void start_work(std::string op, const fs::path& path = {}, const std::string& preset = {}, Json arguments = {},
+                    std::string id = {});
+    void begin_job(const std::string& id, const std::string& op, const char* detail);
+    bool cancellable() const;
+    Json find_job(const std::string& id) const;
+    Json verification() const;
     void poll_work();
     void poll_reload();
     void script_panel();
@@ -148,6 +157,8 @@ private:
     void shortcuts();
     void dialog();
     void project_setup();
+    std::string project_name_error(const std::string& name) const;
+    void role_choices(bool creating, const Json& bindings, const Json& parameters);
     enum class ChoiceArea { project, settings, toolbar };
     void module_choices(ChoiceArea area, bool compact = false, std::string_view role = {});
     void parameter_row(const std::string& key, const Json& field, bool creating = false, bool inspector = false);

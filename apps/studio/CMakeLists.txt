@@ -54,7 +54,14 @@ if(BUILD_TESTING)
             "$<TARGET_FILE:MachStudio>" "$<TARGET_FILE:maha>")
         add_test(NAME studio_module_fields COMMAND "${MAHA_NODE_COMMAND}" "${PROJECT_SOURCE_DIR}/tests/studio_module_fields.mjs"
             "$<TARGET_FILE:maha>")
-        set_tests_properties(studio_native studio_parity studio_module_fields PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE)
+        add_test(NAME studio_verification COMMAND "${MAHA_NODE_COMMAND}" "${PROJECT_SOURCE_DIR}/tests/studio_verification.mjs"
+            "$<TARGET_FILE:maha>")
+        foreach(test IN ITEMS studio_jobs)
+            add_test(NAME ${test} COMMAND "${MAHA_NODE_COMMAND}" "${PROJECT_SOURCE_DIR}/tests/${test}.mjs"
+                "$<TARGET_FILE:MachStudio>" "$<TARGET_FILE:maha>")
+        endforeach()
+        set_tests_properties(studio_native studio_parity studio_module_fields studio_jobs studio_verification
+            PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE)
     endif()
     add_executable(studio_prefab_tests "${PROJECT_SOURCE_DIR}/tests/prefab_tests.cpp")
     target_link_libraries(studio_prefab_tests PRIVATE maha_commands)

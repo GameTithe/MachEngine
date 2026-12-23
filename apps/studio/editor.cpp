@@ -10,6 +10,7 @@
 #include "engine/modules/resolver.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <format>
 #include <string_view>
 
@@ -57,6 +58,8 @@ Json command_list()
         {"script", "Validate and replace the active combat Luau source on a clean stopped project. Supply expected_sha256 and source or null to reset."},
         {"asset_reimport", "Use a listed asset_id and its expected_key to cook and validate again"},
         {"prefab", "Create, instantiate, reapply, revert or detach by entity UUID and action"},
+        {"create_project", "Create in this workspace with name, action preset, windows-x64 target, fields and request_id UUID"},
+        {"cancel_job", "Cancel by id before publishing a project or switching Game sessions"},
         {"profile", "Set preset or fields from parameters. Legacy damage and movement_speed are accepted"},
         {"tool", "Choose select, move, rotate or scale"}, {"panel", "Set panel by id and visible boolean"},
         {"grid", "Set enabled boolean"}, {"snap", "Set enabled boolean"},
@@ -68,7 +71,8 @@ Json command_list()
         {"quick_save", "Save a checkpoint for this project"}, {"quick_load", "Restore the checkpoint in a new Player"},
         {"build", "Build and verify the current configuration"}, {"refresh", "Read the saved project when clean"}})
         list.push_back({{"op", op}, {"description", detail}});
-    return {{"commands", list}, {"guards", {"expected_context", "expected_revision"}}};
+    return {{"commands", list}, {"guards", {"expected_context", "expected_revision"}},
+            {"queries", {"state", "commands", "job", "screenshot"}}};
 }
 
 void validate_shape(const Json& command)
@@ -79,7 +83,16 @@ void validate_shape(const Json& command)
         require(command.size() == fields.size() + 1 &&
                 std::ranges::all_of(fields, [&](auto key) { return command.contains(key); }));
     };
-    if (op == "profile") {
+    if (op == "create_project") {
+        exact({"name","preset","target","fields","request_id"});
+        const auto& id = command.at("request_id").get_ref<const std::string&>();
+        const auto parsed = kernel::Uuid::parse(id);
+        require(parsed && parsed->str() == id && command.at("fields").is_object() &&
+                command.at("name").is_string() && command.at("preset").is_string() && command.at("target").is_string());
+    } else if (op == "cancel_job") {
+        exact({"id"});
+        require(command.at("id").is_string());
+    } else if (op == "profile") {
         if (command.contains("fields")) {
             const auto& values = command.at("fields");
             require(values.is_object() && !values.empty() && !command.contains("damage") && !command.contains("movement_speed"));
@@ -111,6 +124,25 @@ void validate_shape(const Json& command)
     else exact({});
 }
 }
+
+// Once the writer has won the race, a late cancel must never report a committed change as discarded.
+struct Editor::WorkControl {
+    enum Phase { preparing, cancelled, publishing };
+    std::atomic<Phase> phase{preparing};
+    std::atomic<commands::BuildStep> step{commands::BuildStep::configure};
+    bool cancel()
+    {
+        auto expected = preparing;
+        return phase.compare_exchange_strong(expected, cancelled);
+    }
+    void advance(commands::BuildStep next)
+    {
+        auto expected = preparing;
+        if (phase == cancelled || (next == commands::BuildStep::publish && !phase.compare_exchange_strong(expected, publishing)))
+            reject("E_CANCELLED", "작업을 취소했습니다.");
+        step = next;
+    }
+};
 
 // Only the UI thread may create or switch a Game window. The journal writer waits here
 // until the hidden candidate has re-exported its checkpoint and completed a DX12 frame.
@@ -170,6 +202,7 @@ void Editor::scan_projects()
     projects_.clear();
     std::error_code ec;
     for (const auto& entry : fs::directory_iterator(workspace_, ec)) {
+        if (entry.path().filename().native().starts_with(L".maha-create-")) continue;
         if (entry.is_directory(ec) && fs::is_regular_file(entry.path() / "project.maha.json", ec))
             projects_.push_back(entry.path());
     }
@@ -258,11 +291,41 @@ void Editor::install(Document next)
     touch();
 }
 
-void Editor::start_work(std::string op, const fs::path& path, const std::string& preset, Json arguments)
+void Editor::begin_job(const std::string& id, const std::string& op, const char* detail)
+{
+    if (job_.contains("id")) {
+        job_["cancellable"] = false;
+        recent_jobs_.push_front(std::move(job_));
+        if (recent_jobs_.size() > 63) recent_jobs_.pop_back();
+    }
+    started_ = Clock::now();
+    job_ = {{"id", id}, {"op", op}, {"status", "running"}, {"detail", detail},
+            {"project", document_.saved.at("name")}, {"base_revision", revision()}};
+}
+
+bool Editor::cancellable() const
+{
+    return work_control_ && work_control_->phase == WorkControl::preparing;
+}
+
+Json Editor::find_job(const std::string& id) const
+{
+    if (job_.contains("id") && job_.at("id") == id) {
+        auto result = job_;
+        result["cancellable"] = cancellable();
+        if (busy()) result["elapsed_ms"] = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started_).count();
+        return result;
+    }
+    for (const auto& job : recent_jobs_) if (job.at("id") == id) return job;
+    return nullptr;
+}
+
+void Editor::start_work(std::string op, const fs::path& path, const std::string& preset, Json arguments, std::string id)
 {
     if (busy()) reject("E_BUSY", "A project operation is in progress");
-    const auto id = kernel::Uuid::generate().str();
+    if (id.empty()) id = kernel::Uuid::generate().str();
     Document doc{document_.root, document_.base, document_.saved, document_.current};
+    auto control = op == "asset_reimport" || op == "open" || op == "refresh" ? nullptr : std::make_shared<WorkControl>();
     if (op == "reload") gate_ = std::make_shared<ReloadGate>();
     play_after_job_ = op == "play";
     if (play_after_job_) {
@@ -270,19 +333,20 @@ void Editor::start_work(std::string op, const fs::path& path, const std::string&
         scene.open = true;
         focus_panel_ = scene.id;
     }
-    started_ = Clock::now();
     work_ = std::async(std::launch::async, [this, op, path, preset, id, arguments = std::move(arguments),
-        gate = gate_, doc = std::move(doc)]() mutable {
+        gate = gate_, control, doc = std::move(doc)]() mutable {
+        const auto progress = [&](commands::BuildStep step) { control->advance(step); };
         if (op == "reload") {
             doc.current.change(doc.root, catalog_, arguments);
             if (!doc.dirty()) reject("E_UNCHANGED", "No changes to apply");
             return doc.publish(catalog_, op, id, [&](const Json& project, const Json& lock, const Json& receipt) {
                 gate->verify(project, lock, receipt);
-            });
+            }, progress);
         }
         if (op == "script") commands::edit_combat_script(doc.current.project, catalog_, arguments);
         if (op == "create" || op == "open") {
-            if (op == "create") commands::create_project(path, preset_file(preset), catalog_, arguments);
+            if (op == "create") commands::create_project(path, preset_file(preset), catalog_, arguments,
+                [&] { progress(commands::BuildStep::publish); });
             return Document::load(path, catalog_);
         }
         if (op == "asset_reimport") {
@@ -292,9 +356,11 @@ void Editor::start_work(std::string op, const fs::path& path, const std::string&
             return updated;
         }
         if (op == "refresh") return Document::load(doc.root, catalog_, doc.current.selected);
-        return doc.publish(catalog_, op, id);
+        return doc.publish(catalog_, op, id, {}, progress);
     });
-    job_ = {{"id", id}, {"op", op}, {"status", "running"}, {"detail", play_after_job_ ? "Player 빌드 및 검증 중" : "작업 중"}};
+    work_control_ = std::move(control);
+    begin_job(id, op, play_after_job_ ? "Player 빌드 및 검증 중" : "작업 중");
+    if (op == "create" || op == "open") job_["project"] = utf8(path.filename());
     log(op + "  /  작업 시작");
     touch();
 }
@@ -321,7 +387,18 @@ void Editor::poll_reload()
 
 void Editor::poll_work()
 {
-    if (!work_.valid() || work_.wait_for(0ms) != std::future_status::ready) return;
+    if (!work_.valid()) return;
+    if (work_.wait_for(0ms) != std::future_status::ready) {
+        if (work_control_ && job_.at("status") == "running" && !play_.reloading() && job_.at("op") != "create") {
+            switch (work_control_->step.load()) {
+            case commands::BuildStep::configure: job_["detail"] = "빌드 설정 중"; break;
+            case commands::BuildStep::compile: job_["detail"] = "Player 컴파일 중"; break;
+            case commands::BuildStep::verify: job_["detail"] = "DX12 실행 검증 중"; break;
+            case commands::BuildStep::publish: job_["detail"] = "변경 반영 중"; break;
+            }
+        }
+        return;
+    }
     const auto op = job_.at("op").get<std::string>();
     try {
         auto result = work_.get();
@@ -334,11 +411,17 @@ void Editor::poll_work()
         if (close_after_job_) request_close();
     } catch (const std::exception& e) {
         if (gate_) play_.cancel_reload();
-        fail(e);
-        job_.update({{"status", "failed"}, {"code", error_code(e)}, {"detail", describe(e)}});
+        if (work_control_ && work_control_->phase == WorkControl::cancelled) {
+            job_.update({{"status","cancelled"}, {"code","E_CANCELLED"}, {"detail","취소됨"}});
+            log(op + "  /  취소됨");
+        } else {
+            fail(e);
+            job_.update({{"status", "failed"}, {"code", error_code(e)}, {"detail", describe(e)}});
+        }
     }
     job_["elapsed_ms"] = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started_).count();
     gate_.reset();
+    work_control_.reset();
     play_after_job_ = close_after_job_ = false;
     touch();
 }
@@ -368,7 +451,27 @@ void Editor::apply(const Json& command)
     validate_shape(command);
     const auto op = command.at("op").get<std::string>();
     if (closing_) reject("E_BUSY", "Editor closing");
-    if (op == "script") {
+    if (op == "cancel_job") {
+        if (job_.value("id", "") != command.at("id").get_ref<const std::string&>() || !work_control_ || !work_control_->cancel())
+            reject("E_JOB_NOT_CANCELLABLE", "이미 반영 중이거나 취소할 수 없는 작업입니다.");
+        if (gate_) {
+            gate_->release("작업을 취소했습니다.");
+            play_.cancel_reload();
+        }
+        job_.update({{"status","cancelling"}, {"detail","현재 단계 종료 후 취소"}});
+        close_after_job_ = false;
+    } else if (op == "create_project") {
+        if (!can_edit()) reject("E_BUSY", "Stop the Game or finish the current operation");
+        if (unsaved()) reject("E_UNSAVED", "Save the current project before creating another");
+        if (command.at("target") != "windows-x64") reject("E_TARGET", "Only windows-x64 is supported");
+        const auto name = command.at("name").get<std::string>();
+        require(!name.empty());
+        if (const auto error = project_name_error(name); !error.empty()) reject("E_PROJECT_CREATE", error);
+        const auto preset = command.at("preset").get<std::string>();
+        const auto preview = commands::preview_project(preset_file(preset), catalog_, command.at("fields"));
+        start_work("create", workspace_ / fs::u8path(name), preset, preview.at("changes"), command.at("request_id"));
+        job_["request_sha256"] = modules::sha256(command.dump());
+    } else if (op == "script") {
         if (!can_edit() || dirty_) reject("E_UNSAVED", "Finish editing and stop the Game before changing scripts");
         start_work("script", {}, {}, command);
     } else if (op == "profile" && play_.active()) {
@@ -381,11 +484,9 @@ void Editor::apply(const Json& command)
     } else if (op == "quick_save" || op == "quick_load") {
         if (!play_.active() || !can_configure()) reject("E_PLAY_MODE", "Wait for an active or paused Game");
         const auto id = kernel::Uuid::generate().str();
-        started_ = Clock::now();
         if (op == "quick_save") play_.quick_save();
         else play_.quick_load();
-        job_ = {{"id", id}, {"op", op}, {"status", "running"},
-            {"detail", op == "quick_save" ? "게임 저장 중" : "게임 불러오는 중"}};
+        begin_job(id, op, op == "quick_save" ? "게임 저장 중" : "게임 불러오는 중");
     } else if (op == "stop") {
         if (busy()) reject("E_BUSY", "Wait for the Game operation to finish");
         if (!play_.active()) reject("E_PLAY_MODE", "Game is stopped");
@@ -473,6 +574,28 @@ void Editor::submit_edit(std::string field, Json value)
     submit({{"op", "scene"}, {"field", std::move(field)}, {"entity", selected()}, {"value", std::move(value)}});
 }
 
+Json Editor::verification() const
+{
+    Json pending{{"verified",false},{"source","none"},{"target","windows-x64"}};
+    if (unsaved() || modifying_ || invalid_preview_) return pending;
+    const auto& build = document_.saved.at("build");
+    if (build.is_null()) return pending;
+    if (play_.active()) {
+        const auto& gpu = runtime_.at("gpu");
+        if (busy() || runtime_.at("revision") != revision() || gpu.at("submitted_frames") == 0 ||
+            gpu.at("errors") != 0 || gpu.at("software_adapter") != false || gpu.at("adapter") == "") return pending;
+        return {{"verified",true}, {"source","live"}, {"target","windows-x64"}, {"revision",revision()},
+                {"profile",draft().project.at("preset").at("id")}, {"adapter",gpu.at("adapter")},
+                {"submitted_frames",gpu.at("submitted_frames")}, {"build_id",build.at("build_id")},
+                {"engine_build_id",build.at("engine_build_id")}};
+    }
+    const auto& recorded = document_.saved.at("verification");
+    if (!recorded.at("verified").get<bool>()) return pending;
+    auto result = recorded;
+    result["source"] = "recorded";
+    return result;
+}
+
 Json Editor::state() const
 {
     Json panels = Json::object();
@@ -508,10 +631,11 @@ Json Editor::state() const
         {"modules", {{"bindings", project.at("bindings")}, {"roots", project.at("modules")},
             {"presets", document_.saved.at("presets")}, {"installed", document_.saved.at("installed")},
             {"activation_order", draft().activation_order}, {"unavailable", document_.saved.at("unavailable")}}},
-        {"assets",document_.saved.at("assets")},
+        {"assets",document_.saved.at("assets")}, {"verification", verification()}, {"build",document_.saved.at("build")},
         {"script",document_.saved.at("script")},{"script_draft",script_changed_ ? Json(script_text_) : Json(nullptr)},
         {"mode", runtime_.at("mode")}, {"runtime", std::move(runtime)}, {"history", std::move(history)},
-        {"busy", busy() || modifying_}, {"dirty", unsaved()}, {"job", job_}, {"diagnostics", std::move(diagnostic)}};
+        {"busy", busy() || modifying_}, {"dirty", unsaved()},
+        {"job", job_.contains("id") ? find_job(job_.at("id")) : job_}, {"diagnostics", std::move(diagnostic)}};
 }
 
 Json Editor::dispatch(const Json& message)
@@ -520,8 +644,24 @@ Json Editor::dispatch(const Json& message)
     const auto op = message.at("op").get<std::string>();
     if (op == "state" && message.size() == 1) return state();
     if (op == "commands" && message.size() == 1) return command_list();
+    if (op == "job" && message.size() == 2) {
+        auto job = find_job(message.at("id").get<std::string>());
+        if (job.is_null()) reject("E_JOB_NOT_FOUND", "No such job in this session");
+        return job;
+    }
     require(op == "action" && message.size() == 4 && message.contains("command") &&
             message.at("expected_revision").is_number_unsigned() && message.at("expected_context").is_string());
+    const auto& command = message.at("command");
+    // A disconnected creator may only have its original guards and client-generated UUID.
+    if (command.is_object() && command.value("op","") == "create_project") {
+        validate_shape(command);
+        const auto job = find_job(command.at("request_id"));
+        if (!job.is_null()) {
+            if (job.value("request_sha256","") != modules::sha256(command.dump()))
+                reject("E_REQUEST_CONFLICT", "The request ID already refers to a different operation");
+            return {{"status","accepted"},{"job",job.at("id")},{"replayed",true},{"context",context()},{"revision",revision()}};
+        }
+    }
     if (message.at("expected_revision") != revision()) reject("E_STALE_REVISION", "Project revision changed");
     if (message.at("expected_context") != context()) reject("E_STALE_CONTEXT", "Editor state changed");
     if (modifying_ || close_requested_ || closing_) reject("E_BUSY", "Finish the current interaction first");
@@ -595,6 +735,14 @@ void Editor::update(bool minimized)
     }
     auto mode = runtime_.at("mode").get<std::string>();
     if (mode != last_mode_) {
+        if (mode == "stopped" && runtime_.contains("verification")) {
+            const auto& record = runtime_.at("verification");
+            const auto& build = document_.saved.at("build");
+            if (record.value("verified",false) && !build.is_null() && record.at("revision") == revision() &&
+                record.at("project_id") == draft().project.at("project_id") && record.at("build_id") == build.at("build_id") &&
+                record.at("engine_build_id") == build.at("engine_build_id"))
+                document_.saved["verification"] = record;
+        }
         if (mode == "error") log(runtime_.value("error", "Player failed"), "E_PLAYER");
         else log("Player  /  " + mode);
         last_mode_ = mode;

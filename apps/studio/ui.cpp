@@ -319,7 +319,10 @@ void Editor::toolbar()
                        false,38,"프로젝트 설정  Ctrl+,");
                 ImGui::SameLine(0,10*s);
             }
-            button("build","빌드",Glyph::build,can_edit(),{{"op","build"}},false,78,"개발용 Player 빌드");
+            if (cancellable())
+                button("cancel_job","취소",Glyph::cross,true,{{"op","cancel_job"},{"id",job_.at("id")}},false,78,
+                    "현재 단계가 끝나면 새 결과를 반영하지 않고 취소합니다.");
+            else button("build","빌드",Glyph::build,can_edit(),{{"op","build"}},false,78,"개발용 Player 빌드");
         }
     }
     ImGui::End();
@@ -453,6 +456,10 @@ void Editor::dialog()
         else if (assistant_.valid()) ImGui::TextUnformatted("진행 중인 AI 요청을 취소하고 종료할까요?");
         else ImGui::TextUnformatted("편집기를 종료할까요?");
         gap(5);
+        if (cancellable()) {
+            button("close.cancel_job","진행 중인 작업 취소",Glyph::cross,true,{{"op","cancel_job"},{"id",job_.at("id")}});
+            ImGui::SameLine();
+        }
         if (unsaved() && !busy()) {
             if (button("close.save","저장 후 종료",Glyph::save,true,{},true)) {
                 close_after_job_ = true;

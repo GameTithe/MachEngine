@@ -42,6 +42,7 @@ const Json* preset_info(const Json& list, const std::string& id)
 std::string name_error(const fs::path& workspace, const std::string& name)
 {
     if (name.empty()) return {};
+    if (name.starts_with(".maha-create-")) return "임시 프로젝트 이름은 사용할 수 없습니다.";
     if (name.size() > 120) return "프로젝트 이름을 120바이트 이내로 줄여 주세요.";
     if (name.find_first_of("\\/:?*|\"<>") != std::string::npos || name.ends_with('.') || name.ends_with(' ') ||
         std::ranges::any_of(name, [](unsigned char ch) { return ch < 32; }))
@@ -58,6 +59,11 @@ std::string name_error(const fs::path& workspace, const std::string& name)
     const auto status = fs::symlink_status(workspace / fs::u8path(name), error);
     if (status.type() == fs::file_type::not_found) return {};
     return error ? "작업 폴더에 접근할 수 없습니다." : "같은 이름의 파일이나 폴더가 있습니다.";
+}
+
+bool hides_local_head(const Json& bindings)
+{
+    return bindings.at("camera.primary") == "maha.camera.first_person";
 }
 
 void binding_table(const Json& labels, const Json& current, const Json& next)
@@ -82,6 +88,11 @@ void binding_table(const Json& labels, const Json& current, const Json& next)
         cell(before, ink);
         if (comparing) cell(after, before == after ? muted : amber);
     }
+    const bool before = hides_local_head(current), after = hides_local_head(next);
+    ImGui::TableNextRow();
+    cell("내 캐릭터 머리", muted);
+    cell(before ? "숨김" : "표시", ink);
+    if (comparing) cell(after ? "숨김" : "표시", before == after ? muted : amber);
     ImGui::EndTable();
 }
 
@@ -105,7 +116,7 @@ void controls_hint(const Json& labels, const Json& bindings, const Json& paramet
         role("control.player").c_str(), selected("aim_mode").c_str());
     if (bindings.at("control.player") == "maha.control.top_down")
         tint(muted, "클릭 이동은 미지원 · 경로 탐색과 클릭 조작 모듈이 필요합니다.");
-    else if (bindings.at("camera.primary") == "maha.camera.first_person")
+    else if (hides_local_head(bindings))
         tint(muted, "내 화면에서 캐릭터의 머리를 숨깁니다.");
     else
         tint(muted, "마우스로 캐릭터 주위를 회전합니다.");
@@ -203,13 +214,30 @@ void Editor::module_choices(ChoiceArea area, bool compact, std::string_view role
                               (ImGui::GetIO().NavVisible && ImGui::IsItemFocused()))) continue;
             if (!available) {
                 ImGui::SetTooltip("현재 선택과 함께 사용할 수 없는 형식입니다.");
-            } else if (!creating) {
-                const auto& next = found->at("bindings");
+            } else {
+                const auto* previous = creating ? preset_info(presets, new_choices_.preset()) : nullptr;
+                const auto* proposed = &*found;
+                if (creating) {
+                    auto choice = new_choices_;
+                    if (slot == std::string_view("camera.primary")) choice.camera = provider;
+                    else choice.style = provider;
+                    proposed = preset_info(presets, choice.preset());
+                    if (!proposed || proposed->at("target") != "windows-x64") {
+                        ImGui::SetTooltip("이 형식을 쓰려면 다른 렌더 또는 카메라를 선택해야 합니다.");
+                        continue;
+                    }
+                }
+                const auto& next = proposed->at("bindings");
+                const auto& before = creating ? (previous ? previous->at("bindings") : next) : bindings;
+                controls_.back()["bindings"] = next;
+                controls_.back()["hide_local_head"] = hides_local_head(next);
                 ImGui::SetNextWindowSize({std::min(474*s, ImGui::GetMainViewport()->Size.x * .94f), 0});
                 if (ImGui::BeginTooltip()) {
                     tint(amber, std::format("{} 변경    /    {} → {}", title, caption(current), label));
-                    if (next.at("camera.primary") != bindings.at("camera.primary")) controls_hint(labels, next, parameters_);
-                    binding_table(labels, bindings, next);
+                    if (next.at("camera.primary") != before.at("camera.primary") &&
+                        (!creating || new_preview_.contains("parameters")))
+                        controls_hint(labels, next, creating ? new_preview_.at("parameters") : parameters_);
+                    binding_table(labels, before, next);
                     ImGui::EndTooltip();
                 }
             }
@@ -224,6 +252,112 @@ void Editor::module_choices(ChoiceArea area, bool compact, std::string_view role
     row("style", "렌더", "render.style", "camera.primary", new_choices_.style, compact ? 76 : 112);
     if (toolbar) ImGui::SameLine(0,8*s);
     row("camera", "카메라", "camera.primary", "render.style", new_choices_.camera, compact ? 86 : 134);
+}
+
+void Editor::role_choices(bool creating, const Json& bindings, const Json& parameters)
+{
+    const std::string id = creating ? "project.roles" : "settings.roles";
+    const bool enabled = creating || can_configure();
+    if (button(id.c_str(), "조작 모듈 선택", Glyph::none, enabled)) {
+        pending_role_preset_.clear();
+        ImGui::OpenPopup(id.c_str());
+    }
+    if (!ImGui::IsPopupOpen(id.c_str())) return;
+    const auto* view = ImGui::GetMainViewport();
+    const auto s = theme_.scale;
+    const auto width = std::min(478*s, view->Size.x * .94f);
+    ImGui::SetNextWindowPos(view->GetCenter(), ImGuiCond_Always, {.5f,.5f});
+    ImGui::SetNextWindowSizeConstraints({width,0}, {width,view->Size.y * .92f});
+    if (!ImGui::BeginPopup(id.c_str(), ImGuiWindowFlags_NoMove)) return;
+
+    const auto& labels = document_.saved.at("labels");
+    // Project inspection resolves these presets against the installed packages.
+    // The camera contract requires control and aim to switch in the same edit.
+    std::vector<const Json*> compatible;
+    const Json* selected = nullptr;
+    for (const auto& preset : document_.saved.at("presets")) {
+        const auto& next = preset.at("bindings");
+        if (preset.at("target") != "windows-x64" || next.at("render.style") != bindings.at("render.style") ||
+            next.at("rules.main") != bindings.at("rules.main")) continue;
+        compatible.push_back(&preset);
+        if (preset.at("id") == pending_role_preset_) selected = &preset;
+    }
+    const auto current = [&]() -> const Json& { return selected ? selected->at("bindings") : bindings; };
+    const auto caption = [&](const Json& providers, const char* slot) {
+        const auto& name = providers.at(slot).get_ref<const std::string&>();
+        return labels.value(name, name);
+    };
+    strong(theme_, "조작 모듈 선택");
+    ImGui::TextWrapped("렌더와 게임 규칙은 유지됩니다. 조작과 기본 조준은 카메라에 맞춰 함께 바뀝니다.");
+    const auto row = [&](const char* group, const char* title, const char* slot) {
+        const auto key = std::format("{}.{}", id, group);
+        const bool fixed = std::ranges::none_of(compatible, [&](const Json* option) {
+            return option->at("bindings").at(slot) != current().at(slot);
+        });
+        const auto option_label = [&](const Json& next) {
+            auto label = caption(next, slot);
+            if (!fixed) label += "   ·   " + caption(next, "camera.primary");
+            return label;
+        };
+        ImGui::PushID(key.c_str());
+        ImGui::AlignTextToFramePadding();
+        tint(ink, title);
+        ImGui::SameLine(95*s);
+        ImGui::SetNextItemWidth(-1);
+        ImGui::BeginDisabled(fixed || !enabled);
+        if (ImGui::BeginCombo("##provider", option_label(current()).c_str())) {
+            for (const auto* preset : compatible) {
+                const auto& next = preset->at("bindings");
+                const auto& provider = next.at(slot).get_ref<const std::string&>();
+                const auto& camera = next.at("camera.primary").get_ref<const std::string&>();
+                const auto& name = preset->at("id").get_ref<const std::string&>();
+                const auto label = option_label(next);
+                const bool active = next == current();
+                ImGui::PushID(name.c_str());
+                if (ImGui::Selectable(label.c_str(), active)) {
+                    pending_role_preset_ = name;
+                    selected = preset;
+                }
+                record(std::format("{}.{}.{}", key, provider_key(provider), provider_key(camera)),
+                       label, enabled, {}, active, "radio");
+                controls_.back()["bindings"] = next;
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::EndDisabled();
+        record(key, title, !fixed && enabled, {}, current().at(slot), "combo");
+        if (fixed) {
+            const auto reason = std::format("현재 조합에서 {} 모듈은 {}만 지원합니다.", title, caption(current(), slot));
+            controls_.back()["disabled_reason"] = reason;
+            ImGui::PushTextWrapPos(0);
+            tint(muted, reason);
+            ImGui::PopTextWrapPos();
+        }
+        ImGui::PopID();
+    };
+    row("control", "조작", "control.player");
+    row("aim", "기본 조준", "aim.player");
+    row("movement", "이동", "movement.player");
+    ImGui::Separator();
+    binding_table(labels, bindings, current());
+    ImGui::PushTextWrapPos(0);
+    controls_hint(labels, current(), parameters);
+    if (parameters.contains("aim_mode") && parameters.at("aim_mode").at("value") == "movement")
+        tint(muted, "이동 방향 조준을 유지하며 멈췄을 때 기본 조준을 사용합니다.");
+    ImGui::PopTextWrapPos();
+    const bool changed = enabled && selected && current() != bindings;
+    Json command;
+    if (!creating && changed) command = {{"op","profile"},{"preset",pending_role_preset_}};
+    if (button((id + ".apply").c_str(), "선택 적용", Glyph::none, changed, command, true)) {
+        if (creating) new_choices_.camera = current().at("camera.primary").get<std::string>();
+        ImGui::CloseCurrentPopup();
+    }
+    controls_.back()["bindings"] = current();
+    controls_.back()["hide_local_head"] = hides_local_head(current());
+    ImGui::SameLine();
+    if (button((id + ".cancel").c_str(), "취소", Glyph::none)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
 }
 
 void Editor::project_setup()
@@ -285,6 +419,8 @@ void Editor::project_setup()
         const auto& parameters = new_preview_.at("parameters");
         controls_hint(saved.at("labels"), bindings, parameters);
         tint(aqua, std::format("선택 모듈 {}개 · 의존성 및 충돌 검사 통과", order.size()));
+        if (ImGui::GetContentRegionAvail().x >= 445*s) ImGui::SameLine();
+        role_choices(true, bindings, parameters);
         const bool expand = ImGui::TreeNode("모듈 세부 설정");
         record("project.details", "모듈 세부 설정", true, {}, expand, "section");
         controls_.back()["activation_order"] = order;
@@ -323,7 +459,9 @@ void Editor::project_setup()
         }
     }
     ImGui::SameLine();
-    if (button("project.cancel", "취소", Glyph::none) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    // A nested combo or role picker consumes Escape before the wizard.
+    const bool cancel = !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) && ImGui::Shortcut(ImGuiKey_Escape);
+    if (button("project.cancel", "취소", Glyph::none) || cancel) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 
@@ -523,6 +661,11 @@ void Editor::game_settings(const Json& parameters, bool creating)
     ImGui::PopStyleVar(3);
 }
 
+std::string Editor::project_name_error(const std::string& name) const
+{
+    return name_error(workspace_, name);
+}
+
 void Editor::modules_panel()
 {
     const auto s = theme_.scale;
@@ -530,11 +673,23 @@ void Editor::modules_panel()
     const auto& labels = saved.at("labels");
     const auto& bindings = draft().project.at("bindings");
     const auto& order = draft().activation_order;
-    const bool verified = play_.active() && !busy() && !dirty_ && runtime_.at("revision") == revision() &&
-        runtime_.at("gpu").at("submitted_frames") > 0 && runtime_.at("gpu").at("errors") == 0;
+    const auto evidence = verification();
+    const bool verified = evidence.at("verified");
+    const bool live = evidence.at("source") == "live";
     strong(theme_, "프로젝트 설정");
     ImGui::SameLine();
-    badge(verified ? "DX12 실행 확인" : dirty_ ? "저장 전" : "실행 검증 대기", verified ? aqua : muted);
+    badge(verified ? (live ? "DX12 실행 중" : "DX12 실행 확인") : unsaved() ? "저장 전" : "실행 검증 대기", verified ? aqua : muted);
+    if (verified && ImGui::IsItemHovered()) {
+        ImGui::BeginTooltip();
+        ImGui::Text("windows-x64   /   r%llu   /   %s", static_cast<unsigned long long>(revision()),
+            evidence.at("profile").get_ref<const std::string&>().c_str());
+        ImGui::Text("%s   ·   %s 프레임", evidence.at("adapter").get_ref<const std::string&>().c_str(),
+            evidence.at("submitted_frames").dump().c_str());
+        ImGui::Text("빌드   %s", evidence.at("build_id").get_ref<const std::string&>().c_str());
+        ImGui::EndTooltip();
+    }
+    if (ImGui::GetContentRegionAvail().x > 354*s) ImGui::SameLine();
+    role_choices(false, bindings, parameters_);
     if (ImGui::GetContentRegionAvail().x > 330*s) {
         ImGui::SameLine();
         tint(muted, play_.active() ? "플레이 중 변경 시 현재 라운드를 복원합니다." : "Ctrl+S  저장 및 검증     Ctrl+Z  실행 취소");
@@ -546,7 +701,7 @@ void Editor::modules_panel()
         ImGui::TextWrapped("%s", (issue.at("id").get<std::string>() + "   " + issue.at("code").get<std::string>() +
             "   " + issue.at("message").get<std::string>()).c_str());
     const auto& installed = saved.at("installed");
-    if (!ImGui::CollapsingHeader(std::format("설치됨 {}   /   활성 모듈 {}   /   연결된 역할 {}###packages",
+    if (!ImGui::CollapsingHeader(std::format("설치됨 {}   /   선택됨 {}   /   연결된 역할 {}###packages",
             installed.size(), order.size(), bindings.size()).c_str())) return;
     ImGui::SetNextItemWidth(-1);
     ImGui::InputTextWithHint("##filter", "모듈 이름 또는 ID로 검색", &module_filter_);
@@ -574,7 +729,8 @@ void Editor::modules_panel()
         }
         ImGui::TableNextColumn();
         if (selected == order.end()) tint(muted, "설치됨");
-        else tint(sky, std::format("{:02}   선택됨", 1 + std::distance(order.begin(), selected)));
+        else tint(verified ? aqua : sky, std::format("{:02}   {}", 1 + std::distance(order.begin(), selected),
+            verified ? "검증됨" : "선택됨"));
         ImGui::TableNextColumn();
         for (const auto& [slot, owner] : bindings.items()) if (owner == item) tint(aqua, labels.value(slot, slot));
     }

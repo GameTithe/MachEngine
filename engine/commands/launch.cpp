@@ -403,6 +403,30 @@ VerifiedPlayer cached_player(const fs::path& root)
     return verify_player(Json::parse(read_all(receipt_path)), receipt_path);
 }
 
+std::string verified_scene_build_lock(const VerifiedPlayer& player)
+{
+    const auto& receipt = player.receipt;
+    const auto built_lock_file = player.directory / "built.lock.json";
+    const auto built_lock_bytes = read_all(built_lock_file);
+    const auto toolchain = read_all(source_root / "toolchain.lock.json");
+    if (modules::sha256(built_lock_bytes) != receipt.value("built_lock_sha256", std::string{})
+        || modules::sha256(toolchain) != receipt.value("toolchain_lock_hash", std::string{})) {
+        throw ValidationError("E_BUILD_STALE", path_text(built_lock_file), "Build lock or toolchain changed");
+    }
+    const auto& artifact_hash = receipt.at("artifact_sha256");
+    auto expected_built_lock = player.lock;
+    expected_built_lock["status"] = "built";
+    expected_built_lock["engine_build_id"] = artifact_hash;
+    expected_built_lock["toolchain_lock_hash"] = receipt.at("toolchain_lock_hash");
+    expected_built_lock["luau_revision"] = Json::parse(toolchain).at("luau").at("revision");
+    for (auto& module : expected_built_lock.at("modules")) module["native_build_id"] = artifact_hash;
+    if (modules::parse_document(built_lock_bytes, modules::DocumentKind::lock, path_text(built_lock_file))
+        != expected_built_lock) {
+        throw ValidationError("E_BUILD_STALE", path_text(built_lock_file), "Built lock does not match the verified selection");
+    }
+    return built_lock_bytes;
+}
+
 bool matches_build(const VerifiedPlayer& player, const ProjectSnapshot& project, const Json& lock)
 {
     return player.receipt.at("revision") == project.revision && player.lock == lock;
@@ -520,6 +544,90 @@ void validate_scene(const fs::path& scene, const fs::path& asset_project, const 
     }
 }
 
+// A reimport or an edit to the original scene can change playback without a new project revision.
+std::string playback_digest(const fs::path& root, const Json& project, const fs::path& scene,
+                            std::set<std::string> references)
+{
+    try {
+        Json inputs{{"scene", modules::sha256(read_all(scene))}};
+        const auto& settings = project.at("settings");
+        if (settings.contains("combat") && settings.at("combat").contains("animation")) {
+            const auto id = settings.at("combat").at("animation").at("asset_id").get<std::string>();
+            const auto parsed = kernel::Uuid::parse(id);
+            if (!parsed || parsed->str() != id) return {};
+            if (references.insert(id).second && !assets::read_ready_asset(root, *parsed)) return {};
+        }
+        for (const auto& id : references) {
+            const auto path = root / ".maha" / "assets" / "records" / (id + ".json");
+            inputs["assets"][id] = modules::sha256(assets::read_file(path, assets::max_ready_bytes));
+        }
+        if (project.at("bindings").value("render.style", "") == "maha.render.pbr" &&
+            settings.contains("pbr") && settings.at("pbr").contains("ibl")) {
+            const auto path = root / fs::u8path(settings.at("pbr").at("ibl").get<std::string>());
+            inputs["ibl"] = modules::sha256(assets::read_file(path, assets::max_metadata_bytes));
+        }
+        return modules::sha256(inputs.dump());
+    } catch (const std::exception&) {
+        return {};
+    }
+}
+
+Json verification_record(const VerifiedPlayer& player, const ProjectSnapshot& active, std::string_view inputs,
+                         const std::string& run_id, const Json& report, std::string_view log_bytes,
+                         std::string_view session_bytes)
+{
+    const auto& receipt = player.receipt;
+    const auto& lock = player.lock;
+    const auto& order = lock.at("activation_order");
+    if (inputs.empty() || receipt.at("revision") != active.revision ||
+        (receipt.at("configuration") == "development" && receipt.at("studio_player_version") != studio_player_version) ||
+        lock.at("target") != active.document.at("target") || lock.at("project_profile") != active.document.at("preset").at("id") ||
+        report.at("service_invoked") != true || report.at("activation_order") != order ||
+        report.at("registered_modules") != order || report.at("state").at("project_revision") != active.revision ||
+        report.at("render_style").at("provider") != lock.at("bindings").at("render.style").at("provider") ||
+        report.at("camera").at("provider") != lock.at("bindings").at("camera.primary").at("provider") ||
+        std::ranges::find(order, Json("maha.render.dx12")) == order.end()) return nullptr;
+
+    const auto& gpu = report.at("gpu");
+    const auto& shared = gpu.at("shared_scene");
+    const auto positive = [](const Json& n) { return n.is_number_unsigned() && n != 0; };
+    if (gpu.at("software_adapter") != false || !gpu.at("errors").is_number_unsigned() || gpu.at("errors") != 0 ||
+        gpu.at("adapter").get_ref<const std::string&>().empty() || !positive(gpu.at("submitted_frames")) ||
+        !positive(shared.at("frames")) || shared.at("frames") > gpu.at("submitted_frames") ||
+        !positive(shared.at("visible_mesh_draws")) || !positive(report.at("arena").at("process_id"))) return nullptr;
+
+    verified_scene_build_lock(player);
+    Json summary{{"verified", true}, {"project_id", active.document.at("project_id")}, {"revision", active.revision},
+        {"target", lock.at("target")}, {"profile", lock.at("project_profile")}, {"run_id", run_id},
+        {"build_id", receipt.at("build_id")}, {"engine_build_id", receipt.at("engine_build_id")},
+        {"lock_sha256", receipt.at("lock_sha256")}, {"adapter", gpu.at("adapter")},
+        {"submitted_frames", gpu.at("submitted_frames")}, {"errors", 0}, {"software_adapter", false}};
+    return {{"schema_version", 1}, {"verification", std::move(summary)}, {"inputs_sha256", inputs},
+        {"receipt_sha256", modules::sha256(receipt.dump())}, {"run_sha256", modules::sha256(log_bytes)},
+        {"session_sha256", modules::sha256(session_bytes)}};
+}
+
+Json read_verification(const fs::path& root, const VerifiedPlayer& player, const ProjectSnapshot& active,
+                       std::string_view inputs)
+{
+    const Json pending{{"verified", false}};
+    const auto file = player.directory / "verification.json";
+    if (inputs.empty() || !fs::is_regular_file(file)) return pending;
+    const auto published_lock = root / "modules.lock.json";
+    if ((active.revision || fs::exists(published_lock)) &&
+        modules::read_document(published_lock, modules::DocumentKind::lock) != player.lock) return pending;
+    const auto stored = Json::parse(assets::read_file(file, 64 * 1024));
+    const auto id = stored.at("verification").at("run_id").get<std::string>();
+    const auto parsed = kernel::Uuid::parse(id);
+    if (!parsed || parsed->str() != id) return pending;
+    const auto log = assets::read_file(player.directory / ("run-" + id + ".json"), assets::max_metadata_bytes);
+    const auto session = assets::read_file(player.directory / ("session-" + id + ".json"), assets::max_metadata_bytes);
+    if (stored.at("run_sha256") != modules::sha256(log) || stored.at("session_sha256") != modules::sha256(session))
+        return pending;
+    const auto expected = verification_record(player, active, inputs, id, Json::parse(log), log, session);
+    return expected == stored ? expected.at("verification") : pending;
+}
+
 struct PackageStage {
     fs::path directory;
 
@@ -632,8 +740,9 @@ NativeBuildDirectory action_compile_directory(const fs::path& artifact_directory
 }
 
 Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const ProjectSnapshot& active,
-                    const Json& lock, std::string_view configuration, PlayerTarget target)
+                    const Json& lock, std::string_view configuration, PlayerTarget target, const BuildProgress& progress)
 {
+    if (progress) progress(BuildStep::configure);
     const auto mode = build_configuration(configuration, target);
     for (const auto& module : lock.at("modules")) {
         const auto id = module.at("id").get<std::string>();
@@ -663,6 +772,7 @@ Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const
     require_success(cmake_exe, {L"--preset", preset, L"-B", compiler.path.native(),
         L"-DBUILD_TESTING=OFF", L"-DMAHA_PLAYER_LOCK=" + selected_lock.native()},
         source_root, build_dir / "configure.log");
+    if (progress) progress(BuildStep::compile);
     require_success(cmake_exe, {L"--build", compiler.path.native(), L"--config", fs::path(mode).native(),
         L"--target", L"maha_foundation_player"}, source_root, build_dir / "build.log");
 
@@ -717,20 +827,25 @@ Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active,
     const auto& receipt = player.receipt;
     const auto& build_dir = player.directory;
     const auto run_id = kernel::Uuid::generate().str();
+    std::string session_bytes, inputs;
+    std::set<std::string> references;
     std::vector<std::wstring> arguments{(build_dir / "selected.lock.json").native()};
     if (modules::is_scene_profile(lock.at("project_profile").get_ref<const std::string&>())) {
         auto request = primitive_request(root, active, options);
         const auto& settings = active.document.at("settings");
         const auto& selected = lock.at("activation_order");
-        if (modules::is_action_profile(lock.at("project_profile").get_ref<const std::string&>()))
-            apply_runtime_settings(request, catalog, active.document, selected);
+        const bool action = modules::is_action_profile(lock.at("project_profile").get_ref<const std::string&>());
+        if (action) apply_runtime_settings(request, catalog, active.document, selected);
         if (options.headless && settings.contains("character_replay")
             && std::find(selected.begin(), selected.end(), "maha.move.character") != selected.end()) {
             request["character_replay"] = settings.at("character_replay");
         }
-        validate_scene(request_scene(request), root);
+        const auto scene = request_scene(request);
+        validate_scene(scene, root, nullptr, action ? &references : nullptr);
+        if (action && !options.software_dx12) inputs = playback_digest(root, active.document, scene, references);
         const auto request_path = build_dir / ("session-" + run_id + ".json");
-        modules::replace_file_atomically(request_path, request.dump() + '\n');
+        session_bytes = request.dump() + '\n';
+        modules::replace_file_atomically(request_path, session_bytes);
         arguments.push_back(request_path.native());
     } else if (options.ticks || options.gpu_debug || !options.capture.empty() || options.benchmark_seconds ||
                options.debug_overlay || options.software_dx12) {
@@ -756,9 +871,10 @@ Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active,
         }
         throw;
     }
+    const auto log_bytes = read_all(log);
     Json result;
     try {
-        result = Json::parse(read_all(log));
+        result = Json::parse(log_bytes);
     } catch (const Json::exception&) {
         throw ValidationError("E_PLAYER_OUTPUT", path_text(log), "Player did not return a valid JSON result");
     }
@@ -787,38 +903,54 @@ Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active,
     for (const auto* key : {"source_revision", "source_dirty", "toolchain_lock_hash", "built_lock_sha256"}) {
         if (receipt.contains(key)) result[key] = receipt.at(key);
     }
+    result["verification"] = {{"verified", false}};
+    if (!inputs.empty() && result.contains("gpu")) {
+        // Prepared changes use their own build directory until the journal publishes the matching receipt.
+        try {
+            const auto evidence = verification_record(player, active, inputs, run_id, result, log_bytes, session_bytes);
+            if (!evidence.is_null() && inputs == playback_digest(root, active.document,
+                action_scene(root, active.document), references)) {
+                modules::replace_file_atomically(build_dir / "verification.json", evidence.dump() + '\n');
+                result["verification"] = evidence.at("verification");
+            }
+        } catch (const std::exception& error) {
+            std::cerr << "Could not record Player verification: " << error.what() << '\n';
+        }
+    }
     return result;
 }
 
 }
 
-Json inspect_build(const fs::path& project, const ProjectSnapshot& active, const Json& lock)
+BuildInspection inspect_build(const fs::path& project, const ProjectSnapshot& active, const Json& lock,
+                              std::string_view verification_inputs)
 {
     // A broken or obsolete receipt should not prevent opening the project to rebuild it.
+    BuildInspection result;
     try {
-        if (!fs::is_regular_file(project / ".maha" / "build.json")) return nullptr;
+        if (!fs::is_regular_file(project / ".maha" / "build.json")) return result;
         const auto player = cached_player(project);
-        if (!matches_build(player, active, lock)) return nullptr;
-        return {{"build_id", player.receipt.at("build_id")}, {"engine_build_id", player.receipt.at("engine_build_id")},
+        if (!matches_build(player, active, lock)) return result;
+        result.build = {{"build_id", player.receipt.at("build_id")}, {"engine_build_id", player.receipt.at("engine_build_id")},
                 {"configuration", player.receipt.at("configuration")}, {"cmake_config", player.cmake_config},
                 {"studio_ready", player.cmake_config == "Release" && player.receipt.contains("studio_player_version") &&
                     player.receipt.at("studio_player_version") == studio_player_version}};
+        result.verification = read_verification(project, player, active, verification_inputs);
     } catch (const ValidationError&) {
-        return nullptr;
     } catch (const Json::exception&) {
-        return nullptr;
     } catch (const fs::filesystem_error&) {
-        return nullptr;
     }
+    return result;
 }
 
 Json build_player(const fs::path& project, const modules::Catalog& catalog, std::string_view configuration,
-                  PlayerTarget target)
+                  PlayerTarget target, const BuildProgress& progress)
 {
     const auto root = fs::absolute(project);
     const auto active = snapshot_project(root);
     const auto lock = modules::resolve(catalog, active.document);
-    auto receipt = prepare_player(root, catalog, active, lock, configuration, target);
+    auto receipt = prepare_player(root, catalog, active, lock, configuration, target, progress);
+    if (progress) progress(BuildStep::publish);
     publish_build_receipt(root, catalog, receipt.at("lock_sha256").get_ref<const std::string&>(), receipt);
     return receipt;
 }
@@ -894,7 +1026,7 @@ Json run_prepared(const std::filesystem::path& root, const modules::Catalog& cat
     return launch_prepared_player(root, active, lock, catalog, player, RunOptions{.studio = &studio});
 }
 
-void validate_action_candidate(const fs::path& project, const Json& candidate)
+void validate_action_candidate(const fs::path& project, const Json& candidate, std::string* verification_inputs)
 {
     const auto& profile = candidate.at("preset").at("id").get_ref<const std::string&>();
     if (!modules::is_action_profile(profile)) {
@@ -902,14 +1034,18 @@ void validate_action_candidate(const fs::path& project, const Json& candidate)
     }
     const auto root = fs::absolute(project);
     const auto request = primitive_request(root, ProjectSnapshot{candidate, 0}, {});
-    validate_scene(request_scene(request), root, &candidate);
+    const auto scene = request_scene(request);
+    std::set<std::string> references;
+    validate_scene(scene, root, &candidate, verification_inputs ? &references : nullptr);
     if (candidate.at("settings").contains("editor")) {
-        validate_prefabs(Json::parse(read_all(request_scene(request))), candidate.at("settings"));
+        validate_prefabs(Json::parse(read_all(scene)), candidate.at("settings"));
     }
+    if (verification_inputs) *verification_inputs = playback_digest(root, candidate, scene, std::move(references));
 }
 
 PreparedChange prepare_action_change(const fs::path& project, const modules::Catalog& catalog, const Json& candidate,
-                                     const Json& lock, std::uint64_t next_revision, bool software_dx12, PlayerTarget target)
+                                     const Json& lock, std::uint64_t next_revision, bool software_dx12, PlayerTarget target,
+                                     const BuildProgress& progress)
 {
     const auto& profile = candidate.at("preset").at("id").get_ref<const std::string&>();
     if (!modules::is_action_profile(profile) || lock.at("project_profile") != profile) {
@@ -917,7 +1053,8 @@ PreparedChange prepare_action_change(const fs::path& project, const modules::Cat
     }
     const auto root = fs::absolute(project);
     const ProjectSnapshot active{candidate, next_revision};
-    auto build = prepare_player(root, catalog, active, lock, "development", target);
+    auto build = prepare_player(root, catalog, active, lock, "development", target, progress);
+    if (progress) progress(BuildStep::verify);
     const auto built_lock = fs::u8path(build.at("build_lock").get_ref<const std::string&>());
     const auto verified = verify_player(build, built_lock);
     const auto capture = verified.directory / "candidate.bmp";
@@ -979,24 +1116,8 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
         throw ValidationError("E_BUILD_STALE", path_text(root), "Build this scene profile with the current shipping configuration");
     }
 
-    const auto built_lock_file = player.directory / "built.lock.json";
-    const auto built_lock_bytes = read_all(built_lock_file);
-    const auto toolchain = read_all(source_root / "toolchain.lock.json");
-    if (modules::sha256(built_lock_bytes) != receipt.value("built_lock_sha256", std::string{})
-        || modules::sha256(toolchain) != receipt.value("toolchain_lock_hash", std::string{})) {
-        throw ValidationError("E_BUILD_STALE", path_text(built_lock_file), "Build lock or toolchain changed");
-    }
+    const auto built_lock_bytes = verified_scene_build_lock(player);
     const auto& artifact_hash = receipt.at("artifact_sha256");
-    auto expected_built_lock = player.lock;
-    expected_built_lock["status"] = "built";
-    expected_built_lock["engine_build_id"] = artifact_hash;
-    expected_built_lock["toolchain_lock_hash"] = receipt.at("toolchain_lock_hash");
-    expected_built_lock["luau_revision"] = Json::parse(toolchain).at("luau").at("revision");
-    for (auto& module : expected_built_lock.at("modules")) module["native_build_id"] = artifact_hash;
-    if (modules::parse_document(built_lock_bytes, modules::DocumentKind::lock, path_text(built_lock_file))
-        != expected_built_lock) {
-        throw ValidationError("E_BUILD_STALE", path_text(built_lock_file), "Built lock does not match the verified selection");
-    }
 
     auto session = primitive_request(root, active, {});
     if (action) apply_runtime_settings(session, catalog, active.document, lock.at("activation_order"));
@@ -1030,7 +1151,7 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     fs::copy_file(player.directory / "_deps" / "luau-src" / "LICENSE.txt", stage.directory / "LICENSE-Luau.txt");
     fs::copy_file(player.directory / "_deps" / "nlohmann_json-src" / "LICENSE.MIT",
                   stage.directory / "LICENSE-nlohmann-json.txt");
-    const auto& activated = expected_built_lock.at("activation_order");
+    const auto& activated = player.lock.at("activation_order");
     if (std::ranges::find(activated, Json("maha.physics.jolt")) != activated.end()) {
         fs::copy_file(player.directory / "_deps" / "jolt-src" / "LICENSE", stage.directory / "LICENSE-Jolt.txt");
     }

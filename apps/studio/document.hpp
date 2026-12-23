@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/commands/authoring.hpp"
+#include "engine/commands/launch.hpp"
 #include <deque>
 
 namespace maha::studio {
@@ -37,6 +38,6 @@ struct Document {
     Json inspect(const Draft& draft) const;
     Json history() const;
     Document publish(const modules::Catalog& catalog, std::string_view action, const std::string& request_id,
-                     const StagePlayer& stage = {}) const;
+                     const StagePlayer& stage = {}, const commands::BuildProgress& progress = {}) const;
 };
 }

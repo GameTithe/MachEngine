@@ -92,13 +92,14 @@ void Editor::scene()
         return;
     }
     const auto is_play_job = job_.value("op", "") == "play";
-    if (is_play_job && job_.at("status") == "running") {
+    if (is_play_job && (job_.at("status") == "running" || job_.at("status") == "cancelling")) {
         const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::steady_clock::now() - started_).count();
-        const auto message = std::format("Player 빌드 및 검증 중  ·  {}초", elapsed);
+        const auto message = std::format("{}  ·  {}초", job_.at("detail").get<std::string>(), elapsed);
         tint(amber, message);
         record("play.preparing", message.c_str(), false, {}, {}, "status");
-        if (dirty_) tint(muted, "변경을 검증하고 저장하면 이 장면에서 게임이 시작됩니다.");
+        if (job_.at("status") == "cancelling") tint(muted, "게임을 시작하지 않고 편집 중인 장면을 유지합니다.");
+        else if (dirty_) tint(muted, "변경을 검증하고 저장하면 이 장면에서 게임이 시작됩니다.");
         else tint(muted, "빌드가 끝나면 이 장면에서 게임이 시작됩니다.");
         ImGui::Separator();
     } else if ((is_play_job && job_.at("status") == "failed") || runtime_.at("mode") == "error") {
@@ -567,6 +568,17 @@ void Editor::history()
     button("history.undo","실행 취소",Glyph::undo,can_edit() && document_.can_undo(),{{"op","undo"}});
     ImGui::SameLine();
     button("history.redo","다시 실행",Glyph::redo,can_edit() && document_.can_redo(),{{"op","redo"}});
+    if (job_.contains("id") && ImGui::CollapsingHeader("최근 작업")) {
+        const auto row = [&](const Json& job) {
+            const auto status = job.at("status").get<std::string>();
+            tint(status == "failed" ? red : status == "succeeded" ? accent : muted,
+                 std::format("{}   /   {}   ·   {}   ({:.1f}초)", job.at("project").get<std::string>(),
+                     job.at("op").get<std::string>(), job.at("detail").get<std::string>(), job.at("elapsed_ms").get<double>() / 1000.));
+            tooltip(job.at("id").get<std::string>());
+        };
+        row(find_job(job_.at("id")));
+        for (const auto& job : recent_jobs_) row(job);
+    }
     ImGui::Separator();
     for (const auto& entry : history.at("draft") | std::views::reverse)
         tint(amber,"초안       " + entry.get<std::string>());
