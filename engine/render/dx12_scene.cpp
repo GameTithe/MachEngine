@@ -142,12 +142,14 @@ struct DrawConstants {
 static_assert(sizeof(RenderVertex) == 104);
 static_assert(sizeof(DrawConstants) == 464);
 
-const std::array<D3D12_INPUT_ELEMENT_DESC, 6> inputs{{
+const std::array<D3D12_INPUT_ELEMENT_DESC, 8> inputs{{
     {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(RenderVertex, position), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
     {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(RenderVertex, normal), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
     {"TANGENT", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(RenderVertex, tangent), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
     {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(RenderVertex, uv0), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
     {"TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(RenderVertex, uv1), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+    {"BLENDINDICES", 0, DXGI_FORMAT_R32G32B32A32_UINT, 0, offsetof(RenderVertex, joints), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+    {"BLENDWEIGHT", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(RenderVertex, weights), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
     {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(RenderVertex, color), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
 }};
 
@@ -210,7 +212,8 @@ void verify_shader(ID3DBlob* bytecode, bool vertex, bool require_full_input, uns
             const auto match = std::ranges::find_if(inputs, [&](const auto& expected) {
                 return std::string_view(expected.SemanticName) == input.SemanticName && expected.SemanticIndex == input.SemanticIndex;
             });
-            if (match == inputs.end() || input.ComponentType != D3D_REGISTER_COMPONENT_FLOAT32) {
+            if (match == inputs.end() || input.ComponentType != (match->Format == DXGI_FORMAT_R32G32B32A32_UINT
+                ? D3D_REGISTER_COMPONENT_UINT32 : D3D_REGISTER_COMPONENT_FLOAT32)) {
                 fail("E_DX12_SHADER_LAYOUT", "Scene vertex input does not match RenderVertex", input.SemanticName);
             }
             const auto mask = match->Format == DXGI_FORMAT_R32G32_FLOAT ? 3 : match->Format == DXGI_FORMAT_R32G32B32_FLOAT ? 7 : 15;
@@ -1005,6 +1008,7 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
     const std::array camera{static_cast<float>(eye.x), static_cast<float>(eye.y), static_cast<float>(eye.z), lighting.exposure_ev};
     if (!finite(camera) || !std::isfinite(length) || length < 1e-9 || !std::isfinite(lighting.light_lux)
         || lighting.light_lux < 0 || lighting.light_lux > 1e9F || std::abs(lighting.exposure_ev) > 24
+        || !unit_range(std::array{lighting.toon_ambient, lighting.toon_shadow_strength, lighting.toon_softness, lighting.toon_face_fill})
         || !unit_range(lighting.outline_color)) {
         fail("E_RENDER_LIGHTING", "Camera, light, exposure or outline color is outside the scene range");
     }
@@ -1106,9 +1110,16 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
                     mask = next_mask++;
                 }
             }
-            constants.toon_shadow = {toon.shadow_color_linear[0], toon.shadow_color_linear[1], toon.shadow_color_linear[2], 0};
+            constants.auxiliary = {material.occlusion_strength, lighting.toon_ambient, lighting.toon_shadow_strength, lighting.toon_softness};
+            float head = 0;
+            if (draw.cooked_node && *draw.cooked_node < asset.node_head_masks.size()) {
+                const auto& region = asset.node_head_masks[*draw.cooked_node];
+                if (region.whole_mesh) head = -1;
+                else if (region.joint && primitive.skinned) head = static_cast<float>(*region.joint) + 1;
+            }
+            constants.toon_shadow = {toon.shadow_color_linear[0], toon.shadow_color_linear[1], toon.shadow_color_linear[2], lighting.toon_face_fill};
             constants.object_and_style = {static_cast<float>(mask), toon.outline_width_px,
-                static_cast<float>(toon.thresholds.size()), 0};
+                static_cast<float>(toon.thresholds.size()), head};
         }
         const auto maps = bindings(material);
         for (unsigned slot = 0; slot < maps.size(); ++slot) {

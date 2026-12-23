@@ -9,6 +9,7 @@
 #include <optional>
 #include <queue>
 #include <set>
+#include <string_view>
 
 namespace maha::assets::detail {
 namespace {
@@ -377,6 +378,13 @@ Json cook_skins(const cgltf_data& data)
     return skins;
 }
 
+static bool is_head(const char* name)
+{
+    if (!name) return false;
+    const std::string_view value{name};
+    return value == "Head" || value == "head" || value == "HEAD" || value == "mixamorig:Head";
+}
+
 Json cook_nodes(const cgltf_data& data, const Json& meshes, const Json& skins)
 {
     Json nodes = Json::array();
@@ -401,7 +409,10 @@ Json cook_nodes(const cgltf_data& data, const Json& meshes, const Json& skins)
         if (!node.has_matrix) output["rest_trs"] = rest_transform(node, path);
         if (node.parent) output["parent"] = cgltf_node_index(&data, node.parent);
         else roots.push(index);
-        if (node.mesh) output["mesh"] = cgltf_mesh_index(&data, node.mesh);
+        if (node.mesh) {
+            output["mesh"] = cgltf_mesh_index(&data, node.mesh);
+            if (is_head(node.name) || is_head(node.mesh->name)) output["head_mesh"] = true;
+        }
         if (node.skin) {
             const auto skin_index = cgltf_skin_index(&data, node.skin);
             const auto joint_count = skins.at(skin_index).at("joints").size();
@@ -411,6 +422,12 @@ Json cook_nodes(const cgltf_data& data, const Json& meshes, const Json& skins)
                 }
             }
             output["skin"] = skin_index;
+            for (std::size_t joint = 0; joint < joint_count; ++joint) {
+                if (is_head(node.skin->joints[joint]->name)) {
+                    output["head_joint"] = joint;
+                    break;
+                }
+            }
         }
         nodes.push_back(std::move(output));
     }

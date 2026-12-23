@@ -87,11 +87,18 @@ struct RenderPrimitive {
     bool skinned{};
 };
 
+struct RenderHeadMask {
+    bool whole_mesh{};
+    std::optional<std::uint32_t> joint;
+};
+
 struct RenderAsset {
     std::string content_id;
     std::vector<RenderPrimitive> primitives;
     std::vector<RenderMaterial> materials;
     std::vector<RenderTexture> textures;
+    // The same mesh can be instanced by nodes with different skins.
+    std::vector<RenderHeadMask> node_head_masks;
 };
 
 struct RenderPose {
@@ -138,6 +145,10 @@ struct RenderSceneLighting {
     float exposure_ev{};
     std::shared_ptr<const RenderIbl> ibl;
     std::array<float, 3> outline_color{0.02F, 0.02F, 0.03F};
+    float toon_ambient{0.40F};
+    float toon_shadow_strength{0.85F};
+    float toon_softness{0.045F};
+    float toon_face_fill{0.75F};
 };
 
 struct RenderDebugOverlay {
