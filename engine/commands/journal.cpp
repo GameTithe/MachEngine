@@ -44,6 +44,19 @@ struct Workspace {
           build(metadata / "build.json") {}
 };
 
+void check_file(const fs::path& path, bool required = false)
+{
+    const auto attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        const auto error = GetLastError();
+        if (!required && (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)) return;
+        throw ValidationError("E_PROJECT", path_text(path), "Cannot access project file");
+    }
+    if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) {
+        throw ValidationError("E_PROJECT", path_text(path), "Expected a regular file inside the project");
+    }
+}
+
 class ProjectLease {
 public:
     explicit ProjectLease(const Workspace& workspace)
@@ -51,6 +64,9 @@ public:
         if (!fs::is_directory(workspace.project.parent_path())) {
             throw ValidationError("E_PROJECT", path_text(workspace.project), "Project directory does not exist");
         }
+        check_file(workspace.project, true);
+        check_file(workspace.lock);
+        check_file(workspace.project.parent_path() / "primitive.scene.json");
         fs::create_directory(workspace.metadata);
         const DWORD attributes = GetFileAttributesW(workspace.metadata.c_str());
         if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
@@ -58,6 +74,10 @@ public:
             throw ValidationError("E_JOURNAL", path_text(workspace.metadata), "Transaction metadata is not a local directory");
         }
         const auto path = workspace.metadata / "lease";
+        check_file(path);
+        check_file(workspace.state);
+        check_file(workspace.pending);
+        check_file(workspace.build);
         handle_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
         if (handle_ == INVALID_HANDLE_VALUE) {
@@ -113,7 +133,8 @@ Json read_state(const Workspace& workspace)
         return {{"schema_version", 1}, {"revision", std::uint64_t{0}}, {"requests", Json::object()}};
     }
     const auto state = parse_metadata(read_bytes(workspace.state), workspace.state);
-    if (state.value("schema_version", 0) != 1 || !state.contains("requests") || !state["requests"].is_object() ||
+    if (!state.contains("schema_version") || !state["schema_version"].is_number_unsigned() || state["schema_version"] != 1 ||
+        !state.contains("requests") || !state["requests"].is_object() ||
         !state.contains("revision") || !state["revision"].is_number_unsigned()) {
         throw ValidationError("E_JOURNAL", path_text(workspace.state), "Invalid revision state");
     }
@@ -141,6 +162,14 @@ void remove_pending(const Workspace& workspace)
     }
 }
 
+void verify_recovery_file(const fs::path& path, const Json& before, const Json& after)
+{
+    const Json current = fs::exists(path) ? Json(read_bytes(path)) : Json(nullptr);
+    if ((!before.is_null() && !before.is_string()) || !after.is_string() || (current != before && current != after)) {
+        throw ValidationError("E_JOURNAL", path_text(path), "File conflicts with pending transaction. Preserve both copies for manual recovery");
+    }
+}
+
 Json recover(const Workspace& workspace)
 {
     const auto state = read_state(workspace);
@@ -149,7 +178,19 @@ Json recover(const Workspace& workspace)
     }
 
     try {
-        const auto pending = parse_metadata(read_bytes(workspace.pending), workspace.pending);
+        auto pending = parse_metadata(read_bytes(workspace.pending), workspace.pending);
+        const auto& version = pending.at("schema_version");
+        if (!version.is_number_unsigned() || (version != 1 && version != 2) || (version == 1 && pending.contains("sha256")) ||
+            !pending.at("base_revision").is_number_unsigned()) {
+            throw ValidationError("E_JOURNAL", path_text(workspace.pending), "Invalid transaction version or revision");
+        }
+        if (version == 2) {
+            const auto digest = pending.at("sha256");
+            pending.erase("sha256");
+            if (digest != sha256(pending.dump())) {
+                throw ValidationError("E_JOURNAL", path_text(workspace.pending), "Damaged pending transaction");
+            }
+        }
         const auto request_id = pending.at("request_id").get<std::string>();
         const auto& requests = state.at("requests");
         const auto& receipt = pending.at("receipt");
@@ -158,14 +199,38 @@ Json recover(const Workspace& workspace)
         // The atomic revision write decides which image to restore after a crash.
         const bool committed = revision == base + 1 && requests.contains(request_id) && requests.at(request_id) == receipt;
         const bool incomplete = revision == base && !requests.contains(request_id);
-        if (pending.value("schema_version", 0) != 1 || base == std::numeric_limits<std::uint64_t>::max() || (!committed && !incomplete)) {
+        if (base == std::numeric_limits<std::uint64_t>::max() || (!committed && !incomplete)) {
             throw ValidationError("E_JOURNAL", path_text(workspace.pending), "Pending transaction disagrees with the recorded revision");
         }
 
-        const auto& image = pending.at(committed ? "after" : "before");
+        // Check every destination before changing the first file. A user may have edited files after the crash.
+        const auto& before = pending.at("before");
+        const auto& after = pending.at("after");
+        const auto& reply = receipt.at("reply");
+        verify_recovery_file(workspace.project, before.at("project"), after.at("project"));
+        verify_recovery_file(workspace.lock, before.at("lock"), after.at("lock"));
+        if (reply.at("request_id") != request_id || reply.at("revision") != base + 1 ||
+            reply.at("project_sha256") != sha256(after.at("project").get_ref<const std::string&>()) ||
+            reply.at("lock_sha256") != sha256(after.at("lock").get_ref<const std::string&>()) ||
+            before.contains("build") != after.contains("build") || after.contains("build") != reply.contains("build")) {
+            throw ValidationError("E_JOURNAL", path_text(workspace.pending), "Recovery images disagree with the transaction receipt");
+        }
+        if (after.contains("build")) {
+            verify_recovery_file(workspace.build, before.at("build"), after.at("build"));
+            if (after.at("build") != serialized(reply.at("build"))) {
+                throw ValidationError("E_JOURNAL", path_text(workspace.pending), "Invalid pending build receipt");
+            }
+        }
+        const auto& image = committed ? after : before;
         const auto& project_image = image.at("project");
         const auto& lock_image = image.at("lock");
-        modules::parse_document(project_image.get_ref<const std::string&>(), DocumentKind::project, path_text(workspace.pending));
+        const auto project_id = [&](const Json& snapshot) {
+            return modules::parse_document(snapshot.at("project").get_ref<const std::string&>(),
+                DocumentKind::project, path_text(workspace.pending)).at("project_id").get<std::string>();
+        };
+        if (project_id(before) != project_id(after)) {
+            throw ValidationError("E_JOURNAL", path_text(workspace.pending), "Pending transaction changes project identity");
+        }
         if (!lock_image.is_null()) {
             modules::parse_document(lock_image.get_ref<const std::string&>(), DocumentKind::lock, path_text(workspace.pending));
         }
@@ -626,17 +691,19 @@ Json apply_change(const fs::path& project_dir, const Json& plan, std::string_vie
         if (!prepare) {
             throw ValidationError("E_PROFILE_BUILD", "/candidate/preset", "Action changes require a verified candidate Player");
         }
+        const auto build_image = [&] { return fs::exists(workspace.build) ? Json(read_bytes(workspace.build)) : Json(nullptr); };
+        before["build"] = build_image();
         const auto prepared = prepare(candidate, new_lock, committed_revision);
         if (!matches_build_input(prepared.build, sha256(new_lock.dump()), committed_revision) ||
             !prepared.player.is_object()) {
             throw ValidationError("E_BUILD_STALE", path_text(workspace.build), "Prepared Player does not match the candidate");
         }
-        if (read_bytes(workspace.project) != active.bytes || read_existing_lock(workspace) != old_lock ||
+        if (read_state(workspace) != state || fs::exists(workspace.pending) || before.at("build") != build_image() ||
+            read_bytes(workspace.project) != active.bytes || read_existing_lock(workspace) != old_lock ||
             scene_digest(workspace) != scene ||
             modules::resolve(catalog, candidate) != new_lock) {
-            throw ValidationError("E_PLAN_CHANGED", "/plan_sha256", "Project, scene or selected modules changed during candidate verification");
+            throw ValidationError("E_PLAN_CHANGED", "/plan_sha256", "Project files or selected modules changed during candidate verification");
         }
-        before["build"] = fs::exists(workspace.build) ? Json(read_bytes(workspace.build)) : Json(nullptr);
         after["build"] = serialized(prepared.build);
         reply["build"] = prepared.build;
         reply["player"] = prepared.player;
@@ -648,8 +715,9 @@ Json apply_change(const fs::path& project_dir, const Json& plan, std::string_vie
     history.entries.push_back(history_entry(candidate, scene, committed_revision, action.empty() ? "edit" : action, id));
     state["history"] = std::move(history.entries);
     const Json receipt{{"payload_sha256", payload_hash}, {"reply", reply}};
-    const Json pending{{"schema_version", 1}, {"request_id", id}, {"base_revision", base_revision}, {"receipt", receipt},
+    Json pending{{"schema_version", 2}, {"request_id", id}, {"base_revision", base_revision}, {"receipt", receipt},
         {"before", std::move(before)}, {"after", std::move(after)}};
+    pending["sha256"] = sha256(pending.dump());
 
     modules::replace_file_atomically(workspace.pending, serialized(pending));
     try {
