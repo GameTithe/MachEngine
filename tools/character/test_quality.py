@@ -76,6 +76,10 @@ class QualityTests(unittest.TestCase):
             self.assertEqual(checked_piece(self.args, "lower", self.args.sheet, self.job), (good, 83))
             self.assertEqual([call.args[0].seed for call in create.call_args_list], [42, 83])
             self.assertEqual(self.args.seed, 42)
+        self.args.lower_seed = 1234
+        with patch("pipeline.create_mesh", return_value=good):
+            self.assertEqual(checked_piece(self.args, "lower", self.args.sheet, self.job), (good, 1234))
+            self.assertEqual(checked_piece(self.args, "head", self.args.sheet, self.job), (good, 42))
         with patch("pipeline.create_mesh", return_value=bad), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(ValueError):
                 checked_piece(self.args, "lower", self.args.sheet, self.job)

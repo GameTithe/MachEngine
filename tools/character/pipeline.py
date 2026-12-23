@@ -208,8 +208,10 @@ def plan(args, job):
     if mode == "ultra" and sheets["hair"]:
         expected.append("hair")
     unused = [k for k, v in sheets.items() if v and k not in expected]
+    unused.extend(k + "_seed" for k in PARTS
+                  if k not in expected and getattr(args, k + "_seed", None) is not None)
     if unused:
-        raise ValueError(f"{mode}: unused sheets {unused}")
+        raise ValueError(f"{mode}: unused part inputs {unused}")
     if not expected:
         return mode, None, {}
     if mode == "ultra" and not sheets["hands"]:
@@ -242,7 +244,9 @@ def fragmented(path):
 
 
 def checked_piece(args, name, sheet, job):
-    for seed in (args.seed, (args.seed + 41) % (2**32)):
+    initial = getattr(args, name + "_seed", None)
+    initial = args.seed if initial is None else initial
+    for seed in (initial, (initial + 41) % (2**64)):
         options = argparse.Namespace(**vars(args))
         options.seed = seed
         path = create_mesh(options, sheet, job)
@@ -347,6 +351,8 @@ def main():
     build.add_argument("--sheet", type=Path, required=True)
     for name in PARTS:
         build.add_argument("--"+name+"-sheet", type=Path)
+        build.add_argument("--"+name+"-seed", type=int,
+                           help="Regenerate this part without changing other cached meshes")
     build.add_argument("--quality", choices=STAGES)
     build.add_argument("--cuts", type=float, nargs=2, metavar=("NECK", "WAIST"))
     build.add_argument("--approve", action="store_true", required=True)
