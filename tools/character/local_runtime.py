@@ -10,6 +10,45 @@ import time
 import requests
 
 
+@contextmanager
+def modeling_slot():
+    """Serialize Pixal3D through Blender across projects, including manual CLI builds."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        create = kernel.CreateMutexW
+        create.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
+        create.restype = wintypes.HANDLE
+        wait = kernel.WaitForSingleObject
+        wait.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        wait.restype = wintypes.DWORD
+        kernel.ReleaseMutex.argtypes = kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = create(None, False, r"Global\MachEngine.Character.Modeling.v1")
+        if not handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            result = wait(handle, 0)
+            if result == 258:  # WAIT_TIMEOUT
+                print("다른 모델링 작업이 끝나기를 기다리는 중", flush=True)
+                while result == 258:
+                    result = wait(handle, 1000)
+            if result not in (0, 128):  # Acquired or recovered after owner exited.
+                raise ctypes.WinError(ctypes.get_last_error())
+            try:
+                yield
+            finally:
+                kernel.ReleaseMutex(handle)
+        finally:
+            kernel.CloseHandle(handle)
+    else:
+        import fcntl
+        with (Path.home() / ".mach-character-modeling.lock").open("a+b") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
+
+
 def _blender():
     configured = os.getenv("BLENDER")
     if configured and Path(configured).is_absolute():

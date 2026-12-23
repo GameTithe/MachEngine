@@ -405,9 +405,11 @@ def main():
                         "horizontal row, no frames or text. Front, profile facing left, back, "
                         "profile facing right. Match the approved design, scale and pose, "
                         "flat lighting, no shadows. Show only the requested part.")
-    if getattr(args, "auto_runtime", False):
-        from local_runtime import ensure_runtime
-        with ensure_runtime() as args.blender:
+    if args.run is make:
+        from contextlib import nullcontext
+        from local_runtime import ensure_runtime, modeling_slot
+        runtime = ensure_runtime() if args.auto_runtime else nullcontext(args.blender)
+        with modeling_slot(), runtime as args.blender:
             args.run(args)
     else:
         args.run(args)

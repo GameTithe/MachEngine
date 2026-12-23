@@ -278,6 +278,7 @@ class Studio:
             self.change(status="running", stage=stage)
             (self.job / "studio.log").write_text(stage, encoding="utf8")
             self.log = self.queue.folder(self.active) / "studio.log"
+            self.log_start = self.log.stat().st_size if self.log.exists() else 0
             with self.log.open("ab") as stream:
                 self.process = subprocess.Popen(
                     [sys.executable, "-u", Path(__file__).with_name("pipeline.py"), *args],
@@ -292,6 +293,14 @@ class Studio:
     def poll(self):
         rc = self.process.poll()
         if rc is None:
+            if self.active["stage"] == "3D 생성" and self.selected() == self.active:
+                with self.log.open("rb") as stream:
+                    stream.seek(max(self.log_start, self.log.stat().st_size - 1024))
+                    lines = stream.read().decode("utf8", "replace").strip().splitlines()
+                if lines and "기다리는 중" in lines[-1]:
+                    self.status.set(lines[-1])
+                elif lines:
+                    self.status.set("3D 생성 · " + lines[-1][:95])
             self.root.after(400, self.poll)
             return
         self.process = None

@@ -70,3 +70,24 @@ class LocalRuntimeTests(unittest.TestCase):
             with local_runtime.ensure_runtime():
                 self.fail("build started without Blender")
         self.start.assert_not_called()
+
+class ModelingSlotTests(unittest.TestCase):
+    def test_second_process_waits_for_release(self):
+        import subprocess
+        import sys
+
+        script = ("from local_runtime import modeling_slot\n"
+                  "print('ready', flush=True)\n"
+                  "with modeling_slot(): print('acquired', flush=True)")
+        with local_runtime.modeling_slot():
+            child = subprocess.Popen([sys.executable, "-X", "utf8", "-c", script],
+                                     cwd=Path(__file__).parent, stdout=subprocess.PIPE,
+                                     encoding="utf8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            self.addCleanup(child.stdout.close)
+            self.addCleanup(child.wait, 5)
+            self.addCleanup(child.kill)
+            self.assertEqual(child.stdout.readline().strip(), "ready")
+            with self.assertRaises(subprocess.TimeoutExpired):
+                child.wait(timeout=0.4)
+        self.assertEqual(child.wait(timeout=5), 0)
+        self.assertIn("acquired", child.stdout.read())
