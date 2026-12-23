@@ -796,7 +796,7 @@ void Editor::character_panel()
     std::ifstream stream(log, std::ios::binary);
     if (stream && !launch_error) {
         stream.seekg(0, std::ios::end);
-        const auto length = stream.tellg();
+        const std::streamoff length = stream.tellg();
         if (length > 0) {
             const auto offset = std::max<std::streamoff>(0, length - 4096);
             stream.seekg(offset);
