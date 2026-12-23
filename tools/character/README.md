@@ -4,7 +4,7 @@
 
 MachStudio의 `캐릭터 생성` 도킹 패널에서 프로젝트별 작업창을 열거나 재개할 수 있다. 생성·등록 후 `등록 에셋 새로고침`을 누르면 AssetDB에서 모델을 선택해 장면에 배치하고 프리팹으로 만들 수 있다. 배치와 툰 조명 편집은 MachStudio의 초안 히스토리에 포함되며 실행 취소·다시 실행을 지원한다. 툰 조명 편집에는 ambient, shadow_strength, softness, face_fill, light_lux, exposure_ev, light_direction, outline_color를 제공한다.
 
-네이티브 패널은 작업 중간 파일을 저장소 밖의 `out/character-jobs/<project-id>`에 보관한다. `out/`은 Git에서 제외된다. 작업창의 `design.json`은 이미지 경로, 프롬프트, 품질 선택을 보존하고, `studio.log`의 마지막 단계 상태는 MachStudio에서 다시 볼 수 있다. Python 3, Tk/Pillow 의존성 및 `assetcook.exe`가 필요하다.
+네이티브 패널은 작업 중간 파일을 저장소 밖의 `out/character-jobs/<project-id>`에 보관한다. `out/`은 Git에서 제외된다. 수동 작업창의 `design.json`은 이미지 경로, 프롬프트, 품질 선택을 보존하고, `studio.log`의 마지막 단계 상태는 MachStudio에서 다시 볼 수 있다. Python 3, Tk/Pillow 의존성 및 `assetcook.exe`가 필요하다.
 
 ## 환경
 
@@ -32,15 +32,19 @@ python ComfyUI/main.py --listen 127.0.0.1 --port 8197 --disable-auto-launch --lo
 python tools/character/studio.py --job jobs/cat --project C:/Games/Test --assetcook C:/bin/assetcook.exe
 ```
 
-Tk를 포함한 Python 환경에서 실행한다. 캐릭터마다 별도 작업 폴더를 쓴다. 원화를 열거나 설명을 입력하고 새 원화를 생성한다. 수정 요청을 입력한 뒤 피드백 반영을 누른다. 확정하면 4면도를 만들고, 필요하면 머리나 손을 확대 생성한다. 이미 준비한 4면도는 바로 열 수 있다. 품질을 고른 뒤 3D 생성을 승인한다. 미리보기를 확인하고 등록을 승인한다. 창을 다시 열면 design.json에서 이전 입력 경로를 복원한다. 새 원화를 선택하면 이전 4면도와 상세도 선택을 해제한다. 등록 대상은 마지막으로 성공한 모델이다.
+- **개별**에서 프롬프트, 이미지 또는 둘 다 입력하고 시도 횟수(1~99)를 정한 뒤 **생성 시작**을 누른다.
+- **벌크**에서는 같은 입력을 **큐에 추가**로 쌓고 **대기 큐 실행**을 누른다. 실행 당시 대기 중인 항목만 순서대로 처리한다. 실행 중 추가한 항목은 다음 실행까지 대기한다.
+- 프롬프트만 있으면 원화를 만들고 이미지가 함께 있으면 참고해 수정한다. 이미지만 입력하면 그 이미지를 원화로 사용한다. 한 번 시작하면 4면 생성, high 품질의 전신·머리·상체·하체 생성, Blender 조립·리깅, 프로젝트가 지정된 경우 에셋 등록까지 진행한다. 장면 배치는 별도다.
+- 횟수만큼 독립된 결과를 만든다. 시도마다 ChatGPT 이미지 생성 요청이 1~2회 발생한다. 큐는 `queue.json`, 입력 사본은 `inputs/`, 결과·진행 기록은 `attempts/<id>/`에 보관한다. 실패해도 다음 작업을 계속한다. **실패 재시도** 후 **대기 큐 실행**으로 완료된 단계를 재사용한다.
+- **이번 시도 후 멈춤**은 진행 중인 시도를 끝낸 뒤 대기열을 보존한다. 재시작 시 자동 전송하지 않는다. 기존 수동 작업창은 `--manual`로 실행한다.
 
 ## 원화와 피드백
 
 이미 승인한 가로형 4면 PNG가 있으면 바로 build로 진행한다. 작업창의 원화·피드백·4면·상세 생성은 Codex CLI의 ChatGPT 로그인을 사용한다. Windows에서는 `MAHA_CHARACTER_PYTHON`에 Python 실행 파일의 절대 경로를 지정하거나 `%USERPROFILE%\MachAI\.venv\Scripts\python.exe`에 의존성을 설치한다. 둘 다 없으면 PATH에서 Python을 찾는다.
 
 1. 이미지 생성이 가능한 최신 Codex CLI를 설치하고 같은 Windows 계정에서 `codex login`으로 ChatGPT에 로그인한다. `codex login status`에 `Logged in using ChatGPT`가 나오는지 확인한다. 다른 계정으로 로그인했다면 사용할 계정으로 다시 로그인한다.
-2. 작업창을 다시 열고 설명을 입력한 뒤 **새 원화 생성**을 눌러 전송을 승인한다. ChatGPT의 Codex 사용 한도가 적용된다. 피드백에는 선택한 원화와 수정 요청을 사용한다.
-3. 원화가 마음에 들면 **원화 승인 · 4면 생성**을 누른다. 4면을 확인하고 **승인 · 3D 생성 / 재개**를 누른다.
+2. 기본 창은 위의 개별 또는 벌크 순서를 따른다. 수동 모드에서만 작업창을 열고 설명을 입력한 뒤 **새 원화 생성**을 눌러 전송을 승인한다. ChatGPT의 Codex 사용 한도가 적용된다. 피드백에는 선택한 원화와 수정 요청을 사용한다.
+3. 수동 모드에서 원화가 마음에 들면 **원화 승인 · 4면 생성**을 누른다. 4면을 확인하고 **승인 · 3D 생성 / 재개**를 누른다.
 
 CLI의 concept, turnaround, detail도 기본값은 `--provider codex`다. API 사용은 `--provider api`를 명시할 때만 가능하며 별도의 OPENAI_API_KEY와 요금이 필요하다. 로그인 또는 생성 실패 시 API로 자동 전환하지 않는다. 새 결과 경로를 사용해 이전 승인본을 보존한다.
 

@@ -11,7 +11,7 @@ from PIL import Image
 class WorkbenchTests(unittest.TestCase):
     def test_invalidate_dependents_and_restore(self):
         import tkinter as tk
-        from studio import Studio
+        from studio import ManualStudio as Studio
         window = tk.Tk()
         window.withdraw()
         self.addCleanup(window.destroy)

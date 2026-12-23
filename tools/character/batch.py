@@ -41,7 +41,7 @@ class Queue:
             reference = str(target)
         added = []
         for attempt in range(1, count + 1):
-            item = dict(id=uuid4().hex, prompt=prompt, image=reference,
+            item = dict(id=uuid4().hex, prompt=prompt, image=reference, name=Path(image).name if image else "",
                         attempt=attempt, count=count, status="pending", stage="대기", error="")
             self.folder(item).mkdir(parents=True)
             added.append(item)
@@ -88,7 +88,7 @@ def commands(item, folder, project, assetcook):
                              "--reference", str(concept), "--output", str(sheet)]
         seed = int(item["id"][:16], 16)
         args = ["build", "--sheet", str(sheet), "--job", str(folder), "--quality", "high",
-                "--rig", "--approve", "--seed", str(seed)]
+                "--rig", "--approve", "--auto-runtime", "--seed", str(seed)]
         if item.get("retry"):
             args.append("--retry")
         yield "3D 생성", args

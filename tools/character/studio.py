@@ -11,9 +11,10 @@ from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
 from pipeline import STAGES, save, views
+from workbench import Studio
 
 
-class Studio:
+class ManualStudio:
     def __init__(self, root, job, project=None, assetcook="assetcook"):
         self.root, self.job = root, job.resolve()
         self.project, self.assetcook = project, assetcook
@@ -195,7 +196,14 @@ if __name__ == "__main__":
     parser.add_argument("--job", required=True, type=Path)
     parser.add_argument("--project", type=Path)
     parser.add_argument("--assetcook", default="assetcook")
+    parser.add_argument("--manual", action="store_true")
     args = parser.parse_args()
     window = tk.Tk()
-    Studio(window, args.job, args.project, args.assetcook)
+    try:
+        (ManualStudio if args.manual else Studio)(window, args.job, args.project, args.assetcook)
+    except RuntimeError as error:
+        window.withdraw()
+        messagebox.showerror("캐릭터 생성", str(error))
+        window.destroy()
+        sys.exit(1)
     window.mainloop()

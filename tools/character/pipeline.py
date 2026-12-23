@@ -265,7 +265,13 @@ def checked_piece(args, name, sheet, job):
 def make(args):
     job = args.job.resolve()
     job.mkdir(parents=True, exist_ok=True)
-    mode, cuts, sheets = plan(args, job)
+    try:
+        mode, cuts, sheets = plan(args, job)
+    except ValueError:
+        # An invalid generated sheet cannot be reused on the next queue retry.
+        if getattr(args, "auto_runtime", False) and args.sheet.resolve() == job / "sheet.png":
+            args.sheet.rename(job / f"rejected-{time.time_ns()}.png")
+        raise
     pieces, seeds = {}, {}
     for name, sheet in {"body": args.sheet, **sheets}.items():
         print(f"Generating {name}", flush=True)
@@ -355,6 +361,7 @@ def main():
             image.add_argument("--part", required=True, choices=PARTS)
     build = sub.add_parser("build")
     build.set_defaults(run=make)
+    build.add_argument("--auto-runtime", action="store_true")
     build.add_argument("--sheet", type=Path, required=True)
     for name in PARTS:
         build.add_argument("--"+name+"-sheet", type=Path)
@@ -388,7 +395,12 @@ def main():
                         "horizontal row, no frames or text. Front, profile facing left, back, "
                         "profile facing right. Match the approved design, scale and pose, "
                         "flat lighting, no shadows. Show only the requested part.")
-    args.run(args)
+    if getattr(args, "auto_runtime", False):
+        from local_runtime import ensure_runtime
+        with ensure_runtime() as args.blender:
+            args.run(args)
+    else:
+        args.run(args)
 
 
 if __name__ == "__main__":
