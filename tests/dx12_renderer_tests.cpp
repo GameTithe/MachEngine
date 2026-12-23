@@ -711,8 +711,15 @@ void verify_toon(const std::filesystem::path& directory)
         "A changed resolve shader bypassed compilation or replaced Toon after failure");
     const auto generation = renderer.stats().pipeline_generation;
     RenderSnapshot snapshot;
-    snapshot.lighting.light_direction = {0, 0, 1};
-    snapshot.lighting.outline_color = {0, 0, 0};
+    snapshot.lighting = checked(maha::toon::configure({{"toon", {
+        {"light_direction", {0, 0, 2}}, {"outline_color", {0, 0, 0}}}}}));
+    const json invalid_settings{{"ambient", 1.1}, {"shadow_strength", -0.1}, {"softness", true},
+        {"face_fill", 2}, {"light_direction", {0, 0, 0}}, {"light_lux", -1}};
+    for (const auto& [key, value] : invalid_settings.items()) {
+        const auto bad = maha::toon::configure({{"toon", {{key, value}}}});
+        require(!bad && bad.error().code == "E_RENDER_TOON_SETTINGS" && bad.error().path == "/settings/toon/" + key,
+            "Invalid Toon setting accepted or misidentified");
+    }
     snapshot.mesh_draws = {
         {toon_panel(-0.85F, -0.45F, 0.1F, 0), 0},
         {toon_panel(-0.20F, 0.20F, 0.5F, 0), 0},
@@ -722,10 +729,60 @@ void verify_toon(const std::filesystem::path& directory)
     checked(renderer.capture_bmp(directory / "toon-bands.bmp"));
     const auto bands = read_bmp(directory / "toon-bands.bmp", 128, 96);
     const std::array red_channels{bands.at(22, 48)[0], bands.at(64, 48)[0], bands.at(105, 48)[0]};
-    const std::array expected{toon_channel(0.1F), toon_channel(0.45F), toon_channel(0.8F)};
+    const auto reference = [](float band, float face = 0.0F, float color = 0.8F) {
+        return toon_channel(color * (1 - 0.9F * (1 - band) * 0.60F * 0.85F * (1 - face * 0.75F)));
+    };
+    const std::array expected{reference(0), reference(0.5F), reference(1)};
     for (std::size_t i = 0; i < expected.size(); ++i) {
         require(std::abs(static_cast<int>(red_channels[i]) - expected[i]) <= 2, "GPU Toon band differs from the CPU color reference");
     }
+
+    require(std::abs(static_cast<int>(bands.at(22, 48)[2]) - reference(0, 0, 0.4F)) <= 2,
+        "Toon shadow lost the base color");
+    auto controls = snapshot;
+    auto head = toon_panel(-0.85F, -0.45F, 0.1F, 0);
+    head->node_head_masks.push_back({true, {}});
+    controls.mesh_draws[0].asset = head;
+    controls.mesh_draws[0].cooked_node = 0;
+    auto skin = toon_panel(-0.20F, 0.20F, 0.1F, 0);
+    skin->node_head_masks.push_back({false, 1});
+    skin->primitives.front().skinned = true;
+    for (auto& vertex : skin->primitives.front().vertices) {
+        vertex.joints = {0, 1, 0, 0};
+        vertex.weights = {0.5F, 0.5F, 0, 0};
+    }
+    auto pose = std::make_shared<RenderPose>();
+    pose->joint_palette.assign(2, maha::kernel::Mat4::identity());
+    controls.mesh_draws[1].asset = skin;
+    controls.mesh_draws[1].pose = pose;
+    controls.mesh_draws[1].cooked_node = 0;
+    controls.mesh_draws[2].asset = toon_panel(0.45F, 0.85F, 0.25F, 0);
+    checked(renderer.draw(controls, false));
+    checked(renderer.capture_bmp(directory / "toon-controls.bmp"));
+    const auto mask = read_bmp(directory / "toon-controls.bmp", 128, 96);
+    require(std::abs(static_cast<int>(mask.at(22, 48)[0]) - reference(0, 1)) <= 2
+        && std::abs(static_cast<int>(mask.at(64, 48)[0]) - reference(0, 0.5F)) <= 2
+        && std::abs(static_cast<int>(mask.at(105, 48)[0]) - reference(0.25F)) <= 2,
+        "Toon head masks or softened threshold differ from reference");
+    controls.lighting = checked(maha::toon::configure({{"toon", {
+        {"light_direction", {0, 0, 2}}, {"light_lux", 0.5}, {"ambient", 0.25}, {"shadow_strength", 0},
+        {"softness", 0}, {"face_fill", 1}}}}));
+    require(controls.lighting.light_direction.z == 1 && controls.lighting.light_lux == 0.5F
+        && controls.lighting.toon_ambient == 0.25F && controls.lighting.toon_softness == 0
+        && controls.lighting.toon_face_fill == 1, "Toon settings were not applied");
+    checked(renderer.draw(controls, false));
+    checked(renderer.capture_bmp(directory / "toon-unshadowed.bmp"));
+    require(std::abs(static_cast<int>(read_bmp(directory / "toon-unshadowed.bmp", 128, 96).at(64, 48)[0]) - reference(1)) <= 2,
+        "Disabling shadows changed the base color");
+    auto dim = snapshot;
+    dim.lighting.light_lux = 0.5F;
+    checked(renderer.draw(dim, false));
+    checked(renderer.capture_bmp(directory / "toon-half-light.bmp"));
+    require(std::abs(static_cast<int>(read_bmp(directory / "toon-half-light.bmp", 128, 96).at(105, 48)[0]) - reference(0.5F)) <= 2,
+        "Reducing the light did not shift the bright panel into the middle band");
+    controls.lighting.toon_ambient = 1.1F;
+    const auto bad_light = renderer.draw(controls, false);
+    require(!bad_light && bad_light.error().code == "E_RENDER_LIGHTING", "Invalid Toon ambient accepted");
 
     snapshot.mesh_draws = {{toon_panel(-0.72F, 0.72F, 1, 3), 0}};
     struct Case { unsigned width, height; double distance; };

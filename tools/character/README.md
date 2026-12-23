@@ -1,0 +1,90 @@
+# MachEngine 캐릭터 생성 도구
+
+게임 실행과 분리된 Python 작업창과 CLI다. 원화 승인, 4면 입력, Pixal3D Multiview, Blender 후처리, 프로젝트 등록을 독립적으로 실행한다. 작업 중인 모델은 프로젝트 밖에 둔다.
+
+MachStudio의 `캐릭터 생성` 도킹 패널에서 프로젝트별 작업창을 열거나 재개할 수 있다. 생성·등록 후 `등록 에셋 새로고침`을 누르면 AssetDB에서 모델을 선택해 장면에 배치하고 프리팹으로 만들 수 있다. 배치와 툰 조명 편집은 MachStudio의 초안 히스토리에 포함되며 실행 취소·다시 실행을 지원한다. 툰 조명 편집에는 ambient, shadow_strength, softness, face_fill, light_lux, exposure_ev, light_direction, outline_color를 제공한다.
+
+네이티브 패널은 작업 중간 파일을 저장소 밖의 `out/character-jobs/<project-id>`에 보관한다. `out/`은 Git에서 제외된다. 작업창의 `design.json`은 이미지 경로, 프롬프트, 품질 선택을 보존하고, `studio.log`의 마지막 단계 상태는 MachStudio에서 다시 볼 수 있다. Python 3, Tk/Pillow 의존성 및 `assetcook.exe`가 필요하다.
+
+## 환경
+
+- Python 3.12에서 `python -m pip install -r tools/character/requirements.txt`로 클라이언트를 준비한다.
+- Blender 5.3 실행 파일을 PATH 또는 BLENDER 환경 변수로 지정한다.
+- GPU 작업은 로컬 [ComfyUI](https://github.com/Comfy-Org/ComfyUI/tree/908b255d84823bcd8449ce149bdd1ef3706a6490)에서 수행한다. 서버 환경에 GPU용 PyTorch 및 ComfyUI requirements를 설치한다. 기본 연결 주소는 127.0.0.1의 8197 포트다.
+- [Comfy-Org/Pixal3D](https://huggingface.co/Comfy-Org/Pixal3D/tree/main)의 다음 경로를 ComfyUI/models 아래 그대로 배치한다. 별도 외부 노드는 필요 없다.
+
+```text
+diffusion_models/pixal3d_multiview_int8_convrot.safetensors
+clip_vision/dino_v3_L_naf_fp32.safetensors
+vae/trellis_2_shape_vae_bf16.safetensors
+vae/trellis_2_texture_vae_bf16.safetensors
+```
+
+불투명 원화는 [BiRefNet](https://huggingface.co/Comfy-Org/BiRefNet/tree/main/background_removal)의 background_removal/birefnet.safetensors가 추가로 필요하다. 사용·배포 전 모델별 조건을 확인한다.
+
+```powershell
+python ComfyUI/main.py --listen 127.0.0.1 --port 8197 --disable-auto-launch --lowvram --reserve-vram 1.2
+```
+
+## 캐릭터 작업창
+
+```powershell
+python tools/character/studio.py --job jobs/cat --project C:/Games/Test --assetcook C:/bin/assetcook.exe
+```
+
+Tk를 포함한 Python 환경에서 실행한다. 캐릭터마다 별도 작업 폴더를 쓴다. 원화를 열거나 설명을 입력하고 새 원화를 생성한다. 수정 요청을 입력한 뒤 피드백 반영을 누른다. 확정하면 4면도를 만들고, 필요하면 머리나 손을 확대 생성한다. 이미 준비한 4면도는 바로 열 수 있다. 품질을 고른 뒤 3D 생성을 승인한다. 미리보기를 확인하고 등록을 승인한다. 창을 다시 열면 design.json에서 이전 입력 경로를 복원한다. 새 원화를 선택하면 이전 4면도와 상세도 선택을 해제한다. 등록 대상은 마지막으로 성공한 모델이다.
+
+## 원화와 피드백
+
+이미 승인한 가로형 4면 PNG가 있으면 바로 build로 진행한다. concept, turnaround, detail만 OpenAI API에 프롬프트 및 지정한 원본을 전송한다. OPENAI_API_KEY와 이미지 API 사용 권한이 필요하고 요금이 발생할 수 있다. 새 결과 경로를 사용해 이전 승인본을 보존한다.
+
+```powershell
+$tool = 'tools/character/pipeline.py'
+python $tool concept --prompt '민트색 우주 택배 고양이, 주황색 우주복' --output cat.png
+python $tool concept --reference cat.png --prompt '배낭을 파란색으로 변경' --output cat2.png
+python $tool turnaround --reference cat2.png --approve --output views.png
+```
+
+## 로컬 생성과 등록
+
+정면, 왼쪽을 보는 옆면, 후면, 오른쪽을 보는 옆면 순서의 동일 폭 4칸을 사용한다. 동일 A 자세와 키, 소품 위치와 투명 배경을 확인한다. 캐릭터가 칸 경계를 넘으면 원화를 다시 준비한다.
+
+```powershell
+python $tool build --sheet views.png --approve --job jobs/cat --rig
+python $tool publish --job jobs/cat --approve --project C:/Games/Test --assetcook C:/bin/assetcook.exe
+python -m unittest discover -s tools/character
+```
+
+- 기본 형상 1024, 텍스처 1024, 목표 삼각형 60000개다. --texture 0은 무재질 검증용이고 --resolution 1536은 더 많은 GPU 메모리를 사용한다.
+- --head-sheet로 목을 포함한 고해상도 머리 4면 원화를 추가할 수 있다. 전신과 순차 생성하고 목에서 겹치는 두 메시로 정렬한다. 봉합이나 리토폴로지, 애니메이션 클립은 별도 작업이다. --rig는 A 자세 기반 초기 골격을 추정하므로 관절과 가중치를 검토한다.
+- job 아래에 원본 GLB, workflow.json, history.json을 보관한다. 동일 조건으로 재시작하면 대기 중인 작업을 조회하거나 성공한 원본을 재사용한다. 서버 재시작 등으로 대기 ID가 사라졌을 때만 --retry를 사용한다. 클라이언트를 닫아도 GPU 작업은 계속된다. 같은 job에는 한 번에 한 프로세스만 쓴다.
+- preview.png와 model.glb를 확인한 후 publish를 실행한다. 프로젝트의 assets/generated에 내용 기반 경로로 저장하고 assetcook을 호출한다. 프로젝트 설정의 render.style이 maha.render.toon이면 사용하는 재질별 .variants.json을 생성한다. 동일 GLB를 다시 등록하면 기존 UUID를 유지한다. 출력 asset_id로 에셋을 찾는다. 장면에 배치하거나 프리팹으로 저장하는 단계는 별도다.
+
+## 품질 프리셋
+
+| 품질 | 전신 기준 메시 이후 추가로 생성하는 부위 |
+| --- | --- |
+| fast | 없음. CLI 기본값 |
+| standard | 머리 |
+| high | 머리, 상체와 의상, 하체 |
+| ultra | high와 손. 별도 헤어 원화를 제공하면 헤어도 추가 |
+
+```powershell
+python $tool detail --reference views.png --part head --approve --output head.png
+python $tool build --sheet views.png --quality high --head-sheet head.png --approve --rig --job jobs/cat
+python $tool detail --reference views.png --part hands --approve --output glove.png
+python $tool build --sheet views.png --quality ultra --head-sheet head.png --hands-sheet glove.png --approve --rig --job jobs/cat
+```
+
+- 부위 생성은 투명 전신 4면도가 필요하다. 목과 허리 높이를 찾고 머리·상체·하체를 자동으로 자른다. 자동 분할은 원화 해상도를 유지한다. 세부 묘사를 새로 그리려면 detail과 --head-sheet, --upper-sheet, --lower-sheet를 쓴다. 별도 원본은 job/sheets 밖에 보관한다.
+- ultra의 손은 손목이 위로 향하는 한 손 4면도가 필요하다. 좌우 대칭으로 복제한다. 헤어는 --hair-sheet로 선택한다. 모자나 머리카락이 이미 포함된 머리에 추가하면 겹칠 수 있다.
+- 텍스처를 구운 Pixal 원본 중 1만 삼각형 이상이고 정점 수가 삼각형 수의 90%를 초과하면 UV가 지나치게 갈라졌다고 추정한다. 이때 해당 부위만 다른 시드로 한 번 재시도한다. 두 번째도 실패하면 이전 모델을 보존하고 중단한다. 원화를 검토한 뒤 CLI에서 --hands-seed 1234 또는 --lower-seed 1234처럼 해당 부위의 시드만 변경해 재개할 수 있다. 이 기준은 경험값이라 미리보기 검토가 필요하다. build.json의 piece_seeds에서 실제 사용한 시드를 확인한다.
+- Blender는 전신의 부위별 범위에 맞춰 메시를 정렬하고 UV를 유지한다. 감량 후 접합부에 교차하는 삼각형이 없으면 중단한다. 정적 교차 검사로 동작 중의 틈이나 관통을 판정할 수는 없다. build.json에서 실제 삼각형 수와 사용한 원본을 확인한다.
+- 툰 프로젝트는 settings.toon 아래 ambient, shadow_strength, softness, face_fill을 0~1로 설정할 수 있다. 기본값은 각각 0.40, 0.85, 0.045, 0.75다. light_direction은 광원을 향하는 3차원 방향, light_lux는 0~1e9다. 기존 GLB는 새 assetcook으로 다시 등록해야 Head 메시 또는 관절 가중치에 따라 얼굴 보정이 적용된다.
+
+## 재현 검증
+
+1. 4면도 두 장으로 서로 다른 job을 생성한다. 원본 메시와 PNG 재질, 미리보기, 리깅을 선택했다면 스킨을 확인한다.
+2. 테스트 프로젝트에서 첫 캐릭터, 두 번째 캐릭터, 첫 캐릭터 순으로 publish한다. 첫 번째와 세 번째 응답의 asset_id가 같고 cache_hit가 true인지 확인한다.
+3. 툰 프로젝트에서 두 에셋을 참조하는 장면을 검사한다. 생성된 재질에는 얼굴의 밝은 색상을 보존하도록 명암 임계값 0.02와 0.16을 사용한다. 기존에 편집한 재질 파일은 보존한다.
+4. MachStudio와 CLI 목록에서 같은 UUID와 경로를 확인하고 정면·측면을 촬영한다. 모델을 불러오는 첫 프레임과 정상 실행 성능은 따로 측정한다.

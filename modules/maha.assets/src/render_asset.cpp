@@ -201,6 +201,7 @@ std::vector<RenderPart> select_parts(const Json& cooked, std::span<const MeshSpa
         }
     }
 
+    geometry.node_head_masks.resize(nodes.size());
     std::vector<bool> visited(nodes.size());
     std::vector<std::pair<std::size_t, kernel::Mat4>> pending;
     for (const auto root : visible_roots) pending.emplace_back(root, kernel::Mat4::identity());
@@ -222,6 +223,12 @@ std::vector<RenderPart> select_parts(const Json& cooked, std::span<const MeshSpa
         const auto range = meshes[index_of(node.at("mesh"), meshes.size(), "nodes/mesh")];
         std::optional<std::size_t> skin;
         if (node.contains("skin")) skin = index_of(node.at("skin"), skins.size(), "nodes/skin");
+        auto& head = geometry.node_head_masks[index];
+        head.whole_mesh = node.value("head_mesh", false);
+        if (skin && node.contains("head_joint")) {
+            head.joint = static_cast<std::uint32_t>(index_of(node.at("head_joint"),
+                array_at(skins[*skin], "joints").size(), "nodes/head_joint"));
+        }
         for (auto primitive = range.first; primitive < range.end; ++primitive) {
             if (skin && !geometry.primitives[primitive].skinned) invalid("nodes/skin", "Skinned node has no primitive influences");
             parts.push_back({skin ? primitive : rigid_primitive(primitive), index, world, skin});

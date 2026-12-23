@@ -12,6 +12,7 @@
 #include "engine/modules/resolver.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <map>
 
@@ -70,6 +71,47 @@ void Draft::change(const fs::path& root, const modules::Catalog& catalog, const 
         label = "프로젝트 데이터 변경  /  " + id;
         return;
     }
+    if (command.at("op") == "toon_settings") {
+        if (project.at("bindings").value("render.style", "") != "maha.render.toon")
+            throw ValidationError("E_RENDER_STYLE", "/bindings/render.style", "툰 조명은 툰 렌더링에서만 편집할 수 있습니다.");
+        const auto field = command.at("field").get<std::string>();
+        const auto& value = command.at("value");
+        const auto scalar = [&] {
+            if (!value.is_number() || !std::isfinite(value.get<double>()) ||
+                value.get<double>() < 0 || value.get<double>() > 1)
+                throw ValidationError("E_RENDER_TOON_SETTINGS", "/settings/toon/" + field, "값은 0에서 1 사이여야 합니다.");
+        };
+        auto& settings = project["settings"]["toon"];
+        if (field == "light_direction") {
+            if (!value.is_array() || value.size() != 3 ||
+                !std::ranges::all_of(value, [](const Json& n) { return n.is_number() && std::isfinite(n.get<double>()); }) ||
+                std::hypot(value[0].get<double>(), value[1].get<double>(), value[2].get<double>()) < 1e-9)
+                throw ValidationError("E_RENDER_TOON_SETTINGS", "/settings/toon/light_direction",
+                    "광원 방향에는 0이 아닌 유한한 세 숫자가 필요합니다.");
+        } else if (field == "light_lux") {
+            if (!value.is_number() || !std::isfinite(value.get<double>()) ||
+                value.get<double>() < 0 || value.get<double>() > 1e9)
+                throw ValidationError("E_RENDER_TOON_SETTINGS", "/settings/toon/light_lux", "조도는 0에서 1e9 사이여야 합니다.");
+        } else if (field == "exposure_ev") {
+            if (!value.is_number() || !std::isfinite(value.get<double>()) ||
+                value.get<double>() < -24 || value.get<double>() > 24)
+                throw ValidationError("E_RENDER_TOON_SETTINGS", "/settings/toon/exposure_ev", "노출은 -24에서 24 EV 사이여야 합니다.");
+        } else if (field == "outline_color") {
+            if (!value.is_array() || value.size() != 3 ||
+                !std::ranges::all_of(value, [](const Json& n) {
+                    return n.is_number() && std::isfinite(n.get<double>()) && n.get<double>() >= 0 && n.get<double>() <= 1;
+                }))
+                throw ValidationError("E_RENDER_TOON_SETTINGS", "/settings/toon/outline_color",
+                    "외곽선 색상은 0에서 1 사이의 RGB 세 값이어야 합니다.");
+        } else if (field == "ambient" || field == "shadow_strength" || field == "softness" || field == "face_fill") {
+            scalar();
+        } else {
+            throw ValidationError("E_ARGUMENT", "/field", "지원하지 않는 툰 조명 설정입니다.");
+        }
+        settings[field] = value;
+        label = "툰 조명  /  " + field;
+        return;
+    }
     if (command.at("op") == "profile") {
         if (command.contains("preset")) {
             const auto preset = command.at("preset").get<std::string>();
@@ -96,6 +138,28 @@ void Draft::change(const fs::path& root, const modules::Catalog& catalog, const 
         return;
     }
     const auto field = command.at("field").get<std::string>();
+    if (field == "create_asset") {
+        const auto& value = command.at("value");
+        if (!value.is_object() || value.size() != 2 || !value.contains("asset_id") || !value.contains("translation") ||
+            !value.at("asset_id").is_string() || !value.at("translation").is_array() ||
+            value.at("translation").size() != 3 ||
+            !std::ranges::all_of(value.at("translation"), [](const Json& n) {
+                return n.is_number() && std::isfinite(n.get<double>());
+            }))
+            throw ValidationError("E_ARGUMENT", "/value", "캐릭터 에셋과 위치를 확인하세요.");
+        const auto asset_id = value.at("asset_id").get<std::string>();
+        const auto assets = commands::list_assets(root).at("assets");
+        if (std::ranges::none_of(assets, [&](const Json& asset) { return asset.at("asset_id") == asset_id; }))
+            throw ValidationError("E_ASSET_STALE", "/value/asset_id", "프로젝트에 등록된 에셋이 아닙니다.");
+        const auto id = kernel::Uuid::generate().str();
+        const Json transform{{"translation", value.at("translation")}, {"rotation", {0,0,0,1}}, {"scale", {1,1,1}}};
+        const Json mesh{{"asset_id", asset_id}, {"color", {1,1,1,1}}};
+        scene["entities"].push_back({{"id", id}, {"parent", nullptr}, {"name", "Character"},
+            {"components", {{"transform", transform}, {"mesh_renderer", mesh}}}});
+        selected = id;
+        label = "캐릭터 배치";
+        return;
+    }
     const auto id = field == "create" ? kernel::Uuid::generate().str() : command.at("entity").get<std::string>();
     const Json value = field == "duplicate" ? Json(kernel::Uuid::generate().str()) : command.at("value");
     const auto* before = find_entity(scene, id);
