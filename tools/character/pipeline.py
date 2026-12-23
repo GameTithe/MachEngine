@@ -151,7 +151,7 @@ def create_mesh(args, sheet, directory):
     base = f"http://127.0.0.1:{args.port}/api"
     record = job/"queued.json"
     if args.retry and record.exists():
-        record.unlink()
+        record.unlink(missing_ok=True)
     if not record.exists():
         for name, data in zip(names, frames):
             reply = checked(requests.post(base+"/upload/image", timeout=60,
@@ -170,14 +170,14 @@ def create_mesh(args, sheet, directory):
         if item:
             save(job/"history.json", item)
             if item["status"]["status_str"] != "success":
-                record.unlink()
+                record.unlink(missing_ok=True)
                 raise RuntimeError(f"ComfyUI generation failed, inspect {job/'history.json'}")
             ref = item["outputs"][EXPORT]["3d"][0]
             reply = requests.get(base+"/view", params=ref, timeout=120)
             reply.raise_for_status()
             check_glb(reply.content)
             write(raw, reply.content)
-            record.unlink()
+            record.unlink(missing_ok=True)
             return raw
         time.sleep(2)
     raise TimeoutError(f"Job {prompt_id} pending, rerun to resume, see {record}")
@@ -224,14 +224,42 @@ def plan(args, job):
     return mode, cuts, {k: sheets[k] or directory/(k+".png") for k in expected}
 
 
+def fragmented(path):
+    # Closed Pixal surfaces normally have ~0.5 vertices per triangle before UV splits.
+    # Excess UV islands signal a noisy reconstruction. This is a heuristic, not a
+    # general glTF validity check. Apply it only to the local baked Pixal output.
+    doc = check_glb(path.read_bytes())
+    accessors = doc["accessors"]
+    for mesh in doc["meshes"]:
+        for p in mesh["primitives"]:
+            if "TEXCOORD_0" not in p["attributes"] or "indices" not in p:
+                continue
+            triangles = accessors[p["indices"]]["count"] // 3
+            vertices = accessors[p["attributes"]["POSITION"]]["count"]
+            if triangles >= 10000 and vertices > triangles * 0.9:
+                return True
+    return False
+
+
+def checked_piece(args, name, sheet, job):
+    for seed in (args.seed, (args.seed + 41) % (2**32)):
+        options = argparse.Namespace(**vars(args))
+        options.seed = seed
+        path = create_mesh(options, sheet, job)
+        if not fragmented(path):
+            return path, seed
+        print(f"Excess UV fragmentation on {name}, seed {seed}", flush=True)
+    raise ValueError(f"Review {name} sheet before rebuilding. Previous model preserved.")
+
+
 def make(args):
     job = args.job.resolve()
     job.mkdir(parents=True, exist_ok=True)
     mode, cuts, sheets = plan(args, job)
-    pieces = {}
+    pieces, seeds = {}, {}
     for name, sheet in {"body": args.sheet, **sheets}.items():
         print(f"Generating {name}", flush=True)
-        pieces[name] = create_mesh(args, sheet, job)
+        pieces[name], seeds[name] = checked_piece(args, name, sheet, job)
         save(job/"progress.json", {k: str(v.relative_to(job)) for k, v in pieces.items()})
     source = pieces.pop("body")
     head = pieces.get("head")
@@ -258,7 +286,7 @@ def make(args):
     save(job/"build.json", dict(source=str(source.relative_to(job)),
          head=str(head.relative_to(job)) if head else None, rig=args.rig,
          triangle_count=triangle_count, quality=mode, cuts=cuts, pieces={k: str(v.relative_to(job)) for k,v in pieces.items()},
-         triangles=args.triangles, seed=args.seed, texture=args.texture,
+         triangles=args.triangles, seed=args.seed, piece_seeds=seeds, texture=args.texture,
          resolution=args.resolution, model="Pixal3D Multiview INT8"))
     print(job/"model.glb", flush=True)
 

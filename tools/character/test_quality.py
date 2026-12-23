@@ -3,13 +3,15 @@ import contextlib
 import io
 from pathlib import Path
 import sys
+import json
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from PIL import Image
 
-from pipeline import PARTS, main, plan, verify_export
+from pipeline import checked_piece, PARTS, main, plan, verify_export
 
 
 class QualityTests(unittest.TestCase):
@@ -59,6 +61,24 @@ class QualityTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as error:
                     main()
                 self.assertEqual(error.exception.code, 2)
+
+    def test_retry_only_fragmented_piece(self):
+        def source(vertices):
+            doc = dict(meshes=[dict(primitives=[dict(indices=0, attributes={"POSITION": 1, "TEXCOORD_0": 2})])],
+                       accessors=[dict(count=300000), dict(count=vertices), dict(count=vertices)])
+            data = json.dumps(doc).encode()
+            path = self.job/f"{vertices}.glb"
+            path.write_bytes(struct.pack("<4sIII4s", b"glTF", 2, 20+len(data), len(data), b"JSON")+data)
+            return path
+        self.args.seed = 42
+        bad, good = source(98000), source(65000)
+        with patch("pipeline.create_mesh", side_effect=[bad, good]) as create, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(checked_piece(self.args, "lower", self.args.sheet, self.job), (good, 83))
+            self.assertEqual([call.args[0].seed for call in create.call_args_list], [42, 83])
+            self.assertEqual(self.args.seed, 42)
+        with patch("pipeline.create_mesh", return_value=bad), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(ValueError):
+                checked_piece(self.args, "lower", self.args.sheet, self.job)
 
     def test_reject_partial_rig(self):
         doc = dict(meshes=[dict(primitives=[dict(indices=0, attributes={"JOINTS_0": 1, "WEIGHTS_0": 2})])],
