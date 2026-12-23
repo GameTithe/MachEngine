@@ -14,6 +14,7 @@ const screenshot = {
     data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Xzf0AAAAASUVORK5CYII=",
 };
 const accepted = { status: "accepted", job: "7", revision: state.revision, context: "session-24" };
+const job = { id: accepted.job, status: "running", cancellable: true };
 const action = { ...guard(state), command: { op: "save" } };
 const stale = { code: "E_STALE_CONTEXT", message: "문맥이 변경되었습니다." };
 
@@ -33,7 +34,7 @@ async function pipe(t: TestContext, custom?: (socket: Socket, request: Request) 
             const request = JSON.parse(line) as Request;
             requests.push(request);
             if (custom) return custom(socket, request);
-            const result = { state, commands, screenshot, action: accepted }[request.op];
+            const result = { state, commands, screenshot, job, action: accepted }[request.op];
             const reply = request.op === "action" && request.expected_context !== state.context
                 ? { ok: false, error: stale } : { ok: true, result };
             socket.end(JSON.stringify(reply) + "\n");
@@ -55,6 +56,18 @@ test("one local session per client, with no remote hosts or arbitrary pipe paths
         assert.throws(() => editor(id), { code: "E_ARGUMENT" });
     }
     await assert.rejects(editor(randomUUID())({ op: "state" }), { code: "E_STUDIO_UNAVAILABLE" });
+});
+
+test("job queries bind a reply to the requested operation and validate its lifecycle", async t => {
+    const { id, requests } = await pipe(t);
+    const studio = editor(id);
+    assert.deepEqual(await studio({ op: "job", id: job.id }), job);
+    await assert.rejects(studio({ op: "job", id: "different" }), { code: "E_PROTOCOL" });
+    assert.equal(requests.length, 2);
+    for (const data of [{ status: "unknown" }, { status: "cancelled" }, { cancellable: "yes" }]) {
+        const malformed = await pipe(t, socket => socket.end(JSON.stringify({ ok: true, result: { ...job, ...data } }) + "\n"));
+        await assert.rejects(editor(malformed.id)({ op: "job", id: job.id }), { code: "E_PROTOCOL" });
+    }
 });
 
 test("the pipe reader assembles UTF-8 split mid-character", async t => {

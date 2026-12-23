@@ -18,7 +18,8 @@ export function utf8(input: Buffer): string {
     return new TextDecoder("utf-8", { fatal: true }).decode(input);
 }
 
-function reply(bytes: Buffer, op: Request["op"]): RecordValue {
+function reply(bytes: Buffer, request: Request): RecordValue {
+    const { op } = request;
     const invalid = new AgentError("E_PROTOCOL", "Unexpected MachStudio " + op + " response");
     let message: unknown;
     try {
@@ -36,8 +37,9 @@ function reply(bytes: Buffer, op: Request["op"]): RecordValue {
     if (op === "state" || op === "action") guard(result);
     if (op === "action" && result.status !== "accepted" && result.status !== "succeeded") throw invalid;
     if (op === "commands" && !Array.isArray(result.commands)) throw invalid;
-    if (op === "job" && (typeof result.id !== "string" || typeof result.status !== "string" ||
-        typeof result.cancellable !== "boolean")) throw invalid;
+    if (op === "job" && (result.id !== request.id || typeof result.status !== "string" ||
+        !["running", "cancelling", "cancelled", "failed", "succeeded"].includes(result.status) ||
+        typeof result.cancellable !== "boolean" || (result.status !== "running" && result.cancellable))) throw invalid;
     if (op === "screenshot") {
         const { mimeType, data } = result;
         if (mimeType !== "image/png" || typeof data !== "string" || !data.startsWith("iVBORw0KGgo")
@@ -92,7 +94,7 @@ export function editor(id: string | undefined, timeoutMs = 15_000): Studio {
                     return;
                 }
                 try {
-                    resolve(reply(Buffer.concat(chunks, size), request.op));
+                    resolve(reply(Buffer.concat(chunks, size), request));
                     settled = true;
                     socket.destroy();
                 } catch (error) {
