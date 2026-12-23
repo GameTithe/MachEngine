@@ -48,7 +48,8 @@ bool empty_or_missing(const fs::path& directory)
 class StagedProject {
 public:
     explicit StagedProject(const fs::path& parent)
-        : path_(parent / (".maha-create-" + kernel::Uuid::generate().str()))
+        // Leave room for nested asset staging paths on Win32. Directory creation is exclusive.
+        : path_(parent / (".maha-create-" + kernel::Uuid::generate().str().substr(0, 13)))
     {
         if (!fs::create_directory(path_)) {
             throw ValidationError("E_PROJECT_CREATE", utf8_path(path_), "Cannot reserve project staging directory");

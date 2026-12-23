@@ -13,6 +13,10 @@
 #include <iterator>
 #include <set>
 
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <Windows.h>
+
 namespace maha::commands {
 namespace fs = std::filesystem;
 namespace {
@@ -32,7 +36,18 @@ fs::path snapshot_path(const fs::path& root, const std::string& hash)
     if (hash.size() != 64 || hash.find_first_not_of("0123456789abcdef") != std::string::npos) {
         throw ValidationError("E_SCENE_HASH", "/settings/scene_snapshot", "Invalid scene content hash");
     }
-    return root / "scenes" / (hash + ".scene.json");
+    const auto directory = root / "scenes";
+    const auto path = directory / (hash + ".scene.json");
+    for (const auto* entry : {&directory, &path}) {
+        const auto flags = GetFileAttributesW(entry->c_str());
+        if (flags == INVALID_FILE_ATTRIBUTES) {
+            const auto error = GetLastError();
+            if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) continue;
+        } else if (!(flags & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                   bool(flags & FILE_ATTRIBUTE_DIRECTORY) == (entry == &directory)) continue;
+        throw ValidationError("E_SCENE_IO", "/scene", "Expected a local scene snapshot inside the project");
+    }
+    return path;
 }
 
 template<class T>
@@ -240,7 +255,8 @@ Json plan_draft(const fs::path& root, const modules::Catalog& catalog, const Pro
         const auto hash = modules::sha256(bytes);
         const auto path = snapshot_path(root, hash);
         fs::create_directories(path.parent_path());
-        if (!fs::exists(path)) modules::replace_file_atomically(path, bytes);
+        if (!fs::exists(path)) modules::create_file_atomically(path, bytes);
+        else if (digest(path) != hash) throw ValidationError("E_SCENE_HASH", "/scene", "Conflicting scene snapshot");
         candidate["settings"]["scene_snapshot"] = {{"source_sha256", source_hash}, {"sha256", hash}};
     }
     auto plan = plan_change(root, candidate, catalog, &base);

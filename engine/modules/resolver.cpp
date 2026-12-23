@@ -470,7 +470,7 @@ std::string sha256(std::string_view bytes)
     return hash.finish();
 }
 
-void replace_file_atomically(const std::filesystem::path& path, std::string_view remaining)
+static void write_atomically(const std::filesystem::path& path, std::string_view remaining, DWORD flags)
 {
     static std::atomic_uint64_t sequence{0};
     auto temporary = path;
@@ -505,8 +505,8 @@ void replace_file_atomically(const std::filesystem::path& path, std::string_view
         }
         CloseHandle(file);
         file = INVALID_HANDLE_VALUE;
-        if (!MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            file_error(path, "Replacing file", GetLastError());
+        if (!MoveFileExW(temporary.c_str(), path.c_str(), flags | MOVEFILE_WRITE_THROUGH)) {
+            file_error(path, "Publishing file", GetLastError());
         }
     } catch (...) {
         if (file != INVALID_HANDLE_VALUE) {
@@ -515,6 +515,16 @@ void replace_file_atomically(const std::filesystem::path& path, std::string_view
         DeleteFileW(temporary.c_str());
         throw;
     }
+}
+
+void replace_file_atomically(const std::filesystem::path& path, std::string_view bytes)
+{
+    write_atomically(path, bytes, MOVEFILE_REPLACE_EXISTING);
+}
+
+void create_file_atomically(const std::filesystem::path& path, std::string_view bytes)
+{
+    write_atomically(path, bytes, 0);
 }
 
 void publish_path_no_replace(const std::filesystem::path& source, const std::filesystem::path& destination)

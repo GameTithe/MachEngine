@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const cli = resolve(process.argv[2]);
@@ -70,6 +70,12 @@ fail(true, ...edit(mesh, 'translation', [0,1]));
 fail('E_ENTITY_NAME', ...edit(mesh, 'name', '  '));
 fail('E_ENTITY_NAME', ...edit(mesh, 'name', 'a'.repeat(81)));
 fail('E_ENTITY_NAME', ...edit(mesh, 'name', 'a\nb'));
+const outside = join(root, 'outside');
+mkdirSync(outside);
+symlinkSync(outside, file('scenes'), 'junction');
+fail('E_SCENE_IO', ...edit(mesh, 'name', 'redirected'));
+assert.deepEqual(readdirSync(outside), []);
+unlinkSync(file('scenes'));
 const renamed = json(pathOf(command(...edit(mesh, 'name', '푸른 벽'))));
 assert.equal(entity(renamed, mesh).name, '푸른 벽');
 const actor = original.settings.combat.actors[0].id;
@@ -88,6 +94,8 @@ fail('E_PLAN_EXISTS', ...edit(cube, 'create', [0,0,0]), '--output-plan', preview
 assert.deepEqual(create, json(preview));
 const bytes = readFileSync(pathOf(create));
 writeFileSync(pathOf(create), '{}');
+fail('E_SCENE_HASH', ...edit(cube, 'create', [1,2,3]));
+assert.equal(readFileSync(pathOf(create), 'utf8'), '{}');
 fail('E_SCENE_HASH', 'change', 'apply', '--plan', preview, '--request-id', 'corrupt');
 writeFileSync(pathOf(create), bytes);
 assert.equal(digest(source), initialHash);
