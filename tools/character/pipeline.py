@@ -143,6 +143,14 @@ def checked(response):
     return response.json()
 
 
+def server_has_job(base, prompt_id):
+    # Query the queue first so a job completing during recovery is found in history.
+    queue = checked(requests.get(base + "/queue", timeout=30))
+    if any(entry[1] == prompt_id for key in ("queue_running", "queue_pending") for entry in queue[key]):
+        return True
+    return prompt_id in checked(requests.get(base + "/history/" + prompt_id, timeout=30))
+
+
 def create_mesh(args, sheet, directory):
     frames, opaque = views(sheet)
     names = ["mach_" + hashlib.sha256(f).hexdigest()+".png" for f in frames]
@@ -157,7 +165,9 @@ def create_mesh(args, sheet, directory):
     base = f"http://127.0.0.1:{args.port}/api"
     record = job/"queued.json"
     if args.retry and record.exists():
-        record.unlink(missing_ok=True)
+        if not getattr(args, "auto_runtime", False) or not server_has_job(
+                base, json.loads(record.read_text())["prompt_id"]):
+            record.unlink(missing_ok=True)
     if not record.exists():
         for name, data in zip(names, frames):
             reply = checked(requests.post(base+"/upload/image", timeout=60,
@@ -265,7 +275,13 @@ def checked_piece(args, name, sheet, job):
 def make(args):
     job = args.job.resolve()
     job.mkdir(parents=True, exist_ok=True)
-    mode, cuts, sheets = plan(args, job)
+    try:
+        mode, cuts, sheets = plan(args, job)
+    except ValueError:
+        # An invalid generated sheet cannot be reused on the next queue retry.
+        if getattr(args, "auto_runtime", False) and args.sheet.resolve() == job / "sheet.png":
+            args.sheet.rename(job / f"rejected-{time.time_ns()}.png")
+        raise
     pieces, seeds = {}, {}
     for name, sheet in {"body": args.sheet, **sheets}.items():
         print(f"Generating {name}", flush=True)
@@ -355,6 +371,7 @@ def main():
             image.add_argument("--part", required=True, choices=PARTS)
     build = sub.add_parser("build")
     build.set_defaults(run=make)
+    build.add_argument("--auto-runtime", action="store_true")
     build.add_argument("--sheet", type=Path, required=True)
     for name in PARTS:
         build.add_argument("--"+name+"-sheet", type=Path)
@@ -388,7 +405,14 @@ def main():
                         "horizontal row, no frames or text. Front, profile facing left, back, "
                         "profile facing right. Match the approved design, scale and pose, "
                         "flat lighting, no shadows. Show only the requested part.")
-    args.run(args)
+    if args.run is make:
+        from contextlib import nullcontext
+        from local_runtime import ensure_runtime, modeling_slot
+        runtime = ensure_runtime() if args.auto_runtime else nullcontext(args.blender)
+        with modeling_slot(), runtime as args.blender:
+            args.run(args)
+    else:
+        args.run(args)
 
 
 if __name__ == "__main__":
