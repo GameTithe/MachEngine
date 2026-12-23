@@ -39,6 +39,32 @@ kernel::Result<contracts::RenderSceneLighting> configure(const nlohmann::json& p
                 }
                 lighting.outline_color[i] = static_cast<float>(channel);
             }
+        } else if (name == "light_direction") {
+            if (!value.is_array() || value.size() != 3 || !value[0].is_number()
+                || !value[1].is_number() || !value[2].is_number()) {
+                return invalid("/settings/toon/light_direction", "Expected three numbers pointing toward the light");
+            }
+            const auto x = value[0].get<double>();
+            const auto y = value[1].get<double>();
+            const auto z = value[2].get<double>();
+            const auto length = std::hypot(x, y, z);
+            if (!std::isfinite(length) || length < 1e-9) {
+                return invalid("/settings/toon/light_direction", "Expected a finite nonzero light direction");
+            }
+            lighting.light_direction = {x / length, y / length, z / length};
+        } else if (name == "light_lux") {
+            if (!value.is_number() || !(value.get<double>() >= 0 && value.get<double>() <= 1e9)) {
+                return invalid("/settings/toon/light_lux", "Expected illuminance in [0, 1e9]");
+            }
+            lighting.light_lux = value.get<float>();
+        } else if (name == "ambient" || name == "shadow_strength" || name == "softness" || name == "face_fill") {
+            if (!value.is_number() || !(value.get<double>() >= 0 && value.get<double>() <= 1)) {
+                return invalid("/settings/toon/" + name, "Expected a value in [0, 1]");
+            }
+            if (name == "ambient") lighting.toon_ambient = value.get<float>();
+            else if (name == "shadow_strength") lighting.toon_shadow_strength = value.get<float>();
+            else if (name == "softness") lighting.toon_softness = value.get<float>();
+            else lighting.toon_face_fill = value.get<float>();
         } else if (name == "exposure_ev") {
             if (!value.is_number()) return invalid("/settings/toon/exposure_ev", "Expected numeric exposure");
             const auto exposure = value.get<double>();

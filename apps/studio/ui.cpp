@@ -400,7 +400,8 @@ void Editor::dockspace()
         ImGui::DockBuilderDockWindow(panel("hierarchy").title, left);
         ImGui::DockBuilderDockWindow(panel("inspector").title, right);
         ImGui::DockBuilderDockWindow(panel("assistant").title, ai);
-        for (auto tab : {"assets","modules","script","console","history"}) ImGui::DockBuilderDockWindow(panel(tab).title, lower);
+        for (auto tab : {"assets","modules","script","console","history","character"})
+            ImGui::DockBuilderDockWindow(panel(tab).title, lower);
         ImGui::DockBuilderFinish(id);
         reset_layout_ = false;
     }
@@ -515,6 +516,7 @@ void Editor::draw()
             if (current_panel_ == "assets") assets();
             if (current_panel_ == "modules") modules_panel();
             if (current_panel_ == "script") script_panel();
+            if (current_panel_ == "character") character_panel();
             if (current_panel_ == "console") console();
             if (current_panel_ == "history") history();
             if (current_panel_ == "assistant") assistant();

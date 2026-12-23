@@ -46,6 +46,8 @@ struct Vertex {
     float4 tangent : TANGENT;
     float2 uv0 : TEXCOORD0;
     float2 uv1 : TEXCOORD1;
+    uint4 joints : BLENDINDICES;
+    float4 weights : BLENDWEIGHT;
     float4 color : COLOR0;
 };
 
@@ -57,6 +59,7 @@ struct Pixel {
     float2 uv1 : TEXCOORD1;
     float4 shadow : TEXCOORD2;
     float3 world_position : TEXCOORD3;
+    float face : TEXCOORD4;
     float4 color : COLOR0;
 };
 
@@ -70,6 +73,13 @@ Pixel geometry_vertex(Vertex input) {
     result.tangent = float4(mul(float4(input.tangent.xyz, 0), object_to_world).xyz, input.tangent.w * surface.w);
     result.uv0 = input.uv0;
     result.uv1 = input.uv1;
+    // Negative selects a split head mesh, positive selects a one-based palette entry.
+    float head = object_and_style.w;
+    result.face = head < 0 ? 1 : 0;
+    if (head > 0) {
+        [unroll] for (uint i = 0; i < 4; ++i)
+            if (input.joints[i] + 1 == (uint)head) result.face += input.weights[i];
+    }
     result.color = input.color;
     return result;
 }
@@ -121,6 +131,7 @@ struct SurfaceInfo {
     float metallic;
     float occlusion;
     float shadow;
+    float face;
 };
 
 // MAHA_SURFACE_START
@@ -163,7 +174,7 @@ SceneOutput geometry_pixel(Pixel input, bool front : SV_IsFrontFace) {
     float occlusion = has_map(4) ? lerp(1, occlusion_map.Sample(occlusion_sampler,
         uv(material_flags.w, input.uv0, input.uv1)).r, auxiliary.x) : 1;
     float visibility = material_flags.z == 0 ? 1 : shadow_visibility(input.shadow);
-    SurfaceInfo info = {color.rgb, normal, emission, input.world_position, roughness, metallic, occlusion, visibility};
+    SurfaceInfo info = {color.rgb, normal, emission, input.world_position, roughness, metallic, occlusion, visibility, saturate(input.face)};
     SceneOutput result;
     result.hdr = float4(shade_surface(info), color.a);
     result.normal = float4(normal, 1);

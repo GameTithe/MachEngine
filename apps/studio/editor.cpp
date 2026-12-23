@@ -1,3 +1,9 @@
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "editor.hpp"
 
 #include "engine/commands/launch.hpp"
@@ -9,6 +15,7 @@
 #include "engine/kernel/kernel.hpp"
 #include "engine/modules/resolver.hpp"
 
+#include <windows.h>
 #include <algorithm>
 #include <atomic>
 #include <format>
@@ -59,6 +66,7 @@ Json command_list()
         {"asset_settings", "Show or hide import settings by asset_id and visible"},
         {"asset_reimport", "Reimport asset_id with expected_key. Optional project-relative source and variants, style and target"},
         {"prefab", "Create, instantiate, reapply, detach or revert by entity UUID. Use apply_override or revert with a field in value"},
+        {"toon_settings", "Edit a validated Toon lighting setting as an undoable draft change"},
         {"create_project", "Create in this workspace with name, action preset, windows-x64 target, fields and request_id UUID"},
         {"cancel_job", "Cancel by id before publishing a project or switching Game sessions"},
         {"profile", "Set preset or fields from parameters. Legacy damage and movement_speed are accepted"},
@@ -122,12 +130,13 @@ void validate_shape(const Json& command)
         else exact({"entity", "action"});
     } else if (op == "scene") {
         const auto field = command.at("field").get<std::string>();
-        require(field == "create" || field == "duplicate" || field == "parent" || field == "translation" ||
+        require(field == "create" || field == "create_asset" || field == "duplicate" || field == "parent" || field == "translation" ||
                 field == "rotation" || field == "scale" || field == "name" || field == "delete" || field == "color");
-        if (field == "create") exact({"field", "value"});
+        if (field == "create" || field == "create_asset") exact({"field", "value"});
         else if (field == "duplicate") exact({"field", "entity"});
         else exact({"entity", "field", "value"});
-    } else if (op == "select" || op == "focus") exact({"entity"});
+    } else if (op == "toon_settings") exact({"field", "value"});
+    else if (op == "select" || op == "focus") exact({"entity"});
     else if (op == "panel") exact({"visible", "panel"});
     else if (op == "tool") exact({"tool"});
     else if (op == "grid" || op == "snap") exact({"enabled"});
@@ -206,6 +215,7 @@ Editor::~Editor()
     ask_stop_.request_stop();
     if (gate_) gate_->release("Studio closing");
     play_.stop();
+    if (character_process_) CloseHandle(static_cast<HANDLE>(character_process_));
 }
 
 void Editor::scan_projects()
@@ -571,7 +581,7 @@ void Editor::apply(const Json& command)
                 }
                 next = history.back();
             } else {
-                require(op == "scene" || op == "profile" || op == "prefab");
+                require(op == "scene" || op == "profile" || op == "prefab" || op == "toon_settings");
                 next = draft();
                 next.change(document_.root, catalog_, command);
                 if (next.same_data(draft())) {

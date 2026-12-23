@@ -1,13 +1,22 @@
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "style.hpp"
 #include "engine/commands/prefab.hpp"
 #include <imgui_stdlib.h>
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <numbers>
 #include <set>
 #include <ranges>
+#include <windows.h>
 
 namespace maha::studio {
 using namespace ui;
@@ -80,6 +89,28 @@ std::string lower(std::string str)
 {
     for (auto& c : str) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     return str;
+}
+
+std::wstring quote_argument(std::wstring_view value)
+{
+    std::wstring result{L"\""};
+    std::size_t slashes{};
+    for (const auto ch : value) {
+        if (ch == L'\\') {
+            ++slashes;
+        } else if (ch == L'"') {
+            result.append(slashes * 2 + 1, L'\\');
+            result += ch;
+            slashes = 0;
+        } else {
+            result.append(slashes, L'\\');
+            result += ch;
+            slashes = 0;
+        }
+    }
+    result.append(slashes * 2, L'\\');
+    result += L'"';
+    return result;
 }
 }
 
@@ -703,6 +734,179 @@ void Editor::assets()
         button("asset.modules","프로젝트 설정",Glyph::list,true,{{"op","panel"},{"panel","modules"},{"visible",true}});
     }
     if (split) ImGui::EndChild();
+}
+
+void Editor::character_panel()
+{
+    const auto source = fs::u8path(MAHA_SOURCE_ROOT);
+    const auto job = source / "out" / "character-jobs" /
+        fs::u8path(document_.saved.at("project_id").get<std::string>());
+    const auto log = job / "studio.log";
+    bool launch_error{};
+    const bool running = character_process_ &&
+        WaitForSingleObject(static_cast<HANDLE>(character_process_), 0) == WAIT_TIMEOUT;
+    if (character_process_ && !running) {
+        DWORD code{};
+        GetExitCodeProcess(static_cast<HANDLE>(character_process_), &code);
+        CloseHandle(static_cast<HANDLE>(character_process_));
+        character_process_ = nullptr;
+        character_status_ = std::format("캐릭터 작업창 종료 · 코드 {}", code);
+    }
+
+    strong(theme_, "캐릭터 생성 파이프라인");
+    ImGui::TextWrapped("원화 피드백과 승인, 부위별 품질 생성, 재개 및 미리보기는 기존 tools/character 작업창을 사용합니다.");
+    tint(muted, "작업 폴더   " + utf8(job));
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", utf8(job).c_str());
+    if (dirty_) tint(amber, "캐릭터 등록은 디스크의 프로젝트를 사용합니다. 현재 장면 변경을 먼저 저장하세요.");
+    if (button("character.open", running ? "캐릭터 작업창 실행 중" : "생성 작업창 열기 · 기존 작업 재개",
+        Glyph::sparkle, !running && !closing_ && !dirty_, {}, true)) {
+        const auto script = source / "tools" / "character" / "studio.py";
+        std::array<wchar_t, 32768> executable{};
+        const auto length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+        if (!fs::is_regular_file(script)) {
+            character_status_ = "tools/character/studio.py를 찾을 수 없습니다.";
+            launch_error = true;
+        } else if (length == 0 || length >= static_cast<DWORD>(executable.size())) {
+            character_status_ = std::format("MachStudio 실행 경로를 확인할 수 없습니다 · Win32 {}", GetLastError());
+            launch_error = true;
+        } else if (!fs::is_regular_file(fs::path(executable.data()).parent_path() / "assetcook.exe")) {
+            character_status_ = "assetcook.exe가 없습니다. MachStudio와 assetcook을 함께 빌드하세요.";
+            launch_error = true;
+        } else {
+            const auto assetcook = fs::path(executable.data()).parent_path() / "assetcook.exe";
+            std::wstring command = L"python.exe";
+            const std::array<std::wstring, 7> arguments{script.native(), L"--job", job.native(),
+                    std::wstring(L"--project"), document_.root.native(), std::wstring(L"--assetcook"), assetcook.native()};
+            for (const auto& argument : arguments) {
+                command += L" " + quote_argument(argument);
+            }
+            STARTUPINFOW startup{sizeof(startup)};
+            PROCESS_INFORMATION process{};
+            if (CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                    source.c_str(), &startup, &process)) {
+                CloseHandle(process.hThread);
+                character_process_ = process.hProcess;
+                character_status_ = "캐릭터 작업창을 열었습니다. 종료해도 설계와 진행 로그에서 재개할 수 있습니다.";
+            } else {
+                character_status_ = std::format("python.exe 실행 실패 · Win32 {}", GetLastError());
+                launch_error = true;
+            }
+        }
+    }
+    std::ifstream stream(log, std::ios::binary);
+    if (stream && !launch_error) {
+        stream.seekg(0, std::ios::end);
+        const auto length = stream.tellg();
+        if (length > 0) {
+            const auto offset = std::max<std::streamoff>(0, length - 4096);
+            stream.seekg(offset);
+            std::string tail(static_cast<std::size_t>(length - offset), '\0');
+            stream.read(tail.data(), static_cast<std::streamsize>(tail.size()));
+            const auto end = tail.find_last_not_of("\r\n \t");
+            if (end != std::string::npos) {
+                const auto start = tail.find_last_of("\r\n", end);
+                character_status_ = tail.substr(start == std::string::npos ? 0 : start + 1,
+                    end - (start == std::string::npos ? 0 : start + 1) + 1);
+            }
+        }
+    }
+    if (!character_status_.empty()) {
+        ImGui::TextWrapped("%s", character_status_.c_str());
+        record("character.status", "캐릭터 생성 진행 상태", true, {}, character_status_, "status");
+    } else {
+        tint(muted, "아직 생성 작업이 없습니다.");
+    }
+
+    ImGui::SeparatorText("등록 에셋 배치");
+    ImGui::TextWrapped("작업창에서 승인·등록한 GLB는 AssetDB에 저장됩니다. 에셋을 장면에 배치한 뒤 프리팹으로 만들 수 있으며, 변경은 실행 취소로 되돌릴 수 있습니다.");
+    const auto& assets = document_.saved.at("assets");
+    if (assets.empty()) {
+        tint(muted, "등록된 모델이 없습니다. 캐릭터 작업창에서 미리보기를 확인한 뒤 프로젝트에 등록하세요.");
+    } else {
+        if (!std::ranges::any_of(assets, [&](const Json& asset) { return asset.at("asset_id") == character_asset_id_; }))
+            character_asset_id_ = assets.front().at("asset_id").get<std::string>();
+        const auto selected_asset = std::ranges::find_if(assets, [&](const Json& asset) {
+            return asset.at("asset_id") == character_asset_id_;
+        });
+        const bool asset_ready = selected_asset != assets.end() && !selected_asset->value("stale", false);
+        if (ImGui::BeginCombo("##character.asset", short_id(character_asset_id_).c_str())) {
+            for (const auto& asset : assets) {
+                const auto id = asset.at("asset_id").get<std::string>();
+                const auto filename = utf8(fs::u8path(asset.at("source").get<std::string>()).filename());
+                const auto label = filename + "   ·   " + short_id(id);
+                ImGui::BeginDisabled(asset.value("stale", false));
+                if (ImGui::Selectable(label.c_str(), id == character_asset_id_)) character_asset_id_ = id;
+                ImGui::EndDisabled();
+            }
+            ImGui::EndCombo();
+        }
+        record("character.asset", "등록할 캐릭터 에셋", true, {}, character_asset_id_, "combo");
+        ImGui::SetNextItemWidth(-1);
+        ImGui::DragFloat3("##character.position", character_position_, .05f, -10000, 10000, "%.2f m");
+        const Json position{character_position_[0], character_position_[1], character_position_[2]};
+        record("character.position", "장면 배치 위치", true,
+            {{"op","scene"},{"field","create_asset"},
+             {"value",{{"asset_id",character_asset_id_},{"translation",position}}}}, position, "vector3");
+        button("character.place", "장면에 배치", Glyph::plus, can_edit() && asset_ready,
+            {{"op","scene"},{"field","create_asset"},
+             {"value",{{"asset_id",character_asset_id_},{"translation",position}}}});
+        if (!asset_ready) tint(amber, "에셋이 변경되어 배치할 수 없습니다. 에셋 패널에서 다시 가져오세요.");
+        if (!selected().empty()) {
+            ImGui::SameLine();
+            button("character.prefab", "선택 항목 프리팹화", Glyph::diamond,
+                can_edit() && selection() && selection()->at("components").contains("mesh_renderer"),
+                {{"op","prefab"},{"action","create"},{"entity",selected()}});
+        }
+        button("character.refresh", "등록 에셋 새로고침", Glyph::reload, can_edit() && !dirty_,
+            {{"op","refresh"}});
+    }
+
+    ImGui::SeparatorText("툰 조명");
+    const bool toon = draft().project.at("bindings").value("render.style", "") == "maha.render.toon";
+    if (!toon) tint(amber, "프로젝트 렌더링 형식을 툰으로 바꾸면 조명 설정을 편집할 수 있습니다.");
+    const auto settings = draft().project.at("settings").value("toon", Json::object());
+    const bool editable = toon && can_edit();
+    const auto scalar = [&](const char* key, const char* title, float fallback, float speed, float min, float max) {
+        float value = settings.value(key, fallback);
+        tint(muted, title);
+        ImGui::BeginDisabled(!editable);
+        ImGui::SetNextItemWidth(-1);
+        ImGui::DragFloat(key, &value, speed, min, max, std::string_view(key) == "light_lux" ? "%.0f" : "%.3f");
+        const bool commit = ImGui::IsItemDeactivatedAfterEdit();
+        record(std::string("character.toon.") + key, title, editable,
+            {{"op","toon_settings"},{"field",key},{"value",value}}, value, "number");
+        ImGui::EndDisabled();
+        if (commit) submit({{"op","toon_settings"},{"field",key},{"value",value}});
+    };
+    scalar("ambient", "환경광", .40f, .005f, 0, 1);
+    scalar("shadow_strength", "그림자 강도", .85f, .005f, 0, 1);
+    scalar("softness", "그림자 부드러움", .045f, .001f, 0, 1);
+    scalar("face_fill", "얼굴 보정광", .75f, .005f, 0, 1);
+    scalar("light_lux", "광원 조도 (lux)", 1000.f, 10.f, 0, 1e9f);
+    scalar("exposure_ev", "노출 (EV)", 0.f, .05f, -24, 24);
+    auto outline = settings.value("outline_color", Json{0.02, 0.02, 0.025});
+    std::array<float,3> outline_rgb{outline.at(0).get<float>(), outline.at(1).get<float>(), outline.at(2).get<float>()};
+    tint(muted, "외곽선 색상");
+    ImGui::BeginDisabled(!editable);
+    ImGui::SetNextItemWidth(-1);
+    ImGui::ColorEdit3("##character.toon.outline", outline_rgb.data(), ImGuiColorEditFlags_Float);
+    const bool outline_commit = ImGui::IsItemDeactivatedAfterEdit();
+    const Json outline_value{outline_rgb[0], outline_rgb[1], outline_rgb[2]};
+    record("character.toon.outline_color", "외곽선 색상", editable,
+        {{"op","toon_settings"},{"field","outline_color"},{"value",outline_value}}, outline_value, "color");
+    ImGui::EndDisabled();
+    if (outline_commit) submit({{"op","toon_settings"},{"field","outline_color"},{"value",outline_value}});
+    const auto direction = settings.value("light_direction", Json{0.25, 0.5, 1.0});
+    std::array<float,3> vector{direction.at(0).get<float>(), direction.at(1).get<float>(), direction.at(2).get<float>()};
+    ImGui::BeginDisabled(!editable);
+    ImGui::SetNextItemWidth(-1);
+    ImGui::DragFloat3("광원 방향", vector.data(), .01f, -1, 1, "%.2f");
+    const bool commit = ImGui::IsItemDeactivatedAfterEdit();
+    const Json direction_value{vector[0], vector[1], vector[2]};
+    record("character.toon.light_direction", "광원 방향", editable,
+        {{"op","toon_settings"},{"field","light_direction"},{"value",direction_value}}, direction_value, "vector3");
+    ImGui::EndDisabled();
+    if (commit) submit({{"op","toon_settings"},{"field","light_direction"},{"value",direction_value}});
 }
 
 void Editor::history()
