@@ -439,11 +439,20 @@ try {
         envelope["modules"].contains(candidate["bindings"]["camera.primary"].get<std::string>()),
         "Save used another project's or pre-reload build identity");
     std::cout << "Isolated slot " << path << '\n';
+    const auto replacement = host.child(saved);
     play.stop();
     state = host.wait("stop", [](const Json& s) { return !s["active"].get<bool>(); });
-    check(state["mode"] == "stopped" && !IsWindow(child) && state["gpu"]["errors"] == 0 &&
-        fs::is_regular_file(fs::u8path(state.at("run_log").get<std::string>())), "Unclean Player exit");
-    if (argc == 2) check(state.at("render_style").at("provider") == "maha.render.pbr", "Wrong post-activation style");
+    if (state["mode"] != "stopped" || state["gpu"]["errors"] != 0 || !state.contains("run_log"))
+        throw std::runtime_error("Unclean Player exit: " + state.dump());
+    check(!IsWindow(child), "Original Player child window survived the switch");
+    check(!IsWindow(replacement) && !GetWindow(host.window, GW_CHILD), "Replacement window survived Stop");
+    check(fs::is_regular_file(fs::u8path(state.at("run_log").get<std::string>())), "Player run log missing");
+    if (argc == 2) {
+        check(state.at("render_style").at("provider") == "maha.render.pbr", "Wrong post-activation style");
+        const auto& verification = state.at("verification");
+        check(verification.at("verified") == true && verification.at("build_id") == receipt.at("build_id")
+            && verification.at("revision") == initial.revision + 1, "Stopped Game did not verify the replacement build");
+    }
     std::cout << "Stopped " << state.dump() << '\n';
     check_cold_load(folder, project, catalog, initial.revision, path, saved);
 
