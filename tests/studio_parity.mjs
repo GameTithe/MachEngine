@@ -84,7 +84,7 @@ for (const limit of [0.01, 32]) {
 const session = randomUUID(), bridge = editor(session, 20_000);
 const state = () => bridge({ op: "state" });
 const command = async command => bridge({ op: "action", ...guard(await state()), command });
-const child = spawn(exe, ["--hidden", "--workspace", workspace, "--pipe", session,
+const child = spawn(exe, ["--hidden", "--workspace", workspace, "--project", project, "--pipe", session,
     ...(process.env.MAHA_STUDIO_DEBUG ? ["--gpu-debug"] : [])],
     { windowsHide: true, stdio: ["pipe", "inherit", "inherit"] });
 const closed = once(child, "exit");
