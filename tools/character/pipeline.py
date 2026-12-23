@@ -63,9 +63,26 @@ def views(sheet):
             raise ValueError("Expected a horizontal four-view sheet")
         rgba = source.convert("RGBA")
     opaque = rgba.getchannel("A").getextrema()[0] == 255
+    # A hand may cross a nominal quarter. Split at the closest transparent gap.
+    edges = [0]
+    mask = rgba.getchannel("A").point(lambda a: int(a >= 100))
+    for idx in range(1, 4):
+        center = w*idx//4
+        gap = center
+        if not opaque:
+            for dx in range(w//32+1):
+                for col in (center-dx, center+dx):
+                    if not mask.crop((col, 0, col+1, h)).getbbox():
+                        gap = col
+                        break
+                else:
+                    continue
+                break
+        edges.append(gap)
+    edges.append(w)
     result = []
     for i, name in enumerate(VIEWS):
-        frame = rgba.crop((w*i//4, 0, w*(i+1)//4, h))
+        frame = rgba.crop((edges[i], 0, edges[i+1], h))
         if not opaque:
             # Ignore transparent halos before ComfyUI fits the subject to its camera.
             alpha = frame.getchannel("A").point(lambda a: a if a >= 100 else 0)
@@ -97,7 +114,7 @@ def create_mesh(args, sheet, directory):
     if raw.exists():
         check_glb(raw.read_bytes())
         return raw
-    base = f"http://127.0.0.1:{args.port}"
+    base = f"http://127.0.0.1:{args.port}/api"
     record = job/"queued.json"
     if args.retry and record.exists():
         record.unlink()

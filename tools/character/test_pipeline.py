@@ -28,6 +28,18 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 views(path)
 
+    def test_sheet_divider_follows_transparent_margin(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td)/"views.png"
+            im = Image.new("RGBA", (512, 192))
+            for i in range(4):
+                im.paste((50*i, 50, 10, 255), (128*i+20, 10, 128*i+110, 180))
+            im.paste((0, 50, 10, 255), (105, 50, 135, 120))
+            im.save(path)
+            frames, _ = views(path)
+            self.assertEqual([Image.open(io.BytesIO(f)).width for f in frames],
+                             [115, 90, 90, 90])
+
     def test_modes(self):
         for texture in (0, 1024):
             nodes = graph(list(VIEWS), 5, 1024, texture)
