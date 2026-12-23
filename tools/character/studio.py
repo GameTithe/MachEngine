@@ -21,7 +21,7 @@ class Studio:
         self.state = self.job / "design.json"
         self.inputs = json.loads(self.state.read_text(encoding="utf8")) if self.state.exists() else {}
         self.process = None
-        root.title("Mach · 캐릭터 생성    /    " + self.job.name)
+        root.title("Mach · 캐릭터 생성 · ChatGPT    /    " + self.job.name)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.picture = tk.Label(root, bg="#202630", fg="white", text="원화 또는 4면도를 불러오세요")
         self.picture.pack(fill="both", expand=True)
@@ -65,6 +65,8 @@ class Studio:
         root.minsize(720, 500)
         if self.inputs.get("sheet"):
             self.show("sheet")
+        elif self.inputs.get("concept"):
+            self.show("concept")
 
     def save_prompt(self, _event=None):
         self.inputs["prompt"] = self.prompt.get()
@@ -117,19 +119,16 @@ class Studio:
         if key == "concept" and not prompt:
             self.status.set("설명이나 수정 요청을 입력하세요.")
             return
-        if not os.getenv("OPENAI_API_KEY"):
-            self.status.set("이미지 생성에는 OPENAI_API_KEY가 필요합니다. 준비한 4면도는 로컬에서 처리할 수 있어요.")
-            return
         if reference:
             self.show(source)
-        if not messagebox.askokcancel("이미지 생성 승인", "선택한 입력을 OpenAI에 전송합니다. 비용이 발생할 수 있습니다."):
+        if not messagebox.askokcancel("이미지 생성 승인", "ChatGPT 로그인으로 생성합니다. Codex 사용 한도가 적용됩니다.\n입력한 설명 또는 선택한 참고 이미지를 전송할까요?"):
             return
         target = self.job / f"{key}-{time.time_ns()}.png"
         args = {"concept": ["concept", "--prompt", prompt], "sheet": ["turnaround", "--approve"]}.get(
             key, ["detail", "--part", key, "--approve"])
         if reference:
             args.extend(["--reference", reference])
-        self.run([*args, "--output", target], lambda: self.accept(key, target))
+        self.run([*args, "--provider", "codex", "--output", target], lambda: self.accept(key, target))
 
     def build(self):
         level = self.quality.get()
