@@ -58,6 +58,11 @@ await runStudio(studio, workspace, [], async api => {
         fields: { camera_distance: 5.5 }, request_id: randomUUID(), target: "windows-x64" });
     assert.equal(created.revision, 0);
     assert.equal(created.parameters.camera_distance.value, 5.5);
+    for (const [module, data] of [["future.module", note], ["studio.notes", { text: 42 }],
+        ["studio.notes", { ...note, extra: true }], ["studio.notes", { text: "가".repeat(1400) }]]) {
+        await assert.rejects(act({ op: "project_section", module, data }), { code: "E_PROJECT_SECTION" });
+    }
+    assert.equal((await state()).dirty, false);
     const asset = created.assets[0], source = "assets/arena/다른 원본.gltf";
     copyFileSync(join(project, asset.source), join(project, source));
     const imported = await job({ op: "asset_reimport", asset_id: asset.asset_id, expected_key: asset.key, source });
@@ -72,6 +77,9 @@ await runStudio(studio, workspace, [], async api => {
         movement_speed: 7, damage: 17, movement_mode: "arrows", interaction_enabled: true
     } });
     await act({ op: "project_section", module: "studio.notes", data: note });
+    await act({ op: "undo" });
+    assert.equal((await state()).settings.project_sections, undefined);
+    await act({ op: "redo" });
     const draft = await state();
     await assert.rejects(act(open(broken)), { code: "E_UNSAVED" });
 
@@ -163,5 +171,13 @@ await runStudio(studio, external, [], async api => {
     assert.deepEqual(JSON.parse(readFileSync(other)).settings.project_sections,
         { "studio.notes": { version: 2, data: note }, "future.module": opaque });
     compare(await job(open(project)));
+});
+await runStudio(studio, external, ["--project", manifest], async ({ state }) => compare(await state()));
+await runStudio(studio, workspace, ["--project", badFile], async ({ state }) => {
+    const initial = await state();
+    assert.equal(initial.startup, true);
+    assert.ok(initial.diagnostics.some(event => event.code === "E_JSON"));
+    assert.equal(readFileSync(badFile, "utf8"), "{bad");
+    assert.deepEqual(initial.projects, [project]);
 });
 console.log("Project creation, save failure, restart, external connection, switching and checkpoint passed", saved.project_id);
