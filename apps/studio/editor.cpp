@@ -40,6 +40,15 @@ std::string error_code(const std::exception& e)
 
 std::string describe(const std::exception& e)
 {
+    const auto code = error_code(e);
+    if (code == "E_JSON" || code == "E_DUPLICATE_KEY" || code == "E_SCHEMA")
+        return "프로젝트 파일의 JSON 형식이 올바르지 않습니다. 원본과 백업을 확인하세요.";
+    if (code == "E_SCHEMA_VERSION" || code == "E_PROJECT_SECTION")
+        return "프로젝트 또는 모듈 데이터의 형식과 버전을 확인하세요.";
+    if (code == "E_JOURNAL")
+        return "저장 기록을 확인할 수 없습니다. .maha를 포함한 폴더 전체를 보존하고 복구 기록을 확인하세요.";
+    if (code == "E_FILE_WRITE")
+        return "파일을 저장하지 못했습니다. 경로 길이, 쓰기 권한과 다른 프로그램의 파일 사용 여부를 확인하세요.";
     if (dynamic_cast<const Json::exception*>(&e)) return "명령이나 프로젝트 데이터의 형식이 올바르지 않습니다.";
     if (dynamic_cast<const fs::filesystem_error*>(&e)) return "프로젝트 파일에 접근할 수 없습니다.";
     std::string message(e.what());
