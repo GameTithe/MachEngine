@@ -143,6 +143,14 @@ def checked(response):
     return response.json()
 
 
+def server_has_job(base, prompt_id):
+    # Query the queue first so a job completing during recovery is found in history.
+    queue = checked(requests.get(base + "/queue", timeout=30))
+    if any(entry[1] == prompt_id for key in ("queue_running", "queue_pending") for entry in queue[key]):
+        return True
+    return prompt_id in checked(requests.get(base + "/history/" + prompt_id, timeout=30))
+
+
 def create_mesh(args, sheet, directory):
     frames, opaque = views(sheet)
     names = ["mach_" + hashlib.sha256(f).hexdigest()+".png" for f in frames]
@@ -157,7 +165,9 @@ def create_mesh(args, sheet, directory):
     base = f"http://127.0.0.1:{args.port}/api"
     record = job/"queued.json"
     if args.retry and record.exists():
-        record.unlink(missing_ok=True)
+        if not getattr(args, "auto_runtime", False) or not server_has_job(
+                base, json.loads(record.read_text())["prompt_id"]):
+            record.unlink(missing_ok=True)
     if not record.exists():
         for name, data in zip(names, frames):
             reply = checked(requests.post(base+"/upload/image", timeout=60,

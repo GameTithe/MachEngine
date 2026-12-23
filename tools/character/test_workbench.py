@@ -64,3 +64,20 @@ class AutomaticTests(unittest.TestCase):
         ui.retry()
         self.assertEqual(ui.queue.items[-1]["status"], "pending")
         self.assertIsNone(ui.active)
+
+    def test_pause_keeps_remaining_entries_pending(self):
+        ui = self.ui
+        ui.mode.set("bulk")
+        ui.prompt.insert("1.0", "기사")
+        ui.count.set("3")
+        a, b, c = ui.enqueue()
+        with patch("workbench.subprocess.Popen") as spawn:
+            spawn.return_value.poll.return_value = 1
+            ui.start.invoke()
+            self.assertIs(ui.active, a)
+            ui.pause.invoke()
+            self.root.after(550, self.root.quit)
+            self.root.mainloop()
+            self.assertEqual(spawn.call_count, 1)
+        self.assertIsNone(ui.active)
+        self.assertEqual([i["status"] for i in (a, b, c)], ["failed", "pending", "pending"])

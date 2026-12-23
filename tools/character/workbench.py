@@ -40,7 +40,7 @@ class Studio:
         self.image = ""
         self.status = tk.StringVar(value="프롬프트와 이미지 중 하나 이상을 입력하세요.")
         self.count = tk.StringVar(value="1")
-        root.title("Mach · 캐릭터 생성 · ChatGPT   /   " + self.job.name)
+        root.title("Mach · 캐릭터 생성 · 개별 / 벌크   /   " + self.job.name)
         root.geometry("850x350")
         root.minsize(700, 340)
         root.protocol("WM_DELETE_WINDOW", self.close)

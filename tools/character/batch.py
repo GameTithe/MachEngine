@@ -17,7 +17,7 @@ class Queue:
         recovered = False
         for item in self.items:
             if item["status"] == "running":
-                item.update(status="pending", stage="재개 대기")
+                item.update(status="pending", stage="재개 대기", retry=True)
                 recovered = True
         if recovered:
             save(self.path, self.items)

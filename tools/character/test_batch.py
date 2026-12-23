@@ -74,3 +74,15 @@ class BatchTests(unittest.TestCase):
             self.queue.update(item, status="done")
         self.assertEqual(item["status"], "pending")
         self.assertEqual(self.queue.items, Queue(self.job).items)
+
+    def test_resume_avoids_duplicate_gpu_submission(self):
+        from pipeline import server_has_job
+        with patch("pipeline.requests.get") as get:
+            response = get.return_value
+            response.json.return_value = {"queue_running": [[0, "active"]], "queue_pending": []}
+            self.assertTrue(server_has_job("local", "active"))
+            self.assertEqual(get.call_count, 1)
+            empty = {"queue_running": [], "queue_pending": []}
+            response.json.side_effect = [empty, {"complete": {}}, empty, {}]
+            self.assertTrue(server_has_job("local", "complete"))
+            self.assertFalse(server_has_job("local", "expired"))
