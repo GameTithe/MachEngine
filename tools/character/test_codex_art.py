@@ -18,8 +18,10 @@ class CodexArtTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
         (self.home / ("codex.exe" if os.name == "nt" else "codex")).touch()
-        self.enterContext(patch.dict(os.environ, PATH=str(self.home),
-                                     CODEX_HOME=str(self.home), OPENAI_API_KEY="unused"))
+        env = patch.dict(os.environ, PATH=str(self.home),
+                         CODEX_HOME=str(self.home), OPENAI_API_KEY="unused")
+        env.start()
+        self.addCleanup(env.stop)
 
     def test_login_required_without_api_fallback(self):
         with patch("codex_art.subprocess.run") as run:
@@ -57,4 +59,3 @@ class CodexArtTests(unittest.TestCase):
         result.returncode = 1
         with self.assertRaises(RuntimeError):
             codex_art.read_result(self.home, result)
-

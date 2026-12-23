@@ -54,4 +54,3 @@ def read_result(home, result):
                     image.verify()
                 return images[0].read_bytes()
     raise RuntimeError("ChatGPT 이미지 생성 실패 · Codex 로그인과 사용 한도를 확인하세요.")
-
