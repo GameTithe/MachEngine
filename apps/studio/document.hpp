@@ -3,6 +3,7 @@
 #include "engine/commands/authoring.hpp"
 #include "engine/commands/launch.hpp"
 #include <deque>
+#include <optional>
 
 namespace maha::studio {
 namespace fs = std::filesystem;
@@ -26,6 +27,7 @@ using StagePlayer = std::function<void(const Json&, const Json&, const Json&)>;
 struct Document {
     fs::path root;
     commands::ProjectSnapshot base;
+    std::optional<Json> migrated_base;
     Json saved;
     Draft current;
     std::deque<Draft> past, future;

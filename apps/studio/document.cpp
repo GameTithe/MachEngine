@@ -1,4 +1,5 @@
 #include "document.hpp"
+#include "project_sections.hpp"
 
 #include "engine/commands/launch.hpp"
 #include "engine/commands/module_settings.hpp"
@@ -63,6 +64,12 @@ bool Draft::same_data(const Draft& other) const
 
 void Draft::change(const fs::path& root, const modules::Catalog& catalog, const Json& command)
 {
+    if (command.at("op") == "project_section") {
+        const auto id = command.at("module").get<std::string>();
+        project_sections().set(project.at("settings"), id, command.at("data"));
+        label = "프로젝트 데이터 변경  /  " + id;
+        return;
+    }
     if (command.at("op") == "profile") {
         if (command.contains("preset")) {
             const auto preset = command.at("preset").get<std::string>();
@@ -107,6 +114,13 @@ Document Document::load(const fs::path& root, const modules::Catalog& catalog, s
     Document doc;
     doc.root = fs::absolute(root).lexically_normal();
     doc.base = commands::snapshot_project(doc.root);
+    const auto& settings = doc.base.document.at("settings");
+    auto sections = project_sections().load(settings);
+    // Keep the on-disk image for stale-write guards. Opening alone never publishes migrations.
+    if (settings.contains("project_sections") && settings.at("project_sections") != sections) {
+        doc.migrated_base = doc.base.document;
+        doc.migrated_base->at("settings")["project_sections"] = std::move(sections);
+    }
     doc.saved = commands::inspect_project(doc.root, catalog);
     doc.saved["script"] = commands::combat_script(doc.base.document, catalog);
     doc.saved["assets"] = commands::list_assets(doc.root).at("assets");
@@ -117,13 +131,14 @@ Document Document::load(const fs::path& root, const modules::Catalog& catalog, s
         throw ValidationError("E_STALE_REVISION", "", "Project changed while opening it");
     const auto& scene = saved.at("scene");
     if (!find_entity(scene, selected)) selected.clear();
-    doc.current = {doc.base.document, scene, std::move(selected), "저장한 장면", saved.at("lock").at("activation_order")};
+    doc.current = {doc.migrated_base ? *doc.migrated_base : doc.base.document, scene, std::move(selected),
+                   "저장한 장면", saved.at("lock").at("activation_order")};
     return doc;
 }
 
 bool Document::dirty() const
 {
-    return current.scene != saved.at("scene") || current.project != base.document;
+    return current.scene != saved.at("scene") || current.project != (migrated_base ? *migrated_base : base.document);
 }
 
 bool Document::can_undo() const
@@ -175,8 +190,11 @@ Document Document::publish(const modules::Catalog& catalog, std::string_view act
     if (fresh.revision != base.revision || fresh.document != base.document)
         throw ValidationError("E_STALE_REVISION", "", "Another writer modified this project");
     if (action == "undo" || action == "redo" || dirty()) {
+        project_sections().load(current.project.at("settings"));
         auto plan = action == "undo" || action == "redo" ? commands::plan_history(root, action, catalog) :
             commands::plan_draft(root, catalog, base, saved.at("scene"), current.scene, current.project);
+        if (action == "undo" || action == "redo")
+            project_sections().load(plan.at("candidate").at("settings"));
         if (plan.at("base_revision") != base.revision)
             throw ValidationError("E_STALE_REVISION", "", "Project changed before applying this operation");
         commands::apply_change(root, plan, request_id, catalog, nullptr,

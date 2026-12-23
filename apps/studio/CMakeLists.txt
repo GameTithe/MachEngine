@@ -26,7 +26,7 @@ target_compile_definitions(studio_compositor PRIVATE MAHA_DEVELOPMENT_OVERLAY)
 target_link_libraries(studio_compositor PUBLIC studio_imgui MahaModule_maha_drender_ddx12
     PRIVATE windowscodecs ole32 crypt32)
 
-add_library(studio_editor STATIC document.cpp bridge.cpp editor.cpp ui.cpp panels.cpp setup.cpp)
+add_library(studio_editor STATIC document.cpp project_sections.cpp bridge.cpp editor.cpp ui.cpp panels.cpp setup.cpp)
 target_compile_options(studio_editor PRIVATE /utf-8)
 target_compile_definitions(studio_editor PUBLIC "MAHA_SOURCE_ROOT=\"${PROJECT_SOURCE_DIR}\"")
 target_link_libraries(studio_editor PUBLIC studio_viewport studio_play studio_compositor advapi32)
@@ -46,7 +46,9 @@ if(BUILD_TESTING)
     target_link_libraries(studio_setup_tests PRIVATE studio_editor shell32 dwmapi)
     add_test(NAME studio_setup COMMAND studio_setup_tests)
     add_test(NAME studio_contributed_settings COMMAND studio_setup_tests --extension)
-    set_tests_properties(studio_setup studio_contributed_settings PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+    # Nested project and asset staging paths need headroom below Win32 MAX_PATH.
+    set_tests_properties(studio_setup studio_contributed_settings PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/out")
     if(MAHA_NODE_COMMAND)
         add_test(NAME studio_native COMMAND "${MAHA_NODE_COMMAND}" "${PROJECT_SOURCE_DIR}/tests/studio_native.mjs"
             "$<TARGET_FILE:MachStudio>" "$<TARGET_FILE:maha>")
@@ -56,12 +58,13 @@ if(BUILD_TESTING)
             "$<TARGET_FILE:maha>")
         add_test(NAME studio_verification COMMAND "${MAHA_NODE_COMMAND}" "${PROJECT_SOURCE_DIR}/tests/studio_verification.mjs"
             "$<TARGET_FILE:maha>")
-        foreach(test IN ITEMS studio_jobs studio_prefab_overrides studio_asset_reimport)
+        foreach(test IN ITEMS studio_jobs studio_prefab_overrides studio_asset_reimport studio_persistence)
             add_test(NAME ${test} COMMAND "${MAHA_NODE_COMMAND}" "${PROJECT_SOURCE_DIR}/tests/${test}.mjs"
                 "$<TARGET_FILE:MachStudio>" "$<TARGET_FILE:maha>")
         endforeach()
         set_tests_properties(studio_native studio_parity studio_module_fields studio_jobs studio_verification
-            studio_prefab_overrides studio_asset_reimport PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE)
+            studio_prefab_overrides studio_asset_reimport studio_persistence PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE
+            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/out")
     endif()
     add_executable(studio_prefab_tests "${PROJECT_SOURCE_DIR}/tests/prefab_tests.cpp")
     target_link_libraries(studio_prefab_tests PRIVATE maha_commands)
@@ -78,4 +81,6 @@ if(BUILD_TESTING)
     set_tests_properties(studio_prefab_dx12 PROPERTIES TIMEOUT 1200 RUN_SERIAL TRUE)
     add_test(NAME studio_play_dx12 COMMAND play_session_tests "${PROJECT_SOURCE_DIR}")
     set_tests_properties(studio_play_dx12 PROPERTIES TIMEOUT 1200 RUN_SERIAL TRUE)
+    set_tests_properties(studio_authoring studio_prefab_dx12 studio_play_dx12 PROPERTIES
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/out")
 endif()
