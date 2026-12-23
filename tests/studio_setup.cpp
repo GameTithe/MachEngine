@@ -152,6 +152,28 @@ void test(bool extension)
     };
 
     for (int i = 0; i < 5; ++i) frame();
+    check(fs::is_empty(root), "Startup wrote a default project");
+    check(!control("project.open").at("enabled").get<bool>() && control("project.path").at("value") == "",
+          "Empty project path accepted");
+    frame("startup.png");
+    click("project.new");
+    click("project.cancel");
+    check(!fs::exists(root / "Arena"), "Cancelling creation wrote a project");
+    click("project.new");
+    io.AddInputCharactersUTF8("Arena");
+    frame();
+    frame();
+    click("project.create");
+    const auto startup_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (!editor.title().starts_with(L"Arena")) {
+        check(std::chrono::steady_clock::now() < startup_deadline, "Startup creation did not open Arena");
+        frame();
+    }
+    for (int i = 0; i < 5; ++i) frame();
+    chord(ImGuiKey_O);
+    check(control("project.open.Arena").at("enabled") == true, "New project missing from workspace");
+    click("project.cancel");
+    check(editor.title().starts_with(L"Arena"), "Cancelling open switched the project");
     if (extension) {
         chord(ImGuiKey_Comma);
         const auto present = [&] {
@@ -425,6 +447,8 @@ void test(bool extension)
     chord(ImGuiKey_N);
     io.AddInputCharactersUTF8("Configured");
     frame();
+    // A wrapped project path changes the auto-sized modal's position on the next frame.
+    frame();
     click("project.details");
     check(control("project.camera_distance").at("value") == 4.0, "Missing wizard metadata");
     click("project.camera_distance", 20.f);
@@ -465,6 +489,16 @@ void test(bool extension)
     check(control("project.camera_distance").at("value") == 4.0 &&
           control("project.interaction_enabled").at("value") == false, "Wizard leaked previous choices");
     click("project.cancel");
+    chord(ImGuiKey_O);
+    click("project.path");
+    io.AddInputCharactersUTF8(utf8(root / "Arena" / "project.maha.json").c_str());
+    frame();
+    click("project.open");
+    const auto open_deadline = std::chrono::steady_clock::now() + 30s;
+    while (!editor.title().starts_with(L"Arena")) {
+        check(std::chrono::steady_clock::now() < open_deadline, "Cannot switch by manifest path");
+        frame();
+    }
     checked(renderer.wait_idle());
     check(renderer.validation_errors().empty(), "DX12 validation failed");
 }

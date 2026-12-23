@@ -20,7 +20,8 @@ const command = async action => act(await state(), action);
 const entity = (s, id) => s.scene.entities.find(e => e.id === id);
 const linked = (s, root) => s.scene.entities.find(e => e.prefab?.root === root && e.prefab.source === panel).id;
 const color = (s, id) => entity(s, id).components.mesh_renderer.color;
-const child = spawn(exe, ["--hidden", "--workspace", workspace, "--pipe", session,
+execFileSync(cli, ["project", "create", project, "--preset", "action.third_person.toon"], { windowsHide: true });
+const child = spawn(exe, ["--hidden", "--workspace", workspace, "--project", project, "--pipe", session,
     ...(process.env.MAHA_STUDIO_DEBUG ? ["--gpu-debug"] : [])],
     { windowsHide: true, stdio: ["pipe", "inherit", "inherit"] });
 const closed = once(child, "exit");

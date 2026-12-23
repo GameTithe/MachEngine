@@ -723,7 +723,9 @@ NativeBuildDirectory action_compile_directory(const fs::path& artifact_directory
         {"configuration", configuration}, {"toolchain", toolchain_hash}};
     const auto key = modules::sha256(inputs.dump());
     // MSBuild tracks resource and compiler paths below this directory using Win32-sized buffers.
-    const auto directory = source_root / "out" / "p" / key.substr(0, 24);
+    // A 24-character prefix can push the Release .lastbuildstate path to 260 characters
+    // on the second save. The full key is still checked under the lease below.
+    const auto directory = source_root / "out" / "p" / key.substr(0, 16);
     fs::create_directories(directory);
     NativeHandle lease(CreateFileW((directory / "build.lease").c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
         OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));

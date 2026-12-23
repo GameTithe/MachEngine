@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join, resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { runStudio } from "./studio_session.mjs";
 import { editor, pipeName } from "../tools/studio-agent/client.ts";
 import { guard } from "../tools/studio-agent/commands.ts";
 
@@ -19,44 +19,12 @@ const inspect = () => JSON.parse(execFileSync(cli, ["project","inspect","--proje
 const save = (file, value) => writeFileSync(join(root, file + ".json"), JSON.stringify(value,null,2));
 console.log("Studio jobs evidence",root);
 
-async function run(args, test) {
-    const session = randomUUID();
-    const child = spawn(studio, ["--hidden","--workspace",workspace,"--pipe",session,...args,
-        ...(process.env.MAHA_STUDIO_DEBUG ? ["--gpu-debug"] : [])],
-        { windowsHide:true, stdio:["pipe","inherit","inherit"] });
-    const closed = once(child,"exit");
-    const bridge = editor(session,30_000);
-    const state = () => bridge({op:"state"});
-    const until = async (ok, timeout=40_000) => {
-        const deadline = Date.now() + timeout;
-        let current;
-        while (Date.now() < deadline) {
-            assert.equal(child.exitCode,null,"Studio exited");
-            try {
-                current = await state();
-                if (ok(current)) return current;
-            } catch (error) {
-                if (current || error.code !== "E_STUDIO_UNAVAILABLE") throw error;
-            }
-            await delay(65);
-        }
-        throw Error(JSON.stringify({mode:current?.mode,job:current?.job,events:current?.diagnostics}));
-    };
-    const act = async command => bridge({op:"action", ...guard(await state()),command});
-    try {
-        await until(s => s.renderer.submitted_frames >= 3);
-        await test({session,bridge,state,until,act});
-        child.stdin.write("q");
-        const [status] = await Promise.race([closed,delay(10_000,[null],{ref:false})]);
-        assert.equal(status,0,"Studio shutdown or GPU validation failure");
-    } finally {
-        if (child.exitCode === null) child.kill();
-    }
-}
-
 let proof;
-await run([],async ({session,bridge,state,until,act}) => {
+mkdirSync(join(workspace, "Arena"), { recursive: true });
+await runStudio(studio, workspace, [],async ({session,bridge,state,until,act}) => {
     const start = await state();
+    assert.equal(start.startup, true);
+    assert.deepEqual(readdirSync(join(workspace, "Arena")), []);
     const id = randomUUID();
     const command = {op:"create_project",request_id:id,name,preset:"action.third_person.toon",
         target:"windows-x64",fields:{camera_distance:5.5}};
@@ -141,7 +109,7 @@ await run([],async ({session,bridge,state,until,act}) => {
     assert.equal(stopped.renderer.errors,0);
 });
 
-await run(["--project",project],async ({state,act}) => {
+await runStudio(studio, workspace, ["--project",project],async ({state,act}) => {
     const reopened = await state();
     save("reopened",reopened);
     assert.deepEqual(reopened.verification,{...proof,source:"recorded"});

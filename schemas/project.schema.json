@@ -84,7 +84,21 @@
       }
     },
     "settings": {
-      "type": "object"
+      "type": "object",
+      "properties": {
+        "project_sections": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$" },
+          "additionalProperties": {
+            "type": "object",
+            "required": ["version", "data"],
+            "properties": {
+              "version": { "type": "integer", "minimum": 1 },
+              "data": { "type": "object" }
+            }
+          }
+        }
+      }
     }
   }
 }

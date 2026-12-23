@@ -47,6 +47,15 @@ std::string error_code(const std::exception& e)
 
 std::string describe(const std::exception& e)
 {
+    const auto code = error_code(e);
+    if (code == "E_JSON" || code == "E_DUPLICATE_KEY" || code == "E_SCHEMA")
+        return "프로젝트 파일의 JSON 형식이 올바르지 않습니다. 원본과 백업을 확인하세요.";
+    if (code == "E_SCHEMA_VERSION" || code == "E_PROJECT_SECTION")
+        return "프로젝트 또는 모듈 데이터의 형식과 버전을 확인하세요.";
+    if (code == "E_JOURNAL")
+        return "저장 기록을 확인할 수 없습니다. .maha를 포함한 폴더 전체를 보존하고 복구 기록을 확인하세요.";
+    if (code == "E_FILE_WRITE")
+        return "파일을 저장하지 못했습니다. 경로 길이, 쓰기 권한과 다른 프로그램의 파일 사용 여부를 확인하세요.";
     if (dynamic_cast<const Json::exception*>(&e)) return "명령이나 프로젝트 데이터의 형식이 올바르지 않습니다.";
     if (dynamic_cast<const fs::filesystem_error*>(&e)) return "프로젝트 파일에 접근할 수 없습니다.";
     std::string message(e.what());
@@ -54,6 +63,19 @@ std::string describe(const std::exception& e)
         return "프로젝트 경로와 파일 권한을 확인하세요.";
     if (message.starts_with(": ")) message.erase(0,2);
     return message;
+}
+
+Document open_project(fs::path path, const modules::Catalog& catalog)
+{
+    path = path.lexically_normal();
+    if (!path.has_filename() && path.has_relative_path()) path = path.parent_path();
+    if (path.filename() == "project.maha.json" && fs::is_regular_file(path)) path = path.parent_path();
+    if (!fs::is_regular_file(path / "project.maha.json"))
+        reject("E_PROJECT", "프로젝트 폴더에서 project.maha.json을 찾지 못했습니다.");
+    auto document = Document::load(path, catalog);
+    const auto& actors = document.current.project.at("settings").at("combat").at("actors");
+    if (!actors.empty()) document.current.selected = actors.front().at("id").get<std::string>();
+    return document;
 }
 
 Json command_list()
@@ -68,6 +90,8 @@ Json command_list()
         {"prefab", "Create, instantiate, reapply, detach or revert by entity UUID. Use apply_override or revert with a field in value"},
         {"toon_settings", "Edit a validated Toon lighting setting as an undoable draft change"},
         {"create_project", "Create in this workspace with name, action preset, windows-x64 target, fields and request_id UUID"},
+        {"open_project", "Open an absolute project folder or project.maha.json path on a clean stopped editor"},
+        {"project_section", "Replace a registered project section with module and data object"},
         {"cancel_job", "Cancel by id before publishing a project or switching Game sessions"},
         {"profile", "Set preset or fields from parameters. Legacy damage and movement_speed are accepted"},
         {"tool", "Choose select, move, rotate or scale"}, {"panel", "Set panel by id and visible boolean"},
@@ -98,6 +122,13 @@ void validate_shape(const Json& command)
         const auto parsed = kernel::Uuid::parse(id);
         require(parsed && parsed->str() == id && command.at("fields").is_object() &&
                 command.at("name").is_string() && command.at("preset").is_string() && command.at("target").is_string());
+    } else if (op == "open_project") {
+        exact({"path"});
+        const auto& path = command.at("path").get_ref<const std::string&>();
+        require(path.find('\0') == std::string::npos && fs::u8path(path).is_absolute());
+    } else if (op == "project_section") {
+        exact({"module","data"});
+        require(command.at("module").is_string() && command.at("data").is_object());
     } else if (op == "cancel_job") {
         exact({"id"});
         require(command.at("id").is_string());
@@ -194,20 +225,20 @@ Editor::Editor(void* window, fs::path workspace, fs::path project, std::string p
       renderer_(renderer), compositor_(compositor), catalog_(std::move(catalog)),
       bridge_(pipe_id_), context_id_(kernel::Uuid::generate().str())
 {
-    fs::create_directories(workspace_);
-    if (project.empty()) {
-        project = workspace_ / "Arena";
-        if (!fs::exists(project)) commands::create_project(project, preset_file(new_choices_.preset()), catalog_);
-    }
-    auto initial = Document::load(project, catalog_);
-    const auto& actors = initial.current.project.at("settings").at("combat").at("actors");
-    if (!actors.empty()) initial.current.selected = actors.front().at("id").get<std::string>();
-    install(std::move(initial));
+    document_.saved = commands::inspect_project({}, catalog_);
     scan_projects();
     job_ = {{"status", "idle"}};
     runtime_ = play_.state();
     controls_ = Json::array();
-    log("장면을 열었습니다.  " + document_.saved.at("name").get<std::string>());
+    if (!project.empty()) {
+        try {
+            install(open_project(project, catalog_));
+            log("장면을 열었습니다.  " + document_.saved.at("name").get<std::string>());
+        } catch (const std::exception& e) {
+            open_path_ = utf8(project);
+            fail(e);
+        }
+    }
 }
 
 Editor::~Editor()
@@ -222,7 +253,8 @@ void Editor::scan_projects()
 {
     projects_.clear();
     std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(workspace_, ec)) {
+    for (fs::directory_iterator it(workspace_, ec); it != fs::directory_iterator{}; it.increment(ec)) {
+        const auto& entry = *it;
         if (entry.path().filename().native().starts_with(L".maha-create-")) continue;
         if (entry.is_directory(ec) && fs::is_regular_file(entry.path() / "project.maha.json", ec))
             projects_.push_back(entry.path());
@@ -232,6 +264,7 @@ void Editor::scan_projects()
 
 std::wstring Editor::title() const
 {
+    if (document_.root.empty()) return L"MachStudio  —  프로젝트 선택";
     return (unsaved() ? L"* " : L"") + document_.root.filename().native() + L"  —  MachStudio";
 }
 
@@ -264,7 +297,8 @@ void Editor::log(std::string message, std::string code)
 
 void Editor::fail(const std::exception& e)
 {
-    sync_settings();
+    if (document_.root.empty()) open_error_ = describe(e);
+    else sync_settings();
     log(describe(e), error_code(e));
     viewport_.cancel_preview();
     editing_id_.clear();
@@ -275,14 +309,16 @@ void Editor::fail(const std::exception& e)
 void Editor::load_view(const Document& doc, const Draft& next)
 {
     const auto style = next.project.at("bindings").at("render.style").get<std::string>();
-    if (style != style_) {
+    if (style != style_ || doc.root != document_.root) {
         Viewport candidate;
         candidate.load(doc.root, doc.inspect(next));
         if (!style_.empty() && doc.root == document_.root) candidate.set_camera(viewport_.state().at("camera"));
         candidate.grid = viewport_.grid;
         candidate.snap = viewport_.snap;
-        const auto result = renderer_.install_style_pipeline(render::scene_render_graph(), candidate.shaders());
-        if (!result) reject(result.error().code, result.error().message);
+        if (style != style_) {
+            const auto result = renderer_.install_style_pipeline(render::scene_render_graph(), candidate.shaders());
+            if (!result) reject(result.error().code, result.error().message);
+        }
         viewport_ = std::move(candidate);
         style_ = style;
     } else {
@@ -295,9 +331,14 @@ void Editor::load_view(const Document& doc, const Draft& next)
 
 void Editor::install(Document next)
 {
+    auto script = next.saved.at("script").at("source").get<std::string>();
+    auto parameters = modules::module_parameters(catalog_, next.current.project, next.current.activation_order);
+    const bool dirty = next.dirty();
     load_view(next, next.current);
     if (document_.root != next.root) {
         filter_.clear();
+        module_filter_.clear();
+        prompt_.clear();
         asset_id_.clear();
         last_prompt_.clear();
         answer_.clear();
@@ -306,10 +347,12 @@ void Editor::install(Document next)
     }
     document_ = std::move(next);
     asset_options_ = nullptr;
-    dirty_ = document_.dirty();
-    script_text_ = document_.saved.at("script").at("source").get<std::string>();
+    dirty_ = dirty;
+    script_text_ = std::move(script);
     script_changed_ = false;
-    sync_settings();
+    parameters_ = std::move(parameters);
+    field_edits_.clear();
+    open_error_.clear();
     touch();
 }
 
@@ -322,7 +365,7 @@ void Editor::begin_job(const std::string& id, const std::string& op, const char*
     }
     started_ = Clock::now();
     job_ = {{"id", id}, {"op", op}, {"status", "running"}, {"detail", detail},
-            {"project", document_.saved.at("name")}, {"base_revision", revision()}};
+            {"project", document_.saved.value("name", "")}, {"base_revision", revision()}};
 }
 
 bool Editor::cancellable() const
@@ -346,7 +389,7 @@ void Editor::start_work(std::string op, const fs::path& path, const std::string&
 {
     if (busy()) reject("E_BUSY", "A project operation is in progress");
     if (id.empty()) id = kernel::Uuid::generate().str();
-    Document doc{document_.root, document_.base, document_.saved, document_.current};
+    Document doc{document_.root, document_.base, document_.migrated_base, document_.saved, document_.current};
     auto control = op == "asset_reimport" || op == "open" || op == "refresh" ? nullptr : std::make_shared<WorkControl>();
     if (op == "reload") gate_ = std::make_shared<ReloadGate>();
     play_after_job_ = op == "play";
@@ -369,7 +412,7 @@ void Editor::start_work(std::string op, const fs::path& path, const std::string&
         if (op == "create" || op == "open") {
             if (op == "create") commands::create_project(path, preset_file(preset), catalog_, arguments,
                 [&] { progress(commands::BuildStep::publish); });
-            return Document::load(path, catalog_);
+            return open_project(path, catalog_);
         }
         if (op == "asset_reimport") {
             const auto result = commands::reimport_asset(doc.root, arguments);
@@ -382,7 +425,10 @@ void Editor::start_work(std::string op, const fs::path& path, const std::string&
     });
     work_control_ = std::move(control);
     begin_job(id, op, play_after_job_ ? "Player 빌드 및 검증 중" : "작업 중");
-    if (op == "create" || op == "open") job_["project"] = utf8(path.filename());
+    if (op == "create" || op == "open") {
+        open_error_.clear();
+        job_["project"] = utf8(path.filename());
+    }
     log(op + "  /  작업 시작");
     touch();
 }
@@ -426,7 +472,10 @@ void Editor::poll_work()
         auto result = work_.get();
         if (gate_) play_.commit_reload();
         install(std::move(result));
-        if (op == "create" || op == "open") scan_projects();
+        if (op == "create" || op == "open") {
+            job_["project"] = document_.saved.at("name");
+            scan_projects();
+        }
         if (play_after_job_) start_play();
         job_.update({{"status", "succeeded"}, {"revision", revision()}, {"detail", "완료"}});
         log(std::format("{}  /  완료  ·  r{}", op, revision()));
@@ -473,6 +522,12 @@ void Editor::apply(const Json& command)
     validate_shape(command);
     const auto op = command.at("op").get<std::string>();
     if (closing_) reject("E_BUSY", "Editor closing");
+    if (op == "open_project" || op == "create_project") {
+        if (unsaved()) reject("E_UNSAVED", "Save the current project before switching");
+        if (!can_edit() || assistant_.valid() || send_) reject("E_BUSY", "Stop the Game or finish the current operation");
+    } else if (document_.root.empty() && op != "cancel_job") {
+        reject("E_PROJECT", "Create or open a project first");
+    }
     if (op == "cancel_job") {
         if (job_.value("id", "") != command.at("id").get_ref<const std::string&>() || !work_control_ || !work_control_->cancel())
             reject("E_JOB_NOT_CANCELLABLE", "이미 반영 중이거나 취소할 수 없는 작업입니다.");
@@ -482,9 +537,9 @@ void Editor::apply(const Json& command)
         }
         job_.update({{"status","cancelling"}, {"detail","현재 단계 종료 후 취소"}});
         close_after_job_ = false;
+    } else if (op == "open_project") {
+        start_work("open", fs::u8path(command.at("path").get_ref<const std::string&>()));
     } else if (op == "create_project") {
-        if (!can_edit()) reject("E_BUSY", "Stop the Game or finish the current operation");
-        if (unsaved()) reject("E_UNSAVED", "Save the current project before creating another");
         if (command.at("target") != "windows-x64") reject("E_TARGET", "Only windows-x64 is supported");
         const auto name = command.at("name").get<std::string>();
         require(!name.empty());
@@ -581,7 +636,8 @@ void Editor::apply(const Json& command)
                 }
                 next = history.back();
             } else {
-                require(op == "scene" || op == "profile" || op == "prefab" || op == "toon_settings");
+                require(op == "scene" || op == "profile" || op == "prefab" ||
+                        op == "project_section" || op == "toon_settings");
                 next = draft();
                 next.change(document_.root, catalog_, command);
                 if (next.same_data(draft())) {
@@ -635,6 +691,21 @@ Json Editor::verification() const
 
 Json Editor::state() const
 {
+    const auto stats = renderer_.stats();
+    Json renderer{{"adapter",stats.adapter},{"submitted_frames",stats.submitted_frames},{"skinned_draws",stats.skinned_draws},
+        {"software",stats.software_adapter},{"debug_layer",stats.debug_layer},{"fps",ImGui::GetIO().Framerate},
+        {"errors",renderer_.validation_errors().size()}};
+    auto diagnostic = events_;
+    while (diagnostic.size() > 8) diagnostic.erase(diagnostic.begin());
+    if (document_.root.empty()) {
+        auto projects = Json::array();
+        for (const auto& path : projects_) projects.push_back(utf8(path));
+        return {{"startup",true},{"project",nullptr},{"project_id",nullptr},{"workspace",utf8(workspace_)},
+            {"projects",std::move(projects)},{"renderer",std::move(renderer)},{"context",context()},
+            {"revision",revision()},{"edit_revision",edit_revision_},{"dirty",false},{"busy",busy() || modifying_},
+            {"controls",controls_},{"diagnostics",std::move(diagnostic)},{"mode","stopped"},
+            {"job",job_.contains("id") ? find_job(job_.at("id")) : job_}};
+    }
     Json panels = Json::object();
     for (const auto& p : panels_) {
         panels[p.id] = {{"label", p.label}, {"open", p.open}, {"visible", p.visible && p.open},
@@ -649,16 +720,12 @@ Json Editor::state() const
     auto runtime = runtime_;
     runtime.erase("run_log");
     runtime.erase("run_diagnostics");
-    auto diagnostic = events_;
-    while (diagnostic.size() > 8) diagnostic.erase(diagnostic.begin());
     const auto& project = draft().project;
     auto history = document_.history();
     if (auto& list = history.at("entries"); list.size() > 32)
         list.erase(list.begin(), list.end() - 32);
-    const auto stats = renderer_.stats();
-    return {{"renderer",{{"adapter",stats.adapter},{"submitted_frames",stats.submitted_frames},{"skinned_draws",stats.skinned_draws},
-            {"software",stats.software_adapter},{"debug_layer",stats.debug_layer},{"fps",ImGui::GetIO().Framerate},
-            {"errors",renderer_.validation_errors().size()}}},
+    return {{"renderer",std::move(renderer)},{"startup",false},{"project_path",utf8(document_.root)},
+        {"settings",project.at("settings")},
         {"project", project.at("name")}, {"project_id", project.at("project_id")},
         {"preset", project.at("preset").at("id")}, {"revision", revision()}, {"edit_revision", edit_revision_},
         {"context", context()}, {"selected", selected().empty() ? Json(nullptr) : Json(selected())},

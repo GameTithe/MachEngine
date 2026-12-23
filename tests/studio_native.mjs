@@ -20,7 +20,8 @@ const entity = (s, id) => s.scene.entities.find(e => e.id === id);
 const session = randomUUID();
 const bridge = editor(session, 20_000);
 const state = () => bridge({op:"state"});
-const child = spawn(exe, ["--hidden", "--workspace", workspace, "--pipe", session,
+execFileSync(cli, ["project", "create", project, "--preset", "action.third_person.toon"], { windowsHide: true });
+const child = spawn(exe, ["--hidden", "--workspace", workspace, "--project", project, "--pipe", session,
     ...(process.env.MAHA_STUDIO_DEBUG ? ["--gpu-debug"] : [])],
     { windowsHide:true, stdio:["pipe","inherit","inherit"] });
 const closed = once(child, "exit");

@@ -348,6 +348,15 @@ void test_verified_history()
     check(snapshot(scene) == "{ }" && !fs::exists(fixture.build_path) && project_revision(fixture.root) == 0,
         "A stale candidate was published over an external scene edit");
     maha::modules::replace_file_atomically(scene, "{}");
+    expect_error([&] {
+        apply_change(fixture.root, plan, "concurrent-build", fixture.catalog, nullptr,
+            [&](const Json& project, const Json& lock, std::uint64_t revision) {
+                maha::modules::replace_file_atomically(fixture.build_path, "external");
+                return prepare_fixture_player(project, lock, revision);
+            });
+    }, "E_PLAN_CHANGED");
+    check(snapshot(fixture.build_path) == "external" && project_revision(fixture.root) == 0,
+        "Verification overwrote an external build receipt");
     apply(plan);
     const auto undo = plan_history(fixture.root, "undo", fixture.catalog);
     expect_error([&] { apply_change(fixture.root, undo, "unchecked", fixture.catalog); }, "E_PROFILE_BUILD");
@@ -382,6 +391,55 @@ void start_interruption_child(const Fixture& fixture, std::wstring_view phase)
     CloseHandle(child.hThread);
     CloseHandle(child.hProcess);
     check(result == WAIT_OBJECT_0 && exit_code == interrupted_exit_code, "Child did not stop at the requested journal checkpoint");
+}
+
+void test_failed_save()
+{
+    Fixture fixture;
+    const auto unrelated = fixture.root / "unrelated";
+    fs::create_directory(unrelated);
+    expect_error([&] { snapshot_project(unrelated); }, "E_PROJECT");
+    check(!fs::exists(unrelated / ".maha"), "Opening an unrelated folder created transaction metadata");
+
+    const auto original = snapshot(fixture.project_path);
+    const auto lock = snapshot(fixture.lock_path);
+    const auto plan = plan_change(fixture.root, candidate_for(fixture.project, 7), fixture.catalog);
+    const auto blocker = CreateFileW(fixture.lock_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    check(blocker != INVALID_HANDLE_VALUE, "Cannot hold open the lock file");
+    expect_error([&] { apply_change(fixture.root, plan, request_id, fixture.catalog); }, "E_FILE_WRITE");
+    CloseHandle(blocker);
+    check(snapshot(fixture.project_path) == original && snapshot(fixture.lock_path) == lock &&
+        !fs::exists(fixture.pending_path) && project_revision(fixture.root) == 0, "Write failure left partial changes");
+    check(apply_change(fixture.root, plan, request_id, fixture.catalog).at("revision") == 1, "Failed save was not retryable");
+}
+
+void test_recovery_conflicts()
+{
+    Fixture fixture;
+    const auto original = snapshot(fixture.project_path);
+    const auto lock = snapshot(fixture.lock_path);
+    start_interruption_child(fixture, L"uncommitted");
+    const auto staged = snapshot(fixture.project_path);
+    const auto pending = snapshot(fixture.pending_path);
+    maha::modules::replace_file_atomically(fixture.lock_path, lock + "\n");
+    expect_error([&] { snapshot_project(fixture.root); }, "E_JOURNAL");
+    check(snapshot(fixture.project_path) == staged && snapshot(fixture.lock_path) == lock + "\n" &&
+        snapshot(fixture.pending_path) == pending, "Recovery overwrote an external edit or partially rolled back");
+    maha::modules::replace_file_atomically(fixture.lock_path, lock);
+
+    auto damaged = Json::parse(pending);
+    damaged["before"]["project"] = candidate_for(fixture.project, 99).dump();
+    maha::modules::replace_file_atomically(fixture.pending_path, damaged.dump());
+    expect_error([&] { snapshot_project(fixture.root); }, "E_JOURNAL");
+    check(snapshot(fixture.project_path) == staged && snapshot(fixture.pending_path) == damaged.dump(),
+        "Damaged recovery image was applied or discarded");
+
+    auto legacy = Json::parse(pending);
+    legacy.erase("sha256");
+    legacy["schema_version"] = 1;
+    maha::modules::replace_file_atomically(fixture.pending_path, legacy.dump());
+    check(read_active_project(fixture.root) == fixture.project && snapshot(fixture.project_path) == original &&
+        !fs::exists(fixture.pending_path), "Version 1 recovery did not restore original bytes");
 }
 
 void test_interruption(bool after_commit)
@@ -492,6 +550,8 @@ int wmain(int argc, wchar_t** argv)
         test_history_integrity();
         test_verified_history();
         test_snapshot_and_build_publication();
+        test_failed_save();
+        test_recovery_conflicts();
         test_interruption(false);
         test_interruption(true);
         test_undo_interruption(false);

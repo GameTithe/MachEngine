@@ -1,3 +1,8 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <shobjidl.h>
+#include <wrl/client.h>
 #include "style.hpp"
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
@@ -224,6 +229,109 @@ void divider(float s)
     ImGui::Dummy({1,29*s});
     ImGui::SameLine(0,12*s);
 }
+
+std::optional<fs::path> choose_folder(HWND owner)
+{
+    Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
+    const auto check = [](HRESULT hr) {
+        if (FAILED(hr)) throw std::runtime_error("폴더 선택 창을 열 수 없습니다. 경로를 직접 입력하세요.");
+    };
+    check(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)));
+    check(dialog->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR));
+    check(dialog->SetTitle(L"project.maha.json이 있는 프로젝트 폴더 선택"));
+    const auto result = dialog->Show(owner);
+    if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return std::nullopt;
+    check(result);
+    Microsoft::WRL::ComPtr<IShellItem> item;
+    check(dialog->GetResult(&item));
+    PWSTR name{};
+    check(item->GetDisplayName(SIGDN_FILESYSPATH, &name));
+    std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> guard(name, CoTaskMemFree);
+    return fs::path(name);
+}
+}
+
+void Editor::project_browser()
+{
+    const auto s = theme_.scale;
+    const bool available = can_edit() && !unsaved() && !assistant_.valid();
+    ImGui::SeparatorText("기존 프로젝트 열기");
+    tint(muted, "프로젝트 폴더 또는 project.maha.json의 전체 경로를 입력하세요.");
+    ImGui::SetNextItemWidth(-1);
+    ImGui::BeginDisabled(!available);
+    const auto enter = ImGui::InputTextWithHint("##path", "C:\\Projects\\MyGame", &open_path_, ImGuiInputTextFlags_EnterReturnsTrue);
+    if (ImGui::IsItemEdited()) open_error_.clear();
+    ImGui::EndDisabled();
+    record("project.path", "프로젝트 경로", available, {}, open_path_, "text");
+    if (button("project.browse", "폴더 찾기", Glyph::folder, available)) {
+        try {
+            if (auto folder = choose_folder(static_cast<HWND>(window_))) {
+                open_path_ = utf8(*folder);
+                open_error_.clear();
+            }
+        } catch (const std::exception& e) { open_error_ = e.what(); }
+    }
+    ImGui::SameLine();
+    const bool valid = available && !open_path_.empty();
+    const auto connect = [&](const std::string& path) {
+        submit({{"op","open_project"},{"path",path}});
+        if (!document_.root.empty()) ImGui::CloseCurrentPopup();
+    };
+    if (button("project.open", "프로젝트 열기", Glyph::arrow, valid, {}, true) || (enter && valid)) {
+        if (fs::u8path(open_path_).is_absolute()) connect(open_path_);
+        else open_error_ = "드라이브를 포함한 전체 경로를 입력하세요.";
+    }
+    if (!open_error_.empty()) {
+        ImGui::PushTextWrapPos(0);
+        tint(red, open_error_);
+        ImGui::PopTextWrapPos();
+    }
+    gap(8*s);
+    ImGui::SeparatorText("작업 폴더");
+    if (button("project.scan", "", Glyph::reload, available, {}, false, 0, "목록 새로 고침")) scan_projects();
+    ImGui::SameLine();
+    ImGui::PushTextWrapPos(0);
+    tint(muted, utf8(workspace_));
+    ImGui::PopTextWrapPos();
+    if (ImGui::BeginChild("##projects", {0, 134*s}, ImGuiChildFlags_Borders)) {
+        if (projects_.empty()) tint(muted, "이 폴더에 프로젝트가 없습니다.");
+        for (const auto& path : projects_) {
+            const auto id = "project.open." + utf8(path.filename());
+            if (button(id.c_str(), utf8(path.filename()).c_str(), Glyph::folder, available))
+                connect(utf8(path));
+        }
+    }
+    ImGui::EndChild();
+}
+
+void Editor::startup()
+{
+    current_panel_ = "startup";
+    const auto s = theme_.scale;
+    auto* view = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(view->GetCenter(), ImGuiCond_Always, {.5f,.5f});
+    ImGui::SetNextWindowSize({std::min(610*s, view->Size.x * .96f), std::min(525*s, view->Size.y * .94f)});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {24*s, 20*s});
+    ImGui::Begin("##startup", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::PopStyleVar();
+    ImGui::PushFont(theme_.bold, 24);
+    tint(aqua, "MachStudio");
+    ImGui::PopFont();
+    gap(4*s);
+    if (button("project.new", "새 프로젝트", Glyph::plus, !busy(), {}, true) ||
+        (!busy() && !popup() && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_N))) pending_new_ = true;
+    ImGui::SameLine();
+    if (busy()) {
+        tint(amber, job_.at("op") == "create" ? "프로젝트 생성 중" : "프로젝트 여는 중");
+        if (cancellable()) {
+            ImGui::SameLine();
+            button("cancel_job","취소",Glyph::cross,true,{{"op","cancel_job"},{"id",job_.at("id")}});
+        }
+    } else tint(muted, "렌더, 카메라와 게임 설정을 선택해 시작합니다.");
+    gap(8*s);
+    project_browser();
+    ImGui::End();
 }
 
 void Editor::toolbar()
@@ -264,13 +372,14 @@ void Editor::toolbar()
         if (ImGui::BeginPopup("project-menu")) {
             const bool available = can_edit() && !dirty_ && !assistant_.valid();
             if (ImGui::MenuItem("새 프로젝트", "Ctrl+N", false, available)) pending_new_ = true;
+            if (ImGui::MenuItem("기존 프로젝트 열기", "Ctrl+O", false, available)) pending_open_ = true;
             if (ImGui::MenuItem("프로젝트 설정", "Ctrl+,")) submit({{"op","panel"},{"panel","modules"},{"visible",true}});
             if (ImGui::MenuItem("디스크에서 다시 읽기", "Ctrl+Shift+R", false, available)) submit({{"op","refresh"}});
-            if (dirty_) tint(amber,"전환하기 전에 저장하세요.");
+            if (unsaved()) tint(amber,"전환하기 전에 저장하세요.");
             ImGui::SeparatorText("프로젝트");
             for (const auto& path : projects_) {
                 if (ImGui::MenuItem(utf8(path.filename()).c_str(), nullptr, path == document_.root, available))
-                    start_work("open", path);
+                    submit({{"op","open_project"},{"path",utf8(path)}});
             }
             ImGui::EndPopup();
         }
@@ -424,6 +533,7 @@ void Editor::shortcuts()
     }
     if (!can_edit()) return;
     if (pressed(ImGuiMod_Ctrl | ImGuiKey_N) && !dirty_ && !assistant_.valid()) pending_new_ = true;
+    if (pressed(ImGuiMod_Ctrl | ImGuiKey_O) && !dirty_ && !assistant_.valid()) pending_open_ = true;
     if (pressed(ImGuiMod_Ctrl | ImGuiKey_S) && dirty_) submit({{"op","save"}});
     if (pressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_R) && !dirty_) submit({{"op","refresh"}});
     if (pressed(ImGuiMod_Ctrl | ImGuiKey_Z) && document_.can_undo()) submit({{"op","undo"}});
@@ -446,6 +556,21 @@ void Editor::dialog()
     current_panel_ = "modal";
     auto center = ImGui::GetMainViewport()->GetCenter();
     project_setup();
+    if (pending_open_) {
+        pending_open_ = false;
+        scan_projects();
+        open_path_.clear();
+        open_error_.clear();
+        ImGui::OpenPopup("프로젝트 열기");
+    }
+    auto* view = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, {.5f,.5f});
+    ImGui::SetNextWindowSize({std::min(580*theme_.scale, view->Size.x * .96f), std::min(480*theme_.scale, view->Size.y * .94f)});
+    if (ImGui::BeginPopupModal("프로젝트 열기", nullptr, ImGuiWindowFlags_NoResize)) {
+        project_browser();
+        if (button("project.cancel","취소",Glyph::none) || ImGui::Shortcut(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
     if (close_requested_) {
         ImGui::OpenPopup("MachStudio 종료");
         close_requested_ = false;
@@ -486,6 +611,17 @@ void Editor::dialog()
 void Editor::draw()
 {
     controls_ = Json::array();
+    if (document_.root.empty()) {
+        startup();
+        dialog();
+        if (local_) {
+            try { apply(*local_); }
+            catch (const std::exception& e) { fail(e); }
+            local_.reset();
+        }
+        modifying_ = popup() || ImGui::IsAnyItemActive();
+        return;
+    }
     toolbar();
     statusbar();
     dockspace();
