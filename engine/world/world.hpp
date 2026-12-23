@@ -29,6 +29,7 @@ struct SceneEntity {
     std::optional<MeshRenderer> mesh_renderer;
     std::optional<contracts::physics::Collider> collider;
     std::optional<contracts::movement::MotorSettings> character_motor;
+    std::string name{};
 };
 
 struct SceneCamera {

@@ -4,20 +4,34 @@ MachEngine은 C++23과 DX12로 만든 Windows 게임 엔진입니다. 카메라�
 
 ## MachStudio로 시작하기
 
-Windows x64, Visual Studio C++ 데스크톱 개발 도구, CMake, Windows SDK, Node.js 24 이상이 필요합니다. 저장소 루트에서 **MachStudio.cmd**를 실행하세요. 처음에는 의존성을 내려받아 개발용 CLI를 빌드합니다. 터미널을 열어 둔 채 브라우저에서 작업하고 종료할 때 Ctrl+C를 누릅니다.
+Windows x64, Visual Studio C++ 데스크톱 개발 도구, CMake와 Windows SDK가 필요합니다. **MachStudio.cmd**를 실행하면 개발용 Release 편집기와 CLI를 빌드하고 DX12 편집기가 열립니다. AI 패널과 MCP는 Node.js 24 이상을 사용합니다.
 
-1. 1인칭·3인칭·탑다운 중 시점 하나와 툰·PBR 중 스타일 하나를 고릅니다. 함께 바뀌는 조작 방식과 조준 방식을 확인합니다.
-2. **만든 뒤 빌드하고 실행 화면 캡처**를 선택하고 프로젝트를 만듭니다. 첫 Player 빌드에는 몇 분이 걸릴 수 있습니다. **플레이**로 게임 창을 엽니다.
-3. **장면**에서 객체를 선택해 핸들로 옮기거나 색과 부모를 편집합니다. **변경 검토**에서 차이를 확인하고 **검증 후 적용**으로 새 버전을 실행합니다. Ctrl+Z와 Ctrl+Y로 이전 편집을 복원하거나 다시 적용할 수 있습니다.
-4. Codex에 로그인했다면 **AI로 적용**에 “탑다운 툰 액션으로 바꾸고 공용 피해량을 17로 설정해 줘”를 입력해 보세요. 계정 사용량이 발생합니다. 수동 편집과 게임 실행은 Codex 없이도 가능합니다.
+1. 처음에는 `out/projects/Arena`가 열립니다. 장기 프로젝트에는 `.\MachStudio.cmd -Workspace D:\Games`처럼 빌드 폴더 밖의 경로를 지정하세요.
+2. **계층 구조** 또는 **장면**에서 객체를 선택하세요. **큐브 추가**로 만든 객체를 Q/W/E/R로 선택·이동·회전·크기 조절하고 **인스펙터**에서 이름과 색을 바꿀 수 있습니다. F로 선택한 객체를 화면에 맞춥니다.
+3. Ctrl+Z와 Ctrl+Y로 편집을 취소하거나 다시 적용합니다. Ctrl+S로 저장하면 후보를 실제 Player에서 검증합니다. 첫 빌드는 몇 분 걸릴 수 있습니다.
+4. F5로 플레이하고 F6으로 멈춘 뒤 F7로 한 틱씩 진행합니다. **게임 저장**과 **불러오기**는 진행 상태에 적용됩니다. Shift+F5로 플레이를 종료합니다.
+5. 로그인한 Codex에 **AI 어시스턴트**에서 “선택된 객체와 위치를 알려 줘”라고 요청할 수 있습니다. 계정 사용량이 발생합니다. 수동 편집과 플레이에는 Codex가 필요 없습니다.
 
-기본 프로젝트 폴더는 `out/projects`입니다. 빌드 폴더를 정리할 때 작업을 잃지 않도록 장기 프로젝트는 `.\MachStudio.cmd -Workspace D:\Games`처럼 별도 경로를 지정하세요. [편집기 사용법과 검증](apps/editor/README.md)에서 장면 구조도와 실제 DX12 캡처, 소프트웨어 렌더링 옵션을 설명합니다.
+[AI 명령과 MCP 연결](tools/studio-agent/README.md) · [실행 상태 이전과 저장](apps/studio/PLAY_MODE.md) · [기존 웹 편집기](apps/editor/README.md)
+
+### 새 프로젝트와 설정
+
+- **Ctrl+N**으로 새 아레나를 만듭니다. **렌더 형식**에서 툰 또는 PBR을, **카메라 형식**에서 1인칭·3인칭·탑다운 중 하나를 고릅니다.
+- 기존 프로젝트는 상단 **렌더**와 **카메라** 메뉴에서 각각 바꿀 수 있습니다. 창이 좁으면 **Ctrl+,** 로 **프로젝트 설정**을 여세요. 각 항목에 마우스를 올리면 바뀔 연결을 미리 볼 수 있습니다.
+- **모듈 세부 설정**에서 첫 실행에 쓸 값을 지정할 수 있습니다. 생성 후에도 **프로젝트 설정**에서 같은 항목을 바꿀 수 있습니다. 숫자는 드래그하거나 Ctrl+클릭으로 입력하고 **기본값**으로 복원합니다. 비활성 항목에 마우스를 올리면 이유가 표시됩니다.
+- **카메라**에서 3인칭 거리와 1·3인칭 회전 속도를 조절합니다. **조작**에서 WASD와 방향키, 카메라 기본 조준과 이동 방향 조준을 선택하고 이동 속도를 정합니다. 다른 시점으로 바꿔도 이전에 설정한 3인칭 거리가 유지됩니다.
+- **게임플레이**에서 전투, 공격력, 상호작용과 길찾기를 설정합니다. 상호작용을 켜면 Game에서 E 키로 4m 이내의 구조물 표시를 켜고 끌 수 있습니다. 탑다운에서는 대상 쪽에 커서를 두세요.
+- 플레이 중 설정을 바꾸면 새 Player가 같은 틱에서 DX12 장면과 게임 상태를 복원한 뒤 실행을 이어갑니다. 새 조합은 빌드 시간이 걸릴 수 있습니다. **DX12 실행 확인**은 현재 리비전의 Player가 실제 프레임을 제출했을 때 표시됩니다.
+
+[모듈 설정 작성법과 적용 범위](apps/studio/MODULE_SETTINGS.md)
+
+`-ResetLayout`으로 패널 배치를 초기화하고 `-BuildOnly`로 실행 없이 빌드합니다. 웹 편집기는 `.\MachStudio.cmd -Web`으로 실행합니다. `-SoftwareDx12`와 `-NoBrowser`도 웹 편집기를 사용합니다.
 
 ## CLI와 AI로 액션 프로젝트 바꾸기
 
 ```powershell
 .\MachStudio.cmd -BuildOnly
-$maha = 'out/build/windows-development/Debug/maha.exe'
+$maha = 'out/build/windows-development/Release/maha.exe'
 $game = 'out/projects/MyArenaDemo'
 & $maha project inspect
 & $maha project create $game --preset action.third_person.pbr --target windows-x64
@@ -28,7 +42,7 @@ $game = 'out/projects/MyArenaDemo'
 & $maha history list --project $game
 ```
 
-`project inspect`는 로컬에서 해석 가능한 프리셋과 제외 사유를 돌려줍니다. 프로젝트를 지정하면 현재 바인딩, 의존성 순서, 장면, 설정 범위와 이력을 함께 읽습니다. `build`가 null이면 현재 리비전과 일치하는 빌드를 찾지 못한 상태입니다. 실제 프레임은 `run --capture`로 확인하세요.
+`project inspect`는 로컬에서 해석 가능한 프리셋과 제외 사유를 돌려줍니다. 프로젝트를 지정하면 현재 바인딩, 의존성 순서, 장면, 설정 범위와 이력을 함께 읽습니다. 이동 속도는 위 계획의 `--set`에 `movement_speed=7.25`처럼 0.01~32 m/s 사이의 값을 지정합니다. `build`가 null이면 현재 리비전과 일치하는 빌드를 찾지 못한 상태입니다. 실제 프레임은 `run --capture`로 확인하세요.
 
 ```powershell
 $id = [guid]::NewGuid().ToString()

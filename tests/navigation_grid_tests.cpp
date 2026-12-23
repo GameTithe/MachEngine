@@ -83,12 +83,28 @@ json native_paths(const std::filesystem::path& fixture)
         "Native A* did not find the complete wall detour");
     check(trace(detour) == trace(take(grid->find_path(start, goal))), "A* tie-breaking or grid revision was unstable");
     verify_segments(*rig.motor.queries(), start, detour);
+    const Vec3 moved_start{-3.86, -1.94, 0};
+    const Vec3 moved_goal{4.22, -1.84, 0};
+    const auto reused = take(grid->steer(moved_start, moved_goal, 3));
+    auto cold = take(navigation::Grid::create(*rig.motor.queries()));
+    auto expected = take(cold->steer(moved_start, moved_goal, 3));
+    expected.path.grid_revision = detour.grid_revision;
+    check(grid->search_count() == 1 && trace(reused.path) == trace(expected.path)
+        && vec(reused.velocity_mps) == vec(expected.velocity_mps),
+        "A cached route must steer from the current position to the precise moving goal");
+    verify_segments(*rig.motor.queries(), moved_start, reused.path);
+    take(grid->find_path(start, {4.75, -2, 0}));
+    take(grid->find_path({-3.25, -2, 0}, goal));
+    check(trace(take(grid->find_path(start, goal))) == trace(detour) && grid->search_count() == 3,
+        "Searches must distinguish source and goal cells and reuse interleaved paths");
 
     auto divided = take(navigation::Grid::create(*rig.motor.queries(), {.origin_m = {-6, -3, 0}, .columns = 24, .rows = 8}));
     const auto no_path = take(divided->steer(start, goal, 5));
     check(no_path.path.status == Status::unreachable && no_path.path.reason == Reason::no_path
         && no_path.path.points.empty() && no_path.velocity_mps.x == 0 && no_path.velocity_mps.y == 0,
         "Unreachable path did not stop the character");
+    check(trace(take(divided->find_path(start, goal))) == trace(no_path.path) && divided->search_count() == 1,
+        "Unreachable routes must preserve the initial search evidence on reuse");
     const auto blocked = take(grid->find_path(start, {0, -2, 0}));
     check(blocked.status == Status::unreachable && blocked.reason == Reason::blocked_goal, "Blocked goal did not get a distinct reason");
 
@@ -110,6 +126,8 @@ json native_paths(const std::filesystem::path& fixture)
         && expansions.expanded_nodes == 4096 && expansions.truncated && !expansions.points.empty(),
         "Expansion-budget path was not a bounded partial");
     verify_segments(*rig.motor.queries(), {20.25, 20.25, 0}, expansions);
+    check(trace(take(wide->find_path({20.25, 20.25, 0}, {59.75, 59.75, 0}))) == trace(expansions)
+        && wide->search_count() == 1, "Cached partial route changed expansion-limit evidence");
     auto long_grid = take(navigation::Grid::create(*rig.motor.queries(), {.origin_m = {20, -15, 0}, .columns = 320, .rows = 1}));
     const auto points = take(long_grid->find_path({20.25, -14.75, 0}, {179.75, -14.75, 0}));
     check(points.status == Status::partial && points.reason == Reason::point_limit
@@ -119,7 +137,9 @@ json native_paths(const std::filesystem::path& fixture)
 
     const auto wall = take(rig.motor.world()->resolve(take(kernel::Uuid::parse(wall_id))));
     take(rig.motor.world()->apply(std::array<world::Mutation, 1>{world::Move{wall, {0, 5, 0}}}));
+    const auto before_revision = grid->search_count();
     const auto revised = take(grid->find_path(start, goal));
+    check(grid->search_count() == before_revision + 1, "Changed static geometry reused a stale search");
     check(revised.status == Status::complete && revised.grid_revision != detour.grid_revision
         && revised.points.size() < detour.points.size(), "Static collider update did not invalidate the route cache");
     return {{"detour", trace(detour)}, {"unreachable", trace(no_path.path)}, {"blocked_goal", trace(blocked)},
@@ -157,6 +177,7 @@ json lua_paths(const std::filesystem::path& fixture)
     auto runtime = take(script::Runtime::create(*rig.motor.world(), std::array{chase}, rig.selected, {}, {grid.get(), rig.grants}));
     take(runtime->start());
     const auto initial_revision = take(grid->find_path(start, goal)).grid_revision;
+    const auto initial_searches = grid->search_count();
     double lowest = start.y;
     for (std::uint64_t tick = 1; tick <= 240; ++tick) {
         take(runtime->fixed_update());
@@ -168,6 +189,8 @@ json lua_paths(const std::filesystem::path& fixture)
         lowest = std::min(lowest, rig.foot().y);
     }
     const auto end = rig.foot();
+    const auto searches = grid->search_count() - initial_searches;
+    check(searches > 0 && searches < 120, "Moving Luau character repeated A* instead of reusing cell routes");
     check(std::hypot(end.x - goal.x, end.y - goal.y) < 0.08 && lowest < -3.35,
         "Real CharacterMotor did not follow the Lua detour to the goal");
     check(!runtime->navigation_trace().empty() && runtime->navigation_trace().back().status == Status::complete
@@ -250,6 +273,7 @@ end}
     check(phased.foot().x > start.x, "Next-tick intent did not reach the real CharacterMotor");
 
     return {{"foot", vec(end)}, {"lowest_y", lowest}, {"grid_revision", initial_revision},
+        {"path_requests", 480}, {"astar_searches", searches},
         {"trace_events", runtime->navigation_trace().size()}, {"unreachable_reason", name(waiting->navigation_trace().back().reason)},
         {"unreachable_velocity", vec(stop.front().velocity_mps)}, {"strict_type_error", compile_failed.error().code},
         {"failed_callback_rolled_back", true}, {"ownership_rejected", true}, {"partial_results_checked", true},

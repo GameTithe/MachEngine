@@ -1,7 +1,11 @@
 #include "engine/commands/journal.hpp"
 #include "engine/commands/authoring.hpp"
-#include "engine/contracts/melee_combat.hpp"
+#include "engine/commands/assetdb.hpp"
+#include "engine/commands/combat_script.hpp"
+#include "engine/commands/prefab.hpp"
 #include "engine/commands/launch.hpp"
+#include "engine/commands/module_settings.hpp"
+#include "engine/commands/movement_speed.hpp"
 #include "engine/commands/project.hpp"
 #include "engine/kernel/kernel.hpp"
 #include "engine/modules/player_profile.hpp"
@@ -9,10 +13,10 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <map>
-#include <set>
 #include <utility>
 #include <vector>
 
@@ -43,7 +47,8 @@ struct Arguments {
             }
             if (value == L"--json") continue;
             if (value == L"--headless" || value == L"--gpu-debug" || value == L"--reuse-native" ||
-                value == L"--debug-overlay" || value == L"--software-dx12") {
+                value == L"--debug-overlay" || value == L"--software-dx12" ||
+                value == L"--clear-variants" || value == L"--reset") {
                 if (!options.emplace(value, L"true").second) {
                     throw ValidationError("E_ARGUMENT", utf8(value), "Option is repeated");
                 }
@@ -94,45 +99,8 @@ fs::path preset_path(fs::path path)
     return path;
 }
 
-Json select_preset(const Json& active, const Json& preset)
+Json describe_camera_change(const maha::commands::ProjectSnapshot& active, std::string_view provider)
 {
-    if (!maha::modules::is_action_profile(preset.at("id").get_ref<const std::string&>()) ||
-        active.at("target") != preset.at("target")) {
-        throw ValidationError("E_PROFILE_PRESET", "/preset", "Choose a supported action preset for the current target");
-    }
-    auto candidate = active;
-    candidate["preset"] = {{"id", preset.at("id")}, {"version", preset.at("version")}};
-    const auto& next_bindings = preset.at("bindings");
-    std::set<std::string> replaced_providers;
-    for (const auto& [slot, owner] : active.at("bindings").items()) {
-        if (next_bindings.contains(slot) && next_bindings.at(slot) != owner) {
-            replaced_providers.insert(owner.get<std::string>());
-        }
-    }
-    auto roots = preset.at("modules");
-    const auto& next_roots = preset.at("modules");
-    for (const auto& root : active.at("modules")) {
-        const auto& id = root.at("id").get_ref<const std::string&>();
-        if (!replaced_providers.contains(id) &&
-            std::ranges::none_of(next_roots, [&](const Json& target) { return target.at("id") == id; })) {
-            roots.push_back(root);
-        }
-    }
-    candidate["modules"] = std::move(roots);
-    candidate["bindings"] = next_bindings;
-    auto settings = preset.at("settings");
-    settings.update(active.at("settings"), true);
-    candidate["settings"] = std::move(settings);
-    return candidate;
-}
-
-Json describe_camera_change(const maha::commands::ProjectSnapshot& active, std::string_view setting)
-{
-    constexpr std::string_view prefix = "camera.primary=";
-    if (!setting.starts_with(prefix)) {
-        throw ValidationError("E_ARGUMENT", "--set", "Expected camera.primary=<camera module> or combat.rules.damage=<damage>");
-    }
-    const auto provider = setting.substr(prefix.size());
     const auto requirements = maha::modules::camera_binding_requirements(provider);
     if (!requirements) {
         throw ValidationError("E_CAMERA_BINDING", "/bindings/camera.primary", "Unknown camera provider: " + std::string(provider));
@@ -154,6 +122,30 @@ Json describe_camera_change(const maha::commands::ProjectSnapshot& active, std::
             {"owner_head_before", current_camera == first_person ? "hidden" : "visible"},
             {"owner_head_after", provider == first_person ? "hidden" : "visible"}}},
         {"reason", "Camera selection requires confirming its matching control, aim and character presentation. Choose an action preset."}};
+}
+
+bool enum_setting(const maha::modules::Catalog& catalog, std::string_view key)
+{
+    for (const auto& [id, package] : catalog.packages) {
+        const auto* fields = maha::modules::runtime_fields(package.manifest);
+        if (fields && fields->contains(key)) return fields->at(key).at("type") == "enum";
+    }
+    return false;
+}
+
+Json setting_value(std::string_view text)
+{
+    if (text == "true") return true;
+    if (text == "false") return false;
+
+    const auto end = text.data() + text.size();
+    std::int64_t integer{};
+    const auto whole = std::from_chars(text.data(), end, integer);
+    if (whole.ec == std::errc{} && whole.ptr == end) return integer;
+    double number{};
+    const auto decimal = std::from_chars(text.data(), end, number);
+    if (decimal.ec == std::errc{} && decimal.ptr == end && std::isfinite(number)) return number;
+    throw ValidationError("E_ARGUMENT", "--set", "Expected a number, true, false or a module option ID");
 }
 
 std::uint64_t unsigned_argument(std::wstring_view value, std::string_view option)
@@ -213,6 +205,36 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
             });
         }
         return module;
+    }
+    if (command == L"asset" && verb == L"list") {
+        args.check(2, {L"--project"});
+        auto result = list_assets(args.required_path(L"--project"));
+        revision = result.at("revision");
+        return result;
+    }
+    if (command == L"asset" && verb == L"reimport") {
+        args.check(2, {L"--project", L"--id", L"--source", L"--style", L"--target", L"--variants",
+                       L"--clear-variants", L"--expected-key", L"--expected-revision"});
+        Json input = Json::object();
+        const auto copy = [&](std::wstring_view flag, std::string_view key) {
+            if (args.options.contains(flag)) input[key] = utf8(args.get(flag));
+        };
+        copy(L"--id", "asset_id");
+        copy(L"--source", "source");
+        copy(L"--style", "style");
+        copy(L"--target", "target");
+        copy(L"--variants", "variants");
+        copy(L"--expected-key", "expected_key");
+        if (args.options.contains(L"--clear-variants")) {
+            if (input.contains("variants")) throw ValidationError("E_ARGUMENT", "--variants", "Choose variants or clear them");
+            input["variants"] = nullptr;
+        }
+        if (args.options.contains(L"--expected-revision")) {
+            input["expected_revision"] = unsigned_argument(args.get(L"--expected-revision"), "--expected-revision");
+        }
+        auto result = reimport_asset(args.required_path(L"--project"), input);
+        revision = result.at("revision");
+        return result;
     }
     if (command == L"project" && verb == L"validate") {
         args.check(2, {L"--project"});
@@ -321,6 +343,36 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         }
         return finish_plan(std::move(plan));
     }
+    if (command == L"script" && verb == L"inspect") {
+        args.check(2, {L"--project"});
+        const auto active = snapshot_project(args.required_path(L"--project"));
+        revision = active.revision;
+        return combat_script(active.document, catalog);
+    }
+    if (command == L"script" && verb == L"plan") {
+        args.check(2, {L"--project", L"--source", L"--reset", L"--expected-sha256", L"--output-plan"});
+        const bool reset = args.options.contains(L"--reset");
+        if (reset == args.options.contains(L"--source")) {
+            throw ValidationError("E_ARGUMENT", "--source", "Choose one Luau source file or --reset");
+        }
+        const auto project = args.required_path(L"--project");
+        const auto active = snapshot_project(project);
+        auto candidate = active.document;
+        const Json expected = args.options.contains(L"--expected-sha256") ? Json(utf8(args.get(L"--expected-sha256")))
+            : combat_script(candidate, catalog).at("sha256");
+        const Json source = reset ? Json(nullptr) : Json(read_combat_script(args.required_path(L"--source")));
+        edit_combat_script(candidate, catalog, {{"op", "script"}, {"expected_sha256", expected}, {"source", source}});
+        auto plan = plan_change(project, candidate, catalog, &active);
+        validate_action_candidate(project, candidate);
+        return finish_plan(std::move(plan));
+    }
+    if (command == L"prefab" && verb == L"plan") {
+        args.check(2, {L"--project", L"--entity", L"--action", L"--value", L"--output-plan"});
+        const auto value = Json::parse(utf8(args.get(L"--value", L"null")), nullptr, false);
+        if (value.is_discarded()) throw ValidationError("E_ARGUMENT", "--value", "Expected a JSON value");
+        return finish_plan(plan_prefab(args.required_path(L"--project"), catalog,
+            utf8(args.get(L"--entity")), utf8(args.get(L"--action")), value));
+    }
     if (command == L"scene" && verb == L"plan") {
         args.check(2, {L"--project", L"--entity", L"--field", L"--value", L"--output-plan"});
         const auto value = Json::parse(utf8(args.get(L"--value")), nullptr, false);
@@ -334,33 +386,44 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         const bool external = args.options.contains(L"--candidate");
         const bool named = args.options.contains(L"--preset");
         const bool setting_requested = args.options.contains(L"--set");
-        constexpr std::wstring_view damage_key = L"combat.rules.damage=";
-        if (external == (named || setting_requested) ||
-            (named && setting_requested && !args.get(L"--set").starts_with(damage_key))) {
-            throw ValidationError("E_ARGUMENT", "/profile", "Choose --candidate, --preset, --set or a preset with damage");
+        const auto assignment = utf8(args.get(L"--set"));
+        const std::string_view setting = assignment;
+        const auto separator = setting.find('=');
+        const auto key = setting.substr(0, separator);
+        if (external == (named || setting_requested) || (named && key == "camera.primary")) {
+            throw ValidationError("E_ARGUMENT", "/profile", "Choose --candidate, --preset, --set or a preset with one module setting");
+        }
+        if (setting_requested && (key.empty() || separator == std::string_view::npos)) {
+            throw ValidationError("E_ARGUMENT", "--set", "Expected key=value");
         }
         const auto active = snapshot_project(project);
         auto candidate = active.document;
         if (external) {
             candidate = read_document(args.required_path(L"--candidate"), DocumentKind::project);
         } else if (named) {
-            candidate = select_preset(active.document, read_document(preset_path(args.required_path(L"--preset")), DocumentKind::preset));
+            candidate = maha::commands::select_preset(active.document, read_document(preset_path(args.required_path(L"--preset")), DocumentKind::preset));
         }
         if (setting_requested) {
-            const auto setting = args.get(L"--set");
-            if (setting.starts_with(damage_key)) {
-                const auto damage = unsigned_argument(setting.substr(damage_key.size()), "--set");
-                if (!is_action_profile(candidate.at("preset").at("id").get_ref<const std::string&>()) ||
-                    !candidate.at("settings").contains("combat") || damage == 0 || damage > maha::combat::maximum_damage) {
-                    throw ValidationError("E_ARGUMENT", "--set", "Choose damage from 1 to 10000 for an action profile");
-                }
-                candidate["settings"]["combat"]["rules"]["damage"] = damage;
-            } else {
-                auto description = describe_camera_change(active, utf8(setting));
+            const auto raw = setting.substr(separator + 1);
+            const auto& profile = candidate.at("preset").at("id").get_ref<const std::string&>();
+            if (key == "camera.primary") {
+                auto description = describe_camera_change(active, raw);
                 if (!description.is_null()) {
                     revision = active.revision;
                     return description;
                 }
+            } else if (is_action_profile(profile)) {
+                const auto name = key == "combat.rules.damage" ? "damage" : key;
+                // An enum can legitimately use "true" and "false" as option IDs.
+                const auto value = enum_setting(catalog, name) ? Json(std::string(raw)) : setting_value(raw);
+                set_module_setting(catalog, candidate, name, value);
+            } else if (key == "movement_speed" && is_scene_profile(profile)) {
+                const auto speed = setting_value(raw);
+                if (!valid_movement_speed(speed))
+                    throw ValidationError("E_ARGUMENT", "--set", "Choose a movement speed from 0.01 to 32 m/s for a scene profile");
+                candidate["settings"]["movement_speed"] = speed.get<double>();
+            } else {
+                throw ValidationError("E_ARGUMENT", "--set", "This profile does not accept the requested setting");
             }
         }
         auto result = plan_change(project, candidate, catalog, &active);

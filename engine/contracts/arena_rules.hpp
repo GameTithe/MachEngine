@@ -14,6 +14,13 @@ inline constexpr std::string_view rules_script = "arena_rules";
 enum class EnemyState { idle, chase, attack, recover, dead };
 enum class RoundState { playing, won, lost, restarting };
 
+struct ScriptCheckpoint {
+    std::uint32_t version{1};
+    std::uint64_t tick{}, heartbeat_remaining{}, active_until{};
+    RoundState round{};
+    friend bool operator==(const ScriptCheckpoint&, const ScriptCheckpoint&) = default;
+};
+
 struct Frame {
     std::uint64_t tick{};
     std::uint32_t player_health{};

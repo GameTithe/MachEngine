@@ -8,11 +8,14 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace maha::render {
+
+struct Dx12Compositor;
 
 struct Dx12Stats {
     std::string adapter;
@@ -63,7 +66,9 @@ public:
     ~Dx12Renderer();
 
     kernel::Result<void> resize(unsigned width, unsigned height);
-    kernel::Result<void> draw(const contracts::RenderSnapshot& snapshot, bool vsync = true);
+    kernel::Result<void> initialize_compositor(Dx12Compositor& compositor);
+    kernel::Result<void> draw(const contracts::RenderSnapshot& snapshot, bool vsync = true,
+                              Dx12Compositor* compositor = nullptr);
     kernel::Result<void> install_scene_pipeline(const RenderGraph& graph, std::string_view shader = {});
     kernel::Result<void> install_style_pipeline(const RenderGraph& graph, SceneStyleShaders shaders);
     kernel::Result<SkinReadback> readback_skin(std::uint64_t expected_tick, std::size_t mesh_draw);
@@ -75,9 +80,18 @@ public:
     std::vector<kernel::Diagnostic> validation_errors() const;
 
 private:
+    friend struct Dx12Preview;
     struct State;
     explicit Dx12Renderer(std::unique_ptr<State> state);
     std::unique_ptr<State> state_;
 };
+
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+struct Dx12Preview {
+    unsigned width{}, height{}, bytes{};
+    static kernel::Result<Dx12Preview> capture_bmp(Dx12Renderer& renderer, std::span<std::byte> output,
+                                                   unsigned max_width, unsigned max_height);
+};
+#endif
 
 }

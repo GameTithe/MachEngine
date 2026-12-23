@@ -73,6 +73,8 @@ public:
     kernel::Result<arena::EnemyDecision> enemy_update(const arena::Frame& frame);
     kernel::Result<arena::Subscription> round_subscription() const;
     kernel::Result<arena::RoundState> round_update(arena::Subscription subscription, const arena::Frame& frame);
+    kernel::Result<arena::ScriptCheckpoint> arena_checkpoint();
+    kernel::Result<void> restore_arena(const arena::ScriptCheckpoint& checkpoint);
 
 private:
     struct Impl;

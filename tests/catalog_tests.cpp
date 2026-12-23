@@ -1,4 +1,5 @@
 #include "engine/modules/catalog.hpp"
+#include "engine/modules/parameters.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -54,6 +55,45 @@ Json project()
         {"modules", Json::array({{{"id", "test.valid"}, {"version", "1.0.0"}}})},
         {"bindings", Json::object()}, {"settings", Json::object()}
     };
+}
+
+Json field(std::string_view type, const Json& initial)
+{
+    return {{"type", type}, {"default", initial}, {"label", "Label"}, {"group", "Group"},
+            {"description", "Help"}, {"order", 1}};
+}
+
+void check_field_metadata()
+{
+    auto bad = module("test.invalid");
+    auto& fields = bad["editor"]["fields"] = Json::object();
+    const auto reject = [&](std::string_view path) {
+        expect_error([&] { validate_document(bad, DocumentKind::module); }, "E_SCHEMA", path);
+        fields.clear();
+    };
+    fields["combat_enabled"] = field("boolean", true);
+    reject("/fields/combat_enabled");
+    fields["gate"] = field("boolean", true);
+    fields["optional"] = field("module", false);
+    fields["optional"]["enabled_if"] = "gate";
+    fields["optional"]["disabled_reason"] = "Requires gate";
+    reject("/fields/optional");
+    fields["speed"] = field("number", 5.0);
+    fields["speed"].update({{"min", 0}, {"max", 4}, {"step", 0.1}});
+    reject("/fields/speed");
+    fields["mode"] = field("enum", "true");
+    fields["mode"]["options"] = Json::array({{{"label", "On"}, {"value", "true"}},
+                                             {{"label", "Off"}, {"value", "false"}}});
+    validate_document(bad, DocumentKind::module);
+    require(maha::modules::accepts_parameter(fields.at("mode"), "false") &&
+            !maha::modules::accepts_parameter(fields.at("mode"), false), "enum IDs must retain their string type");
+    fields["mode"]["options"][1]["value"] = "true";
+    reject("/fields/mode");
+    bad["id"] = "maha.input";
+    fields["movement_mode"] = field("boolean", true);
+    reject("/fields/movement_mode");
+    bad["editor"].update({{"name", "Camera"}, {"role", "camera.primary"}, {"order", 0}});
+    reject("/editor/role");
 }
 
 void check_shapes()
@@ -188,14 +228,111 @@ void check_quarantine()
     }) == 2, "both conflicting manifests need precise diagnostics");
 }
 
+void check_field_ownership()
+{
+    const TestDirectory directory;
+    for (const auto* id : {"test.first", "test.second", "test.planned"}) {
+        auto manifest = module(id);
+        if (manifest.at("id") != "test.planned") manifest["implementation_status"] = "implemented";
+        manifest["editor"]["fields"]["extra_flag"] = field("boolean", false);
+        write_text(directory.path / id / "module.json", manifest.dump());
+    }
+    const auto catalog = maha::modules::load_catalog(directory.path);
+    require(catalog.packages.size() == 1 && catalog.packages.contains("test.planned"),
+            "a conflicting runtime key survived, or a planned package was treated as active");
+    require(catalog.diagnostics.size() == 2 && std::ranges::all_of(catalog.diagnostics, [](const auto& issue) {
+        return issue.code == "E_DUPLICATE_ID" && issue.location.ends_with("module.json#/editor/fields/extra_flag");
+    }), "each conflicting field must identify its manifest");
+}
+
+#ifdef MAHA_TEST_MODULE_RESOLVER
+void check_parameter_graph()
+{
+    using namespace maha::modules;
+    Catalog catalog;
+    const auto add = [&](const std::string& id) -> Json& {
+        auto& manifest = catalog.packages[id].manifest = module(id);
+        manifest["implementation_status"] = "implemented";
+        return manifest;
+    };
+    auto& base = add("test.valid");
+    auto& item = add("test.optional");
+    item["editor"]["fields"]["extra_enabled"] = field("module", false);
+    const auto profile = project();
+    const auto selector = [&](const Json& candidate) {
+        return module_parameters(catalog, candidate, activation_order(catalog, candidate)).at("extra_enabled");
+    };
+    item["dependencies"].push_back({{"id", "test.missing"}, {"version", "1.0.0"}});
+    const auto blocked = selector(profile);
+    require(blocked.at("enabled") == false && blocked.at("reason").get<std::string>().contains("test.missing"),
+            "an unavailable optional module needs the missing dependency reason");
+    add("test.missing");
+    require(selector(profile).at("enabled") == true, "valid optional dependency closure rejected");
+    const auto opted_in = module_selection(catalog, profile, "test.optional", true);
+    require(selector(opted_in).at("value") == true && selector(opted_in).at("enabled") == true,
+            "optional selection could not be switched back off");
+    base["dependencies"].push_back({{"id", "test.optional"}, {"version", "1.0.0"}});
+    require(selector(opted_in).at("enabled") == false, "transitively required module could be turned off");
+    base["dependencies"].clear();
+    base["conflicts"].push_back("test.optional");
+    require(selector(profile).at("enabled") == false, "an existing package's conflict was not checked");
+}
+
+void check_bound_fields()
+{
+    using namespace maha::modules;
+    Catalog catalog;
+    auto& camera = catalog.packages["maha.camera.third_person"].manifest = module("maha.camera.third_person");
+    camera["implementation_status"] = "implemented";
+    camera["provides"].push_back({{"contract", "camera.strategy"}, {"version", 1}});
+    camera["editor"] = {{"name", "Third"}, {"role", "camera.primary"}, {"order", 1}};
+    auto& distance = camera["editor"]["fields"]["camera_distance"] = field("number", 4);
+    distance.update({{"min", 1}, {"max", 12}, {"step", 0.05}});
+    validate_document(camera, DocumentKind::module);
+    auto& input = catalog.packages["maha.input"].manifest = module("maha.input");
+    input["implementation_status"] = "implemented";
+    auto& rotation = input["editor"]["fields"]["rotation_speed"] = field("number", 1);
+    rotation.update({{"min", 0.1}, {"max", 5}, {"step", 0.01}, {"requires_any", {"maha.camera.third_person"}},
+                     {"disabled_reason", "Use a compatible camera"}});
+    validate_document(input, DocumentKind::module);
+    auto profile = project();
+    profile["settings"]["module_settings"]["camera_distance"] = 6.25;
+    profile["bindings"]["camera.primary"] = "maha.camera.top_down";
+    Json order = {"maha.camera.third_person", "maha.input"};
+    const auto fields = [&] { return module_parameters(catalog, profile, order); };
+    const auto inactive = fields();
+    require(!inactive.contains("camera_distance") && inactive.at("rotation_speed").at("enabled") == false &&
+            runtime_parameters(inactive).empty(), "an unbound camera contributed runtime values");
+    profile["bindings"]["camera.primary"] = "maha.camera.third_person";
+    const auto active = runtime_parameters(fields());
+    require(active.at("camera_distance") == 6.25 && active.at("rotation_speed") == 1,
+            "rebinding did not recover an inactive override and the default");
+
+    auto& melee = catalog.packages["maha.combat.melee"].manifest = module("maha.combat.melee");
+    melee["implementation_status"] = "implemented";
+    auto& damage = melee["editor"]["fields"]["damage"] = field("integer", 10);
+    damage.update({{"min", 1}, {"max", 10000}, {"step", 1}});
+    order.push_back("maha.combat.melee");
+    expect_error(fields, "E_SETTINGS", "/settings/combat");
+    profile["settings"]["combat"]["rules"] = Json::array();
+    expect_error(fields, "E_SETTINGS", "/settings/combat/rules");
+}
+#endif
+
 }
 
 int main()
 {
     try {
         check_shapes();
+        check_field_metadata();
         check_runtime_shapes();
         check_quarantine();
+        check_field_ownership();
+#ifdef MAHA_TEST_MODULE_RESOLVER
+        check_parameter_graph();
+        check_bound_fields();
+#endif
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

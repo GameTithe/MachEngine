@@ -77,28 +77,43 @@ Result<ThirdPersonFrame> ThirdPersonCamera::update(const modules::ModuleHost& ho
         return fail("E_CAMERA_PROVIDER", "Third-person camera provider is not active");
     }
 
-    const auto planar = forward_from_angles(look.yaw_rad, 0);
     const auto& offset = settings_.pivot_offset_m;
     const auto& foot = state->foot_position;
-    const Vec3 pivot{foot.x + offset.x * planar.x - offset.y * planar.y,
-        foot.y + offset.x * planar.y + offset.y * planar.x, foot.z + offset.z};
+    Vec3 pivot{foot.x, foot.y, foot.z + offset.z};
     const QueryFilter filter{contracts::physics::camera_layers, target};
     const auto occupied = queries->overlap_sphere(pivot, settings_.collision_radius_m, filter, 1);
     if (!occupied) return std::unexpected(occupied.error());
     if (!occupied->entities.empty() || occupied->truncated) {
         return fail("E_CAMERA_OBSTRUCTED", "The orbit pivot is inside an obstacle");
     }
+
+    const auto* previous = arm_ && arm_->target == target ? &*arm_ : nullptr;
+    const auto recover = [&](double permitted, double last) {
+        if (!previous || last >= permitted) return permitted;
+        const auto elapsed = static_cast<double>(state->tick - previous->tick) / kernel::FixedClock::ticks_per_second;
+        return std::lerp(last, permitted, -std::expm1(-elapsed / settings_.recovery_seconds));
+    };
+
+    // Sweep from the character center even when the shoulder ends beyond a thin wall.
+    std::optional<QueryHit> shoulder_hit;
+    const auto requested = std::hypot(offset.x, offset.y);
+    auto shoulder = requested;
+    if (requested > 0) {
+        const auto planar = forward_from_angles(look.yaw_rad, 0);
+        const Vec3 lateral{offset.x * planar.x - offset.y * planar.y, offset.x * planar.y + offset.y * planar.x, 0};
+        const auto hit = queries->sweep_sphere(pivot, settings_.collision_radius_m, lateral, filter);
+        if (!hit) return std::unexpected(hit.error());
+        shoulder_hit = *hit;
+        shoulder = recover(safe_length(shoulder_hit, requested, settings_.skin_m), previous ? previous->shoulder_m : requested);
+        pivot.x += lateral.x * (shoulder / requested);
+        pivot.y += lateral.y * (shoulder / requested);
+    }
     const auto forward = forward_from_angles(look.yaw_rad, look.pitch_rad);
     const auto ideal_hit = queries->sweep_sphere(pivot, settings_.collision_radius_m,
         arm_vector(forward, settings_.arm_length_m), filter);
     if (!ideal_hit) return std::unexpected(ideal_hit.error());
     const auto permitted = safe_length(*ideal_hit, settings_.arm_length_m, settings_.skin_m);
-    auto arm_length = permitted;
-    if (arm_ && arm_->target == target && arm_->length_m < permitted) {
-        const auto elapsed = static_cast<double>(state->tick - arm_->tick) / kernel::FixedClock::ticks_per_second;
-        const auto blend = -std::expm1(-elapsed / settings_.recovery_seconds);
-        arm_length = std::lerp(arm_->length_m, permitted, blend);
-    }
+    auto arm_length = recover(permitted, previous ? previous->length_m : permitted);
     const auto final_hit = queries->sweep_sphere(pivot, settings_.collision_radius_m, arm_vector(forward, arm_length), filter);
     if (!final_hit) return std::unexpected(final_hit.error());
     arm_length = safe_length(*final_hit, arm_length, settings_.skin_m);
@@ -107,8 +122,9 @@ Result<ThirdPersonFrame> ThirdPersonCamera::update(const modules::ModuleHost& ho
     auto view = make_perspective_view(eye, look.yaw_rad, look.pitch_rad, settings_.lens, target, view_id, width, height);
     if (!view) return std::unexpected(view.error());
 
-    arm_ = ArmState{target, state->tick, arm_length};
-    return ThirdPersonFrame{std::move(*view), arm_length, *final_hit ? *final_hit : *ideal_hit,
+    arm_ = ArmState{target, state->tick, arm_length, shoulder};
+    const auto& arm_hit = *final_hit ? *final_hit : *ideal_hit;
+    return ThirdPersonFrame{std::move(*view), arm_length, arm_hit ? arm_hit : shoulder_hit,
         arm_length < settings_.minimum_arm_m};
 }
 

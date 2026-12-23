@@ -22,5 +22,31 @@
   "schemas": {"melee_combat": 1},
   "reload": {"configuration": "session", "implementation": "rebuild", "state": "session"},
   "tests": ["T-M2-09"],
-  "implementation_status": "implemented"
+  "implementation_status": "implemented",
+  "editor": {
+    "fields": {
+      "combat_enabled": {
+        "label": "전투",
+        "group": "게임플레이",
+        "type": "boolean",
+        "order": 10,
+        "default": true,
+        "description": "플레이어와 적의 공격을 켜거나 끕니다. 끄면 진행 중인 공격도 중지됩니다."
+      },
+      "damage": {
+        "label": "공격력",
+        "group": "게임플레이",
+        "type": "integer",
+        "order": 20,
+        "default": 10,
+        "min": 1,
+        "max": 10000,
+        "step": 0.5,
+        "unit": "",
+        "description": "한 번의 근접 공격으로 입히는 피해량입니다.",
+        "enabled_if": "combat_enabled",
+        "disabled_reason": "전투를 켜면 공격력을 변경할 수 있습니다."
+      }
+    }
+  }
 }

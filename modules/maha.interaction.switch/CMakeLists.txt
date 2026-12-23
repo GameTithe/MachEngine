@@ -1,0 +1,3 @@
+add_library(MahaModule_maha_dinteraction_dswitch STATIC src/switch.cpp src/module.cpp)
+target_link_libraries(MahaModule_maha_dinteraction_dswitch PUBLIC maha_world_core
+    PRIVATE maha_module_host MahaModule_maha_dphysics_djolt MahaModule_maha_dinput)

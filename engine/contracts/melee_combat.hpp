@@ -2,6 +2,7 @@
 
 #include "engine/contracts/game_intent.hpp"
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -55,6 +56,21 @@ struct Status {
     std::uint64_t cooldown_until{};
     std::uint64_t immune_until{};
     std::optional<std::uint64_t> attack_instance;
+};
+
+struct CombatCheckpoint {
+    std::uint32_t version{1};
+    std::uint64_t tick{}, last_attack{};
+    Rules rules;
+};
+
+struct FighterCheckpoint {
+    kernel::Uuid entity;
+    std::uint32_t health{};
+    std::uint64_t cooldown_until{}, immune_until{}, attack_id{}, attack_start{};
+    kernel::Vec3 direction{};
+    // Bit positions refer to the validated UUID-sorted roster, never to World handles.
+    std::array<std::uint64_t, 4> hit{};
 };
 
 struct CombatFrame {

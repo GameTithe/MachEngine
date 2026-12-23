@@ -92,6 +92,20 @@ return { info = bad })")};
     const auto unavailable = script::Runtime::create(*play, world_api, script_only);
     check(!unavailable && unavailable.error().code == "E_SCRIPT_TYPE", "unselected API escaped analysis");
 
+    const std::array<std::string, 2> combat_api{"maha.script.luau", "maha.combat.melee"};
+    for (const auto* expression : {"io.open", "http.request", "os.execute", "loadstring", "getfenv", "maha.move"}) {
+        const std::array denied{module(std::string("local value = ") + expression + "\nreturn { value = value }")};
+        const auto result = script::Runtime::create(*play, denied, combat_api);
+        check(!result && result.error().code == "E_SCRIPT_TYPE", "combat rule can access an undeclared host API");
+    }
+    // Check the actual VM globals too, even when a dynamic lookup bypasses static type information.
+    const std::array restricted{module(R"(local globals: any = _G
+assert(globals.io == nil and globals.http == nil and globals.package == nil)
+assert(globals.os.execute == nil and globals.os.getenv == nil and globals.os.remove == nil)
+assert(globals.loadstring == nil and globals.getfenv == nil and globals.setfenv == nil)
+return {})")};
+    take(script::Runtime::create(*play, restricted, combat_api));
+
     const std::array permitted{
         module(R"(local dep = require("dep")
 local validated: number = dep.speed
@@ -284,6 +298,62 @@ return {
     check(scheduled->pending_timers() == 0, "stop kept a module timer alive");
 }
 
+void verify_arena_checkpoint(const world::AuthoringWorld& authoring)
+{
+    const std::array<std::string, 4> providers{"maha.world", "maha.script.luau", "maha.ai.basic", "game.rules.arena"};
+    const std::array scripts{
+        script::ModuleSource{"arena_enemy", R"(--!strict
+local deadline = 0
+return {
+    state_version = 1,
+    export_state = function(): number return deadline end,
+    restore_state = function(value: number) deadline = value end,
+}
+)", "enemy.luau", {}},
+        script::ModuleSource{"arena_rules", R"(--!strict
+local phase: RoundState = "Playing"
+local function heartbeat() maha.after(3, "heartbeat") end
+return {
+    start = heartbeat, heartbeat = heartbeat, state_version = 1,
+    round_update = function(frame: ArenaFrame): RoundState return phase end,
+    export_state = function(): RoundState return phase end,
+    restore_state = function(value: RoundState) phase = value end,
+}
+)", "round.luau", {}}
+    };
+    auto first = authoring.create_play_world(), second = authoring.create_play_world();
+    auto old = take(script::Runtime::create(*first, scripts, providers));
+    auto next = take(script::Runtime::create(*second, scripts, providers));
+    check_result(old->start());
+    check_result(next->start());
+    const auto old_subscription = take(old->round_subscription());
+    check_result(old->fixed_update());
+    check(!old->arena_checkpoint(), "Accepted a mid-tick state export");
+    check_result(old->post_physics());
+    auto saved = take(old->arena_checkpoint());
+    check(saved.tick == 1 && saved.heartbeat_remaining == 2, "Lost the heartbeat deadline");
+    auto unsupported = saved;
+    ++unsupported.version;
+    check(!next->restore_arena(unsupported) && next->tick() == 0 && next->pending_timers() == 1,
+        "Invalid state version mutated the candidate");
+    saved.round = arena::RoundState::won;
+    saved.active_until = 9;
+    check_result(next->restore_arena(saved));
+    check(take(next->arena_checkpoint()) == saved && !next->restore_arena(saved), "State import was not single-use");
+    check(!next->round_update(old_subscription, {.tick = 1}) &&
+        take(next->round_update(take(next->round_subscription()), {.tick = 1})) == arena::RoundState::won,
+        "Accepted a callback from another World or lost the restored round");
+    check_result(old->stop());
+    check(!old->round_subscription() && !old->pending_timers(), "Retired arena kept a timer or subscription");
+    for (int i = 0; i < 2; ++i) {
+        check_result(next->fixed_update());
+        check_result(next->post_physics());
+    }
+    check(take(next->arena_checkpoint()).heartbeat_remaining == 3 && next->pending_timers() == 1,
+        "Heartbeat was duplicated or did not fire on the original tick");
+    check_result(next->stop());
+}
+
 void verify_imported_timer_scope(const world::AuthoringWorld& authoring)
 {
     auto play = authoring.create_play_world();
@@ -352,6 +422,7 @@ int main(int argc, char** argv)
         verify_transaction(authoring);
         verify_native_failures(authoring);
         verify_limits_and_timers(authoring);
+        verify_arena_checkpoint(authoring);
         verify_imported_timer_scope(authoring);
         std::cout << "Luau strict analysis, VM bindings, 60 Hz lifecycle and transactional replay passed.\n";
         return 0;

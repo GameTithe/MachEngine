@@ -1,4 +1,7 @@
 #include "apps/player/arena_round.hpp"
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+#include "engine/contracts/arena_checkpoint.hpp"
+#endif
 
 #include "engine/modules/module_host.hpp"
 #include "modules/game.rules.arena/program.hpp"
@@ -41,6 +44,8 @@ script::ModuleSource actor_source(const ArenaSettings& settings, const combat::R
     code.precision(17);
     code << "--!strict\nreturn { enemy = \"" << settings.enemy.str() << "\", detection = " << settings.detection_m
          << ", speed = " << settings.chase_speed_mps << ", reach = " << rules.reach_m
+         << std::boolalpha << ", combat_enabled = " << settings.combat_enabled
+         << ", navigation_enabled = " << settings.navigation_enabled
          << ", windup = " << rules.windup_ticks << ", active = " << rules.active_ticks << " }\n";
     return {"arena_actor", code.str(), "arena_actor.luau", {}};
 }
@@ -62,6 +67,21 @@ ArenaSettings ArenaSettings::read(const Json& request, bool use_replay)
     }
     auto result = ArenaSettings{require(kernel::Uuid::parse(config.at("enemy").get_ref<const std::string&>())),
         configured_number(config, "detection_m", 8, 30), configured_number(config, "chase_speed_mps", 3, 32), {}};
+    if (const auto options = request.find("module_settings"); options != request.end()) {
+        if (!options->is_object()) {
+            throw ValidationError("E_SETTINGS", "/settings/module_settings", "Expected module settings to be an object");
+        }
+        const auto enabled = [&](const char* key) {
+            const auto field = options->find(key);
+            if (field == options->end()) return true;
+            if (!field->is_boolean()) {
+                throw ValidationError("E_SETTINGS", std::string("/settings/module_settings/") + key, "Expected a boolean");
+            }
+            return field->get<bool>();
+        };
+        result.combat_enabled = enabled("combat_enabled");
+        result.navigation_enabled = enabled("navigation_enabled");
+    }
     if (use_replay && config.contains("replays")) {
         const auto& value = config.at("replays");
         if (!request.value("headless", false) || !value.is_array() || value.empty() || value.size() > 64
@@ -80,7 +100,8 @@ ArenaRound::ArenaRound(const ArenaSettings& settings, const world::AuthoringWorl
     : motor_(motor), player_(player), enemy_(settings.enemy), player_handle_(require(motor.world()->resolve(player))),
       enemy_handle_(require(motor.world()->resolve(enemy_))), enemy_owner_(host.owner_of(arena::enemy_module)),
       combat_(*motor.world(), *motor.queries(), player_, controller, modules, combat_config, project,
-        CombatSession::Opponent{enemy_, enemy_owner_})
+        CombatSession::Opponent{enemy_, enemy_owner_}),
+      combat_enabled_(settings.combat_enabled), navigation_enabled_(settings.navigation_enabled)
 {
     if (enemy_ == player_ || !host.invoke(enemy_owner_, "ai.behavior")
         || !host.invoke(host.owner_of(arena::rules_module), "rules.main")
@@ -130,9 +151,13 @@ std::vector<contracts::MoveIntent> ArenaRound::before_motor()
 void ArenaRound::after_motor(const std::optional<contracts::AimIntent>& aim, bool restart)
 {
     if (state_ == arena::RoundState::playing) {
-        std::optional<combat::TargetAttack> intent;
-        if (attacking_) intent = combat::TargetAttack{enemy_handle_, player_handle_, {enemy_, enemy_owner_, tick()}};
-        combat_.step(tick(), player_handle_, aim, intent);
+        if (combat_enabled_) {
+            std::optional<combat::TargetAttack> intent;
+            if (attacking_) intent = combat::TargetAttack{enemy_handle_, player_handle_, {enemy_, enemy_owner_, tick()}};
+            combat_.step(tick(), player_handle_, aim, intent);
+        } else {
+            combat_.step_inactive(tick());
+        }
     }
     require(script_->post_physics());
     const auto next = require(script_->round_update(subscription_, frame(restart)));
@@ -173,6 +198,8 @@ Json ArenaRound::baseline() const
 Json ArenaRound::evidence() const
 {
     auto record = baseline();
+    record["combat_enabled"] = combat_enabled_;
+    record["navigation_enabled"] = navigation_enabled_;
     record["transitions"] = transitions_;
     record["combat"] = combat_.snapshot();
     auto paths = Json::array();
@@ -185,6 +212,37 @@ Json ArenaRound::evidence() const
 }
 
 #ifdef MAHA_DEVELOPMENT_OVERLAY
+void ArenaRound::checkpoint(arena::Checkpoint& state) const
+{
+    const auto actors = frame(false);
+    state.player = player_;
+    state.enemy = enemy_;
+    state.player_position = actors.player_position;
+    state.enemy_position = actors.enemy_position;
+    state.script = require(script_->arena_checkpoint());
+    state.enemy_state = enemy_state_;
+    state.combat = combat_.checkpoint(state.fighters);
+    if (state.script.round != state_ || state.script.tick != actors.tick ||
+        (state_ == arena::RoundState::playing && state.combat.tick != actors.tick)) {
+        throw ValidationError("E_ARENA_STATE", setting, "Gameplay systems are not at a common tick boundary");
+    }
+}
+
+void ArenaRound::restore(const arena::Checkpoint& state)
+{
+    if (state.player != player_ || state.enemy != enemy_ || state.script.tick > state.tick ||
+        state.combat.tick > state.script.tick || arena::name(state.enemy_state).empty() ||
+        (state.script.round == arena::RoundState::playing && state.combat.tick != state.script.tick)) {
+        throw ValidationError("E_ARENA_STATE", setting, "Incompatible arena IDs, phase or clocks");
+    }
+    combat_.restore(state.combat, state.fighters, combat_enabled_);
+    require(script_->restore_arena(state.script));
+    state_ = state.script.round;
+    enemy_state_ = state.enemy_state;
+    transitions_ = Json::array({{{"tick", tick()}, {"round", arena::name(state_)},
+                                {"enemy", arena::name(enemy_state_)}, {"restored", true}}});
+}
+
 contracts::RenderDebugOverlay ArenaRound::debug_overlay() const
 {
     const auto fighters = combat_.fighters();

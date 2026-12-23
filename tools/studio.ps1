@@ -1,5 +1,9 @@
 param(
     [string]$Workspace,
+    [string]$Project,
+    [string]$Pipe,
+    [switch]$Web,
+    [switch]$ResetLayout,
     [switch]$SoftwareDx12,
     [switch]$NoBrowser,
     [switch]$BuildOnly
@@ -7,9 +11,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath (Join-Path $PSScriptRoot '..')
-$node = (Get-Command node.exe -CommandType Application).Source
-if (([version](& $node -p process.versions.node)).Major -lt 24) {
-    throw 'MachStudio requires Node.js 24 or newer.'
+$node = (Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue).Source
+$legacy = $Web -or $NoBrowser -or $SoftwareDx12
+if (!$node -or ([version](& $node -p process.versions.node)).Major -lt 24) {
+    if ($legacy) { throw 'The web editor requires Node.js 24 or newer.' }
+    Write-Warning 'Node.js 24 or newer is required for the Codex panel and MCP.'
 }
 
 $cmake = (Get-Command cmake.exe -CommandType Application -ErrorAction SilentlyContinue).Source
@@ -28,8 +34,23 @@ if (!$env:CMAKE_BUILD_PARALLEL_LEVEL) { $env:CMAKE_BUILD_PARALLEL_LEVEL = '4' }
 $env:MSBUILDDISABLENODEREUSE = '1'
 & $cmake --preset windows-development
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-& $cmake --build --preset windows-development --target maha
+if ($legacy) {
+    & $cmake --build --preset windows-development --target maha
+} else {
+    & $cmake --build --preset windows-development --config Release --target MachStudio maha
+}
 if ($LASTEXITCODE -or $BuildOnly) { exit $LASTEXITCODE }
+
+if (!$legacy) {
+    $options = @()
+    if ($Workspace) { $options += @('--workspace', $Workspace) }
+    if ($Project) { $options += @('--project', $Project) }
+    if ($Pipe) { $options += @('--pipe', $Pipe) }
+    if ($ResetLayout) { $options += '--reset-layout' }
+    & './out/build/windows-development/Release/MachStudio.exe' @options
+    if (!$?) { exit 1 }
+    exit 0
+}
 
 $options = @('apps/editor/server.mjs', '--cli', 'out/build/windows-development/Debug/maha.exe')
 if ($Workspace) { $options += @('--workspace', $Workspace) }
