@@ -41,7 +41,7 @@ def check_glb(data):
 
 def toon_settings(document):
     used = {p.get("material") for m in document["meshes"] for p in m["primitives"]}
-    style = dict(bands=[0.27, 0.65], shadow_color=[0.12, 0.15, 0.19], outline_width=1.5)
+    style = dict(bands=[0.02, 0.16], shadow_color=[0.12, 0.15, 0.19], outline_width=1.5)
     return {"schema_version": 1, "materials": [
         {"index": idx, "toon": style} for idx in sorted(used, key=lambda x: -1 if x is None else x)
     ]}
