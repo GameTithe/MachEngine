@@ -1,0 +1,61 @@
+import io
+import json
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+
+from PIL import Image
+
+from pipeline import check_glb, views, write
+from pixal import graph, EXPORT, VIEWS
+
+
+class Tests(unittest.TestCase):
+    def test_order(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td)/"turn.png"
+            im = Image.new("RGBA", (512, 192))
+            for i in range(4):
+                im.paste((50*i, 50, 10, 255), (128*i+10, 10, 128*i+110, 180))
+            im.save(path)
+            frames, opaque = views(path)
+            self.assertFalse(opaque)
+            self.assertEqual([Image.open(io.BytesIO(f)).getpixel((50, 50))[0]
+                              for f in frames], [0, 50, 100, 150])
+            im.paste((0, 0, 0, 0), (128, 0, 256, 192))
+            im.save(path)
+            with self.assertRaises(ValueError):
+                views(path)
+
+    def test_modes(self):
+        for texture in (0, 1024):
+            nodes = graph(list(VIEWS), 5, 1024, texture)
+            self.assertEqual(nodes[EXPORT]["class_type"], "SaveGLB")
+            self.assertEqual("196" in nodes, bool(texture))
+            self.assertEqual("193" in nodes, False)
+            for i, name in enumerate(VIEWS):
+                self.assertEqual(nodes[str(400+i)]["inputs"]["image"], name)
+                self.assertEqual(nodes["324"]["inputs"][name], [str(420+i), 0])
+        self.assertIn("193", graph(list(VIEWS), 5, 1024, 0, remove_background=True))
+        for names, resolution in [(list(VIEWS), 512), (["a"], 1024)]:
+            with self.assertRaises(ValueError):
+                graph(names, 5, resolution, 0)
+
+    def test_invalid_output(self):
+        content = json.dumps({"meshes": []}).encode()
+        bad = struct.pack("<4sIII4s", b"glTF", 2, 20+len(content), len(content), b"JSON")+content
+        for data in [bad, bad[:-1], b""]:
+            with self.assertRaises(ValueError):
+                check_glb(data)
+
+    def test_replace(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td)/"record"
+            write(path, b"first")
+            write(path, b"next")
+            self.assertEqual(path.read_bytes(), b"next")
+
+
+if __name__ == "__main__":
+    unittest.main()
