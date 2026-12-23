@@ -866,13 +866,31 @@ void Editor::character_panel()
     if (!toon) tint(amber, "프로젝트 렌더링 형식을 툰으로 바꾸면 조명 설정을 편집할 수 있습니다.");
     const auto settings = draft().project.at("settings").value("toon", Json::object());
     const bool editable = toon && can_edit();
+    // ImGui releases the widget a frame after its last change. Keep the draft untouched until then.
+    const auto finish_light = [&](const char* key, bool changed, std::array<float,4> values) {
+        if (changed) {
+            drag_id_ = key;
+            drag_value_ = values;
+        }
+        if (drag_id_ != key) return false;
+        if (!editable || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            drag_id_.clear();
+            return false;
+        }
+        if (ImGui::IsItemActive() || ImGui::IsMouseDown(0) || popup()) {
+            modifying_ = true;
+            return false;
+        }
+        drag_id_.clear();
+        return true;
+    };
     const auto scalar = [&](const char* key, const char* title, float fallback, float speed, float min, float max) {
-        float value = settings.value(key, fallback);
+        float value = drag_id_ == key ? drag_value_[0] : settings.value(key, fallback);
         tint(muted, title);
         ImGui::BeginDisabled(!editable);
         ImGui::SetNextItemWidth(-1);
-        ImGui::DragFloat(key, &value, speed, min, max, std::string_view(key) == "light_lux" ? "%.0f" : "%.3f");
-        const bool commit = ImGui::IsItemDeactivatedAfterEdit();
+        const bool changed = ImGui::DragFloat(key, &value, speed, min, max, std::string_view(key) == "light_lux" ? "%.0f" : "%.3f");
+        const bool commit = finish_light(key, changed, {value});
         record(std::string("character.toon.") + key, title, editable,
             {{"op","toon_settings"},{"field",key},{"value",value}}, value, "number");
         ImGui::EndDisabled();
@@ -885,23 +903,23 @@ void Editor::character_panel()
     scalar("light_lux", "광원 조도 (lux)", 1000.f, 10.f, 0, 1e9f);
     scalar("exposure_ev", "노출 (EV)", 0.f, .05f, -24, 24);
     auto outline = settings.value("outline_color", Json{0.02, 0.02, 0.025});
-    std::array<float,3> outline_rgb{outline.at(0).get<float>(), outline.at(1).get<float>(), outline.at(2).get<float>()};
+    auto outline_rgb = drag_id_ == "outline_color" ? drag_value_ : std::array<float,4>{outline.at(0).get<float>(), outline.at(1).get<float>(), outline.at(2).get<float>()};
     tint(muted, "외곽선 색상");
     ImGui::BeginDisabled(!editable);
     ImGui::SetNextItemWidth(-1);
-    ImGui::ColorEdit3("##character.toon.outline", outline_rgb.data(), ImGuiColorEditFlags_Float);
-    const bool outline_commit = ImGui::IsItemDeactivatedAfterEdit();
+    const bool outline_rgb_changed = ImGui::ColorEdit3("##character.toon.outline", outline_rgb.data(), ImGuiColorEditFlags_Float);
+    const bool outline_commit = finish_light("outline_color", outline_rgb_changed, outline_rgb);
     const Json outline_value{outline_rgb[0], outline_rgb[1], outline_rgb[2]};
     record("character.toon.outline_color", "외곽선 색상", editable,
         {{"op","toon_settings"},{"field","outline_color"},{"value",outline_value}}, outline_value, "color");
     ImGui::EndDisabled();
     if (outline_commit) submit({{"op","toon_settings"},{"field","outline_color"},{"value",outline_value}});
     const auto direction = settings.value("light_direction", Json{0.25, 0.5, 1.0});
-    std::array<float,3> vector{direction.at(0).get<float>(), direction.at(1).get<float>(), direction.at(2).get<float>()};
+    auto vector = drag_id_ == "light_direction" ? drag_value_ : std::array<float,4>{direction.at(0).get<float>(), direction.at(1).get<float>(), direction.at(2).get<float>()};
     ImGui::BeginDisabled(!editable);
     ImGui::SetNextItemWidth(-1);
-    ImGui::DragFloat3("광원 방향", vector.data(), .01f, -1, 1, "%.2f");
-    const bool commit = ImGui::IsItemDeactivatedAfterEdit();
+    const bool vector_changed = ImGui::DragFloat3("광원 방향", vector.data(), .01f, -1, 1, "%.2f");
+    const bool commit = finish_light("light_direction", vector_changed, vector);
     const Json direction_value{vector[0], vector[1], vector[2]};
     record("character.toon.light_direction", "광원 방향", editable,
         {{"op","toon_settings"},{"field","light_direction"},{"value",direction_value}}, direction_value, "vector3");
