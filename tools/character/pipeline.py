@@ -71,13 +71,19 @@ def toon_settings(document):
 
 def artwork(args):
     """Explicit network operation, only the requested input is uploaded."""
+    if args.output.exists():
+        raise FileExistsError("Choose a new output to preserve the approved design")
+    if args.provider == "codex":
+        from codex_art import generate
+        prompt = args.prompt
+        if not args.reference:
+            prompt = "Single full-body character. " + prompt
+        return write(args.output, generate(prompt, args.reference))
     fields = dict(prompt=args.prompt, model=args.model, size="1536x1024",
                   background="transparent", output_format="png")
     url = "https://api.openai.com/v1/images/"
     params = dict(headers={"Authorization": "Bearer " + os.environ["OPENAI_API_KEY"]},
                   timeout=(10, 600))
-    if args.output.exists():
-        raise FileExistsError("Choose a new output to preserve the approved design")
     if args.reference:
         with args.reference.open("rb") as stream:
             response = requests.post(url+"edits", data=fields,
@@ -338,6 +344,7 @@ def main():
     for mode in ("concept", "turnaround", "detail"):
         image = sub.add_parser(mode)
         image.set_defaults(run=artwork)
+        image.add_argument("--provider", choices=("codex", "api"), default="codex")
         image.add_argument("--prompt", required=mode=="concept", default="")
         image.add_argument("--reference", type=Path, required=mode!="concept")
         image.add_argument("--output", type=Path, required=True)

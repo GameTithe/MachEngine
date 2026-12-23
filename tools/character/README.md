@@ -36,7 +36,13 @@ Tk를 포함한 Python 환경에서 실행한다. 캐릭터마다 별도 작업 
 
 ## 원화와 피드백
 
-이미 승인한 가로형 4면 PNG가 있으면 바로 build로 진행한다. concept, turnaround, detail만 OpenAI API에 프롬프트 및 지정한 원본을 전송한다. OPENAI_API_KEY와 이미지 API 사용 권한이 필요하고 요금이 발생할 수 있다. 새 결과 경로를 사용해 이전 승인본을 보존한다.
+이미 승인한 가로형 4면 PNG가 있으면 바로 build로 진행한다. 작업창의 원화·피드백·4면·상세 생성은 Codex CLI의 ChatGPT 로그인을 사용한다. Windows에서는 `MAHA_CHARACTER_PYTHON`에 Python 실행 파일의 절대 경로를 지정하거나 `%USERPROFILE%\MachAI\.venv\Scripts\python.exe`에 의존성을 설치한다. 둘 다 없으면 PATH에서 Python을 찾는다.
+
+1. 이미지 생성이 가능한 최신 Codex CLI를 설치하고 같은 Windows 계정에서 `codex login`으로 ChatGPT에 로그인한다. `codex login status`에 `Logged in using ChatGPT`가 나오는지 확인한다. 다른 계정으로 로그인했다면 사용할 계정으로 다시 로그인한다.
+2. 작업창을 다시 열고 설명을 입력한 뒤 **새 원화 생성**을 눌러 전송을 승인한다. ChatGPT의 Codex 사용 한도가 적용된다. 피드백에는 선택한 원화와 수정 요청을 사용한다.
+3. 원화가 마음에 들면 **원화 승인 · 4면 생성**을 누른다. 4면을 확인하고 **승인 · 3D 생성 / 재개**를 누른다.
+
+CLI의 concept, turnaround, detail도 기본값은 `--provider codex`다. API 사용은 `--provider api`를 명시할 때만 가능하며 별도의 OPENAI_API_KEY와 요금이 필요하다. 로그인 또는 생성 실패 시 API로 자동 전환하지 않는다. 새 결과 경로를 사용해 이전 승인본을 보존한다.
 
 ```powershell
 $tool = 'tools/character/pipeline.py'
