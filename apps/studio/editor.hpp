@@ -59,7 +59,7 @@ private:
     render::Dx12Renderer& renderer_;
     Compositor& compositor_;
     modules::Catalog catalog_;
-    Document document_;
+    Document document_{};
     Viewport viewport_;
     PlaySession play_;
     Bridge bridge_;
@@ -80,7 +80,8 @@ private:
         {"script", "Luau###script", "Luau"},
         {"assistant", "AI 어시스턴트###assistant", "AI 어시스턴트"},
     }};
-    std::string focus_panel_, current_panel_, filter_, new_name_;
+    std::string focus_panel_, current_panel_, filter_, new_name_, open_path_, open_error_;
+    bool pending_open_{};
     struct ProjectChoices {
         std::string style{"maha.render.toon"}, camera{"maha.camera.third_person"};
         std::string preset() const;
@@ -157,6 +158,8 @@ private:
     void dockspace();
     void shortcuts();
     void dialog();
+    void startup();
+    void project_browser();
     void project_setup();
     std::string project_name_error(const std::string& name) const;
     void role_choices(bool creating, const Json& bindings, const Json& parameters);

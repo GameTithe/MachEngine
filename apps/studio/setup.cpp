@@ -135,7 +135,8 @@ void Editor::module_choices(ChoiceArea area, bool compact, std::string_view role
     const auto& labels = saved.at("labels");
     const bool creating = area == ChoiceArea::project;
     const bool toolbar = area == ChoiceArea::toolbar;
-    const auto& bindings = draft().project.at("bindings");
+    const Json empty_bindings = Json::object();
+    const auto& bindings = creating ? empty_bindings : draft().project.at("bindings");
     const auto prefix = creating ? "project" : toolbar ? "toolbar" : "settings";
     const auto enabled = creating || can_configure();
     const auto s = theme_.scale;
