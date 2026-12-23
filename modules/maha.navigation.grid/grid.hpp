@@ -22,6 +22,7 @@ public:
     static kernel::Result<std::unique_ptr<Grid>> create(const physics::QueryWorld& physics, GridSettings settings = {});
     ~Grid() override;
     std::uint64_t world_epoch() const override;
+    std::uint64_t search_count() const;
     kernel::Result<contracts::navigation::PathResult> find_path(kernel::Vec3 start, kernel::Vec3 goal) const override;
     kernel::Result<contracts::navigation::Steering> steer(kernel::Vec3 start, kernel::Vec3 goal, double speed_mps) const override;
 

@@ -1,0 +1,179 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer, type Socket } from "node:net";
+import { test, type TestContext } from "node:test";
+import { app, init, rpc, tool } from "./test_client.ts";
+import { editor, pipeName, type Request } from "./client.ts";
+import { guard } from "./commands.ts";
+
+const state = { revision: 12, context: "session-23", project: "모험", selected: null };
+const commands = { commands: [{ op: "save", description: "저장" }] };
+const screenshot = {
+    mimeType: "image/png",
+    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Xzf0AAAAASUVORK5CYII=",
+};
+const accepted = { status: "accepted", job: "7", revision: state.revision, context: "session-24" };
+const job = { id: accepted.job, status: "running", cancellable: true };
+const action = { ...guard(state), command: { op: "save" } };
+const stale = { code: "E_STALE_CONTEXT", message: "문맥이 변경되었습니다." };
+
+async function pipe(t: TestContext, custom?: (socket: Socket, request: Request) => void) {
+    const id = randomUUID();
+    const sockets = new Set<Socket>();
+    const requests: Request[] = [];
+    const server = createServer(socket => {
+        sockets.add(socket);
+        socket.on("close", () => sockets.delete(socket));
+        socket.on("error", () => {});
+        socket.setEncoding("utf8");
+        let line = "";
+        socket.on("data", chunk => {
+            line += chunk;
+            if (!line.endsWith("\n")) return;
+            const request = JSON.parse(line) as Request;
+            requests.push(request);
+            if (custom) return custom(socket, request);
+            const result = { state, commands, screenshot, job, action: accepted }[request.op];
+            const reply = request.op === "action" && request.expected_context !== state.context
+                ? { ok: false, error: stale } : { ok: true, result };
+            socket.end(JSON.stringify(reply) + "\n");
+        });
+    });
+    server.listen(pipeName(id));
+    await once(server, "listening");
+    t.after(async () => {
+        for (const socket of sockets) socket.destroy();
+        const closed = once(server, "close");
+        server.close();
+        await closed;
+    });
+    return { id, requests };
+}
+
+test("one local session per client, with no remote hosts or arbitrary pipe paths", async () => {
+    for (const id of ["", "../session", "other\\name", "\\\\server\\pipe\\test", "x".repeat(97), undefined]) {
+        assert.throws(() => editor(id), { code: "E_ARGUMENT" });
+    }
+    await assert.rejects(editor(randomUUID())({ op: "state" }), { code: "E_STUDIO_UNAVAILABLE" });
+});
+
+test("job queries bind a reply to the requested operation and validate its lifecycle", async t => {
+    const { id, requests } = await pipe(t);
+    const studio = editor(id);
+    assert.deepEqual(await studio({ op: "job", id: job.id }), job);
+    await assert.rejects(studio({ op: "job", id: "different" }), { code: "E_PROTOCOL" });
+    assert.equal(requests.length, 2);
+    for (const data of [{ status: "unknown" }, { status: "cancelled" }, { cancellable: "yes" }]) {
+        const malformed = await pipe(t, socket => socket.end(JSON.stringify({ ok: true, result: { ...job, ...data } }) + "\n"));
+        await assert.rejects(editor(malformed.id)({ op: "job", id: job.id }), { code: "E_PROTOCOL" });
+    }
+});
+
+test("the pipe reader assembles UTF-8 split mid-character", async t => {
+    const { id } = await pipe(t, socket => {
+        const data = Buffer.from(JSON.stringify({ ok: true, result: state }) + "\r\n");
+        const cut = data.indexOf("모") + 1;
+        socket.write(data.subarray(0, cut));
+        setImmediate(() => socket.end(data.subarray(cut)));
+    });
+    assert.deepEqual(await editor(id)({ op: "state" }), state);
+});
+
+test("timeouts, aborts, truncated replies and malformed results neither hang nor retry", async t => {
+    const { id, requests } = await pipe(t, socket => {
+        const replies = [
+            "bad\n", "{}", '{"ok":true,"result":{}}\n', '{}\n{}\n',
+            '{"ok":true,"result":{"mimeType":"image/png","data":"not-a-png"}}\n',
+            '{"ok":true,"result":{"status":"unknown","revision":12,"context":"id"}}\n',
+        ];
+        const next = replies[requests.length - 1];
+        if (next) socket.end(next);
+    });
+    const studio = editor(id);
+    for (const op of ["state", "state", "state", "state", "screenshot"] as const) {
+        await assert.rejects(studio({ op }), { code: "E_PROTOCOL" });
+    }
+    await assert.rejects(studio({ op: "action", ...action }), { code: "E_PROTOCOL" });
+    await assert.rejects(editor(id, 100)({ op: "action", ...action }), { code: "E_TIMEOUT" });
+    await assert.rejects(studio({ op: "state" }, AbortSignal.abort()), { code: "E_CANCELLED" });
+    assert.equal(requests.length, 7);
+});
+
+test("CLI emits one JSON envelope and refuses malformed or stale IPC commands", async t => {
+    const { id, requests } = await pipe(t);
+    const read = await app("cli.ts", id, ["state"]);
+    assert.deepEqual(read, { code: 0, rows: [{ ok: true, result: state }] });
+    const write = await app("cli.ts", id, ["action"], JSON.stringify(action));
+    assert.deepEqual(write, { code: 0, rows: [{ ok: true, result: accepted }] });
+    const rejected = await app("cli.ts", id, ["action"], JSON.stringify({ ...action, expected_context: "old" }));
+    assert.deepEqual(rejected, { code: 1, rows: [{ ok: false, error: stale }] });
+    for (const input of ["private data", '{"command":{"op":"save"}}', " ".repeat(65537)]) {
+        const invalid = await app("cli.ts", id, ["action"], input);
+        assert.equal(invalid.code, 1);
+        assert.equal(invalid.rows[0].error.code, "E_ARGUMENT");
+        assert(!JSON.stringify(invalid.rows).includes("private data"));
+    }
+    const early = await app("cli.ts", id, ["ask", "--revision", "11", "--context", "old"], "상자를 옮겨 줘");
+    assert.equal(early.rows[0].error.code, "E_STALE_REVISION");
+    assert.deepEqual(requests, [
+        { op: "state" }, { op: "action", ...action },
+        { op: "action", ...action, expected_context: "old" }, { op: "state" },
+    ]);
+});
+
+test("CLI sends guarded quick save and load without accepting slot paths", async t => {
+    const { id, requests } = await pipe(t);
+    const commands = [{ op: "quick_save" }, { op: "quick_load" }];
+    for (const command of commands) {
+        const input = { ...guard(state), command };
+        const result = await app("cli.ts", id, ["action"], JSON.stringify(input));
+        assert.deepEqual(result, { code: 0, rows: [{ ok: true, result: accepted }] });
+        const invalid = { ...input, command: { ...command, path: "file" } };
+        const rejected = await app("cli.ts", id, ["action"], JSON.stringify(invalid));
+        assert.equal(rejected.rows[0].error.code, "E_ARGUMENT");
+    }
+    assert.deepEqual(requests, commands.map(command => ({ op: "action", ...guard(state), command })));
+});
+
+test("MCP stdio handshake, discovery, state, catalogue, PNG and guarded action interoperate", async t => {
+    const { id, requests } = await pipe(t);
+    const { code, rows } = await app("mcp.ts", id, [], init("2025-11-25") + rpc(2, "tools/list")
+        + tool(3, "studio_state") + tool(4, "studio_commands") + tool(5, "studio_screenshot")
+        + tool(6, "studio_action", action) + tool(7, "studio_action", { ...action, expected_context: "old" }));
+    assert.equal(code, 0);
+    assert.deepEqual(rows.map(row => row.id), [1, 2, 3, 4, 5, 6, 7]);
+    assert.equal(rows[0].result.protocolVersion, "2025-11-25");
+    assert.deepEqual(rows[1].result.tools.map((tool: { name: string }) => tool.name),
+        ["studio_state", "studio_commands", "studio_screenshot", "studio_action"]);
+    assert.equal(rows[1].result.tools[3].annotations.destructiveHint, true);
+    assert.deepEqual(rows[2].result.structuredContent, state);
+    assert.deepEqual(JSON.parse(rows[3].result.content[0].text), commands);
+    assert.deepEqual(rows[4].result.content, [{ type: "image", ...screenshot }]);
+    assert.deepEqual(rows[5].result.structuredContent, accepted);
+    assert.equal(rows[6].result.isError, true);
+    assert.deepEqual(JSON.parse(rows[6].result.content[0].text), stale);
+    assert.deepEqual(requests.map(request => request.op), ["state", "commands", "screenshot", "action", "action"]);
+});
+
+test("MCP malformed, cancelled, blind and unsupported requests never reach the editor", async t => {
+    const { id, requests } = await pipe(t);
+    const { rows } = await app("mcp.ts", id, [], "not json\n" + "x".repeat(132 * 1024) + "\n"
+        + tool(0, "studio_action", action) + init("2025-03-26") + rpc(2, "ping")
+        + tool(3, "studio_ask") + tool(4, "studio_action", { command: action.command })
+        + tool(5, "studio_screenshot", { path: "outside" }) + rpc(6, "nonexistent")
+        + tool(7, "studio_state") + tool(8, "studio_action", action)
+        + rpc(undefined, "notifications/cancelled", { requestId: 8 }));
+    const byId = new Map(rows.map(row => [row.id, row]));
+    assert.equal(rows.filter(row => row.error?.code === -32700).length, 2);
+    assert.equal(byId.get(0).error.code, -32002);
+    assert.equal(byId.get(1).result.protocolVersion, "2025-03-26");
+    assert.deepEqual(byId.get(2).result, {});
+    assert.equal(byId.get(3).error.code, -32602);
+    assert.equal(byId.get(4).result.isError, true);
+    assert.equal(byId.get(5).result.isError, true);
+    assert.equal(byId.get(6).error.code, -32601);
+    assert(!("structuredContent" in byId.get(7).result));
+    assert(!byId.has(8));
+    assert.deepEqual(requests, [{ op: "state" }]);
+});

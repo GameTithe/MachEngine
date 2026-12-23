@@ -21,5 +21,10 @@
   "conflicts": [],
   "schemas": {},
   "reload": { "configuration": "session", "implementation": "rebuild", "state": "session" },
-  "tests": ["T-M2-03"]
+  "tests": ["T-M2-03"],
+  "editor": {
+    "name": "탑다운",
+    "role": "camera.primary",
+    "order": 30
+  }
 }

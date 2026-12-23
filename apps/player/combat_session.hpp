@@ -22,10 +22,16 @@ public:
 
     void step(std::uint64_t tick, kernel::Handle actor, const std::optional<contracts::AimIntent>& aim,
         std::optional<combat::TargetAttack> targeted = {});
+    void step_inactive(std::uint64_t tick);
     std::optional<contracts::ActorRenderPose> render_pose(std::uint64_t render_tick) const;
     std::vector<combat::Status> fighters() const;
     const combat::Rules& rules() const { return rules_; }
     modules::Json snapshot() const;
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+    combat::CombatCheckpoint checkpoint(std::span<combat::FighterCheckpoint> fighters) const;
+    void restore(const combat::CombatCheckpoint& checkpoint, std::span<const combat::FighterCheckpoint> fighters,
+        bool combat_enabled);
+#endif
 
 private:
     combat::Rules rules_;

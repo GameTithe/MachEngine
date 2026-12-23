@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "maha.interaction.switch",
+  "version": "0.1.0",
+  "kind": "native",
+  "scope": "runtime",
+  "engine_api": 1,
+  "platforms": ["windows-x64"],
+  "provides": [{"contract": "interaction.switch", "version": 1}],
+  "requires": [
+    {"contract": "input.actions", "version": 1},
+    {"contract": "physics.query", "version": 1}
+  ],
+  "dependencies": [
+    {"id": "maha.input", "version": "0.1.0"},
+    {"id": "maha.physics.jolt", "version": "0.1.0"}
+  ],
+  "conflicts": [],
+  "schemas": {},
+  "reload": {"configuration": "session", "implementation": "rebuild", "state": "session"},
+  "tests": ["T-M3-08", "T-M3-09"],
+  "implementation_status": "implemented",
+  "editor": {
+    "name": "근거리 스위치",
+    "fields": {
+      "interaction_enabled": {
+        "label": "상호작용",
+        "group": "게임플레이",
+        "type": "module",
+        "order": 30,
+        "default": false,
+        "description": "E 키로 정면 4m 안의 구조물 표시를 켜고 끕니다. 활성화하면 프로젝트에 스위치 모듈을 추가합니다."
+      }
+    }
+  }
+}

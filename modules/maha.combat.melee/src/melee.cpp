@@ -101,6 +101,15 @@ struct Melee::Session {
     std::uint64_t tick{};
     std::uint64_t next_attack{};
     std::uint64_t rules_revision{};
+
+    Result<void> check_tick(std::uint64_t fixed_tick) const
+    {
+        if (!program || fixed_tick != tick + 1 ||
+            fixed_tick > exact_tick_limit - std::max(duration(rules), std::uint64_t(rules.immunity_ticks))) {
+            return std::unexpected(fail("E_COMBAT_TICK", "Combat requires the next fixed tick and accepted rules"));
+        }
+        return {};
+    }
 };
 
 Melee::Melee(std::unique_ptr<Session> session) : session_(std::move(session)) {}
@@ -166,16 +175,27 @@ Result<void> Melee::replace_rules(std::string_view source, std::uint64_t revisio
     return {};
 }
 
+Result<void> Melee::step_inactive(std::uint64_t fixed_tick)
+{
+    auto& session = *session_;
+    if (auto checked = session.check_tick(fixed_tick); !checked) return checked;
+    // Keep the restored checkpoint intact until the first resumed tick, then cancel pending strikes.
+    for (auto& fighter : session.fighters) {
+        if (!fighter.attack) continue;
+        fighter.attack.reset();
+        fighter.cooldown = 0;
+    }
+    session.tick = fixed_tick;
+    return {};
+}
+
 Result<std::vector<Event>> Melee::step(std::uint64_t fixed_tick, std::span<const AttackRequest> requests,
     std::span<const TargetAttack> targeted)
 {
     auto& session = *session_;
     const auto& rules = session.rules;
     const auto lock_ticks = duration(rules);
-    if (!session.program || fixed_tick != session.tick + 1
-        || fixed_tick > exact_tick_limit - std::max(lock_ticks, std::uint64_t(rules.immunity_ticks))) {
-        return std::unexpected(fail("E_COMBAT_TICK", "Combat requires the next fixed tick and accepted rules"));
-    }
+    if (auto checked = session.check_tick(fixed_tick); !checked) return std::unexpected(std::move(checked.error()));
     auto staged = session.fighters;
     std::vector<std::optional<Vec3>> presses(staged.size());
     std::vector<bool> received(staged.size());
@@ -303,6 +323,74 @@ std::vector<Status> Melee::snapshot() const
             fighter.attack ? std::optional(fighter.attack->id) : std::nullopt});
     }
     return output;
+}
+
+Result<CombatCheckpoint> Melee::checkpoint(std::span<FighterCheckpoint> fighters) const
+{
+    static_assert(max_combatants == std::tuple_size_v<decltype(FighterCheckpoint::hit)> * 64);
+    if (fighters.size() != session_->fighters.size()) {
+        return std::unexpected(fail("E_COMBAT_STATE", "Checkpoint requires the complete roster"));
+    }
+    for (std::size_t i = 0; i < fighters.size(); ++i) {
+        const auto& actor = session_->fighters[i];
+        auto& value = fighters[i];
+        value = {actor.authored.entity, actor.health, actor.cooldown, actor.immunity};
+        if (!actor.attack) continue;
+        value.attack_id = actor.attack->id;
+        value.attack_start = actor.attack->start;
+        value.direction = actor.attack->direction;
+        for (std::size_t target = 0; target < fighters.size(); ++target) {
+            if (actor.attack->hit[target]) value.hit[target / 64] |= std::uint64_t{1} << (target % 64);
+        }
+    }
+    return CombatCheckpoint{1, session_->tick, session_->next_attack, session_->rules};
+}
+
+Result<void> Melee::restore(const CombatCheckpoint& state, std::span<const FighterCheckpoint> fighters)
+{
+    const auto& rules = session_->rules;
+    if (!session_->program || session_->tick || state.version != 1 || !state.tick ||
+        state.tick > exact_tick_limit - 36000 || state.last_attack > state.tick * fighters.size() ||
+        fighters.size() != session_->fighters.size() || state.rules.active_ticks != rules.active_ticks ||
+        state.rules.windup_ticks != rules.windup_ticks || state.rules.recovery_ticks != rules.recovery_ticks ||
+        state.rules.immunity_ticks != rules.immunity_ticks || state.rules.reach_m != rules.reach_m) {
+        return std::unexpected(fail("E_COMBAT_STATE", "Incompatible combat checkpoint, roster or timing"));
+    }
+    auto staged = session_->fighters;
+    for (std::size_t i = 0; i < fighters.size(); ++i) {
+        const auto& saved = fighters[i];
+        auto& actor = staged[i];
+        if (saved.entity != actor.authored.entity || saved.health > actor.authored.health ||
+            saved.cooldown_until > state.tick + duration(rules) ||
+            saved.immune_until > state.tick + rules.immunity_ticks) {
+            return std::unexpected(fail("E_COMBAT_STATE", "Incompatible fighter", saved.entity.str()));
+        }
+        actor.health = saved.health;
+        actor.cooldown = saved.cooldown_until;
+        actor.immunity = saved.immune_until;
+        if (!saved.attack_id) continue;
+        const auto& direction = saved.direction;
+        if (!actor.health || saved.attack_id > state.last_attack || !saved.attack_start ||
+            saved.attack_start > state.tick || saved.cooldown_until <= state.tick ||
+            saved.attack_start + duration(rules) != saved.cooldown_until ||
+            direction.z != 0 || !std::isfinite(direction.x) || !std::isfinite(direction.y) ||
+            std::abs(std::hypot(direction.x, direction.y) - 1) > 1e-6 ||
+            std::ranges::count(fighters, saved.attack_id, &FighterCheckpoint::attack_id) != 1) {
+            return std::unexpected(fail("E_COMBAT_STATE", "Invalid active attack", saved.entity.str()));
+        }
+        actor.attack.emplace(Attack{saved.attack_id, saved.attack_start, direction, std::vector<bool>(staged.size())});
+        for (std::size_t target = 0; target < max_combatants; ++target) {
+            if (!(saved.hit[target / 64] & (std::uint64_t{1} << (target % 64)))) continue;
+            if (target >= staged.size() || target == i) {
+                return std::unexpected(fail("E_COMBAT_STATE", "Invalid attack contacts", saved.entity.str()));
+            }
+            actor.attack->hit[target] = true;
+        }
+    }
+    session_->fighters = std::move(staged);
+    session_->tick = state.tick;
+    session_->next_attack = state.last_attack;
+    return {};
 }
 
 std::uint64_t Melee::tick() const { return session_->tick; }

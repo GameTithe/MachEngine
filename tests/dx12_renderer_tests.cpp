@@ -385,6 +385,13 @@ void verify_scene_graph()
     ++stale.tick;
     const auto failed_pose = renderer.draw(stale, false);
     require(!failed_pose && failed_pose.error().code == "E_RENDER_PALETTE", "Scene accepted a stale pose palette");
+    auto reimport = snapshot;
+    auto broken = std::make_shared<maha::contracts::RenderAsset>(*snapshot.mesh_draws.front().asset);
+    broken->primitives.front().indices.back() = 3;
+    reimport.mesh_draws.front().asset = broken;
+    const auto failed_reimport = renderer.draw(reimport, false);
+    require(!failed_reimport && failed_reimport.error().code == "E_RENDER_MESH",
+        "Reimport with the same content ID reused validation of a different asset");
     checked(renderer.capture_bmp("dx12-asset-retained.bmp"));
     require(renderer.stats().pipeline_generation == serial
         && read_bmp("dx12-asset-retained.bmp", width, height).pixels == before.pixels,
@@ -392,6 +399,26 @@ void verify_scene_graph()
     checked(renderer.draw(snapshot, false));
     checked(renderer.install_scene_pipeline(graph, {}));
     require(renderer.stats().pipeline_generation == serial + 1, "Valid pipeline did not replace active scene generation");
+
+    // Cycle through both in-flight frames and the spare slot before checking the result.
+    const auto render_repeated = [&](const RenderSnapshot& view) {
+        for (unsigned i = 0; i < 4; ++i) checked(renderer.draw(view, false));
+        checked(renderer.capture_bmp("dx12-asset-reused.bmp"));
+        return read_bmp("dx12-asset-reused.bmp", width, height);
+    };
+    require(render_repeated(snapshot).pixels == before.pixels, "Recycled scene resources changed the output");
+    auto smaller = snapshot;
+    smaller.mesh_draws.pop_back();
+    auto replacement = std::make_shared<maha::contracts::RenderAsset>(*smaller.mesh_draws.front().asset);
+    for (auto& mip : replacement->textures.front().mips) {
+        for (std::size_t i = 0; i < mip.rgba.size(); i += 4) std::swap(mip.rgba[i], mip.rgba[i + 2]);
+    }
+    smaller.mesh_draws.front().asset = replacement;
+    const auto replaced = render_repeated(smaller);
+    require(std::ranges::count_if(replaced.pixels, [](Rgb pixel) {
+        return pixel[0] < 10 && pixel[1] < 10 && pixel[2] > 80;
+    }) > 100, "Replacement asset with the same content ID retained a stale texture");
+    require(render_repeated(snapshot).pixels == before.pixels, "Restoring a skinned draw reused stale resources");
 
     for (unsigned i = 0; i < 3; ++i) {
         checked(renderer.resize(0, 0));
@@ -413,7 +440,7 @@ void verify_scene_graph()
     const auto stats = renderer.stats();
     const auto errors = renderer.validation_errors();
     if (!errors.empty()) throw std::runtime_error(errors.front().message);
-    require(stats.scene_frames == 8 && stats.skinned_draws == 8 && stats.resize_count == 3 && stats.debug_layer
+    require(stats.scene_frames == 20 && stats.skinned_draws == 16 && stats.resize_count == 3 && stats.debug_layer
         && stats.completed_fence == stats.signaled_fences, "Scene submission, resize or fence evidence is incomplete");
     std::cout << stats.adapter << ", scene_frames=" << stats.scene_frames << ", skinned_draws=" << stats.skinned_draws
               << ", resizes=" << stats.resize_count << ", ERROR/CORRUPTION=" << errors.size()
@@ -485,6 +512,14 @@ SceneOutput geometry_pixel(Pixel input, bool front : SV_IsFrontFace) {
         snapshot.mesh_draws = {{asset, 0, item("unused", {2, 0, 0}, 1, {}).world, pose,
             {static_cast<float>(i) / 2, 1, 1, 1}}};
         checked(renderer.draw(snapshot, false));
+        auto short_pose = std::make_shared<RenderPose>(*pose);
+        short_pose->joint_palette.pop_back();
+        auto invalid = snapshot;
+        invalid.mesh_draws.push_back(snapshot.mesh_draws.front());
+        invalid.mesh_draws.back().pose = short_pose;
+        const auto result = renderer.draw(invalid, false);
+        require(!result && result.error().code == "E_RENDER_PALETTE",
+            "A second instance of cached geometry used a palette missing its highest joint");
         const auto bmp = std::string("dx12-skinned-frame-") + cases[i] + ".bmp";
         checked(renderer.capture_bmp(bmp));
         const auto image = read_bmp(bmp, width, height);
@@ -657,6 +692,23 @@ void verify_toon(const std::filesystem::path& directory)
     const auto graph = scene_render_graph();
     const auto sources = maha::toon::shader_sources();
     checked(renderer.install_style_pipeline(graph, sources));
+    checked(renderer.install_scene_pipeline(graph, {}));
+    const auto compile_time = [&] {
+        checked(renderer.begin_measurement());
+        return checked(renderer.end_measurement()).shader_compile_ms;
+    };
+    const auto compiled = renderer.stats();
+    const auto initial_compile_ms = compile_time();
+    checked(renderer.install_style_pipeline(graph, sources));
+    require(compile_time() == initial_compile_ms
+        && renderer.stats().pipeline_generation == compiled.pipeline_generation + 1,
+        "Returning to the same Toon pipeline recompiled its shaders or lost the generation");
+    auto invalid_sources = sources;
+    invalid_sources.resolve = "invalid shader";
+    const auto failed = renderer.install_style_pipeline(graph, invalid_sources);
+    require(!failed && failed.error().code == "E_DX12_SHADER"
+        && renderer.stats().pipeline_generation == compiled.pipeline_generation + 1,
+        "A changed resolve shader bypassed compilation or replaced Toon after failure");
     const auto generation = renderer.stats().pipeline_generation;
     RenderSnapshot snapshot;
     snapshot.lighting.light_direction = {0, 0, 1};

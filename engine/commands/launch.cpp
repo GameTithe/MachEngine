@@ -1,4 +1,7 @@
 #include "engine/commands/launch.hpp"
+#include "engine/commands/movement_speed.hpp"
+#include "engine/modules/parameters.hpp"
+#include "engine/commands/prefab.hpp"
 #include "engine/commands/authoring.hpp"
 
 #include "engine/assets/ready.hpp"
@@ -20,7 +23,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cmath>
 #include <cstddef>
 #include <fstream>
 #include <iostream>
@@ -37,6 +39,7 @@ namespace fs = std::filesystem;
 using modules::Json;
 using modules::ValidationError;
 
+constexpr unsigned studio_player_version = 4;
 const fs::path source_root = fs::u8path(MAHA_SOURCE_ROOT);
 const fs::path cmake_exe = fs::u8path(MAHA_CMAKE_COMMAND);
 
@@ -76,7 +79,7 @@ private:
     bool registered_{};
 };
 
-DWORD wait_for_agent(HANDLE process, const fs::path& cancel_file, DWORD budget)
+DWORD wait_for_agent(HANDLE process, const fs::path& cancel_file, DWORD budget, std::stop_token stop)
 {
     auto deadline = GetTickCount64() + budget;
     bool cancelling = false;
@@ -84,6 +87,7 @@ DWORD wait_for_agent(HANDLE process, const fs::path& cancel_file, DWORD budget)
         const DWORD result = WaitForSingleObject(process, 100);
         if (result != WAIT_TIMEOUT) return result;
         const auto now = GetTickCount64();
+        if (stop.stop_requested()) throw ValidationError("E_CANCELLED", "", "Studio request cancelled");
         if (!cancelling && agent_cancel_requested.load(std::memory_order_relaxed)) {
             NativeHandle request(CreateFileW(cancel_file.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
                                              CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr));
@@ -137,9 +141,20 @@ std::wstring quote_argument(std::wstring_view argument)
     return result;
 }
 
+DWORD wait_for_studio_player(HANDLE process, const std::stop_token& stop)
+{
+    // A child window can be in a synchronous send to the editor while the editor itself is closing.
+    while (!stop.stop_requested()) {
+        const auto wait = WaitForSingleObject(process, 100);
+        if (wait != WAIT_TIMEOUT) return wait;
+    }
+    return WaitForSingleObject(process, 3'000);
+}
+
 DWORD run_process(const fs::path& executable, const std::vector<std::wstring>& arguments,
                   const fs::path& working, const fs::path& log, const fs::path& error_log,
-                  std::optional<std::string_view> agent_input = std::nullopt, DWORD process_timeout = INFINITE)
+                  std::optional<std::string_view> agent_input = std::nullopt, DWORD process_timeout = INFINITE,
+                  const StudioRun* studio = nullptr, std::stop_token stop = {})
 {
     SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
     const DWORD output_sharing = FILE_SHARE_READ | (agent_input ? FILE_SHARE_DELETE : 0);
@@ -188,8 +203,12 @@ DWORD run_process(const fs::path& executable, const std::vector<std::wstring>& a
     }
     const std::unique_ptr<_PROC_THREAD_ATTRIBUTE_LIST, decltype(&DeleteProcThreadAttributeList)>
         attribute_scope(attributes, &DeleteProcThreadAttributeList);
-    std::array<HANDLE, 3> handles{input.get(), output.get(), error_output.get()};
-    const auto count = error_output ? 3 : 2;
+    std::array<HANDLE, 4> handles{input.get(), output.get(), error_output.get()};
+    auto count = error_output ? 3 : 2;
+    if (studio) {
+        handles[count++] = studio->channel;
+        line += L" " + std::to_wstring(reinterpret_cast<std::uintptr_t>(studio->channel));
+    }
     if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.data(),
                                    static_cast<SIZE_T>(count) * sizeof(HANDLE), nullptr, nullptr)) {
         throw ValidationError("E_PROCESS", path_text(executable), "Cannot restrict inherited process handles");
@@ -202,15 +221,15 @@ DWORD run_process(const fs::path& executable, const std::vector<std::wstring>& a
     startup.StartupInfo.hStdError = error_output ? error_output.get() : output.get();
     startup.lpAttributeList = attributes;
     PROCESS_INFORMATION process{};
-    const AgentConsoleCancellation console_control(agent_input.has_value());
+    const AgentConsoleCancellation console_control(agent_input.has_value() && !stop.stop_possible());
     DWORD creation = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
     NativeHandle job;
-    if (agent_input) {
+    if (agent_input || studio) {
         job.reset(CreateJobObjectW(nullptr, nullptr));
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         if (!job || !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
-            throw ValidationError("E_PROCESS", "", "Cannot bind AgentHost lifetime to the CLI");
+            throw ValidationError("E_PROCESS", "", "Cannot bind child lifetime to its parent");
         }
         creation |= CREATE_SUSPENDED;
     }
@@ -224,15 +243,17 @@ DWORD run_process(const fs::path& executable, const std::vector<std::wstring>& a
     NativeHandle thread(process.hThread);
     if (job && (!AssignProcessToJobObject(job.get(), handle.get()) || ResumeThread(thread.get()) == DWORD(-1))) {
         TerminateProcess(handle.get(), 1);
-        throw ValidationError("E_PROCESS", "", "Cannot start isolated AgentHost process");
+        throw ValidationError("E_PROCESS", "", "Cannot start isolated child process");
     }
-    const auto wait = agent_input ? wait_for_agent(handle.get(), log.parent_path() / "cancel", process_timeout)
-                                  : WaitForSingleObject(handle.get(), process_timeout);
+    const auto wait = studio ? wait_for_studio_player(handle.get(), studio->stop)
+        : agent_input ? wait_for_agent(handle.get(), log.parent_path() / "cancel", process_timeout, stop)
+                      : WaitForSingleObject(handle.get(), process_timeout);
     if (wait == WAIT_TIMEOUT) {
         if (!agent_input) {
             TerminateProcess(handle.get(), 1);
             WaitForSingleObject(handle.get(), 5000);
-            throw ValidationError("E_TIMEOUT", path_text(executable), "Player verification timed out");
+            throw ValidationError("E_TIMEOUT", path_text(executable),
+                                  studio ? "Player did not stop in time" : "Player verification timed out");
         }
         if (agent_cancel_requested.load(std::memory_order_relaxed)) {
             throw ValidationError("E_CANCELLED", "", "AgentHost did not finish cancelling within the grace period");
@@ -248,25 +269,31 @@ DWORD run_process(const fs::path& executable, const std::vector<std::wstring>& a
 
 void require_success(const fs::path& executable, const std::vector<std::wstring>& arguments,
                      const fs::path& working, const fs::path& log, const fs::path& error_log = {},
-                     DWORD process_timeout = INFINITE)
+                     DWORD process_timeout = INFINITE, const StudioRun* studio = nullptr)
 {
-    const auto code = run_process(executable, arguments, working, log, error_log, std::nullopt, process_timeout);
+    const auto code = run_process(executable, arguments, working, log, error_log, std::nullopt, process_timeout, studio);
     if (code != 0) {
         throw ValidationError("E_PROCESS", path_text(error_log.empty() ? log : error_log),
                               "Child process failed with exit code " + std::to_string(code));
     }
 }
 
-std::string build_configuration(std::string_view configuration)
+std::string build_configuration(std::string_view configuration, PlayerTarget target)
 {
+    if (target == PlayerTarget::studio) {
+        if (configuration != "development")
+            throw ValidationError("E_ARGUMENT", "--configuration", "Studio requires a development Player");
+        // Keep the development preset's embedded controls with optimized native code.
+        return "Release";
+    }
     if (configuration == "development" || configuration == "tests") return "Debug";
     if (configuration == "shipping") return "Release";
     throw ValidationError("E_ARGUMENT", "--configuration", "Expected development, tests or shipping");
 }
 
-fs::path artifact_path(const fs::path& build_dir, std::string_view configuration)
+fs::path artifact_path(const fs::path& build_dir, std::string_view mode)
 {
-    return build_dir / "artifacts" / build_configuration(configuration) / "maha_foundation_player.exe";
+    return build_dir / "artifacts" / mode / "maha_foundation_player.exe";
 }
 
 std::string movement_base_sha256(Json project)
@@ -340,6 +367,7 @@ struct VerifiedPlayer {
     Json lock;
     fs::path directory;
     fs::path executable;
+    std::string cmake_config;
 };
 
 VerifiedPlayer verify_player(Json receipt, const fs::path& receipt_path)
@@ -350,20 +378,53 @@ VerifiedPlayer verify_player(Json receipt, const fs::path& receipt_path)
         throw ValidationError("E_BUILD_STALE", path_text(receipt_path), "Invalid build ID");
     }
     const auto build_dir = source_root / "out" / "player-build" / id;
-    const auto asset = artifact_path(build_dir, receipt.at("configuration").get<std::string>());
+    // Older receipts used the default CMake configuration for their preset.
+    const auto& configuration = receipt.at("configuration").get_ref<const std::string&>();
+    const auto recorded_mode = receipt.find("cmake_config");
+    const auto target = configuration == "development" && recorded_mode != receipt.end() && *recorded_mode == "Release"
+        ? PlayerTarget::studio : PlayerTarget::standard;
+    const auto mode = build_configuration(configuration, target);
+    if (recorded_mode != receipt.end() && *recorded_mode != mode) {
+        throw ValidationError("E_BUILD_STALE", path_text(receipt_path), "Invalid Player build configuration");
+    }
+    const auto asset = artifact_path(build_dir, mode);
     auto lock = modules::read_document(build_dir / "selected.lock.json", modules::DocumentKind::lock);
     if (!receipt.at("revision").is_number_unsigned() || receipt.at("engine_build_id") != receipt.at("artifact_sha256")
         || modules::sha256(read_all(asset)) != receipt.at("artifact_sha256").get<std::string>()
         || modules::sha256(lock.dump()) != receipt.at("lock_sha256").get<std::string>()) {
         throw ValidationError("E_BUILD_STALE", path_text(build_dir), "Build artifact or selected lock changed");
     }
-    return {std::move(receipt), std::move(lock), build_dir, asset};
+    return {std::move(receipt), std::move(lock), build_dir, asset, mode};
 }
 
 VerifiedPlayer cached_player(const fs::path& root)
 {
     const auto receipt_path = root / ".maha" / "build.json";
     return verify_player(Json::parse(read_all(receipt_path)), receipt_path);
+}
+
+std::string verified_scene_build_lock(const VerifiedPlayer& player)
+{
+    const auto& receipt = player.receipt;
+    const auto built_lock_file = player.directory / "built.lock.json";
+    const auto built_lock_bytes = read_all(built_lock_file);
+    const auto toolchain = read_all(source_root / "toolchain.lock.json");
+    if (modules::sha256(built_lock_bytes) != receipt.value("built_lock_sha256", std::string{})
+        || modules::sha256(toolchain) != receipt.value("toolchain_lock_hash", std::string{})) {
+        throw ValidationError("E_BUILD_STALE", path_text(built_lock_file), "Build lock or toolchain changed");
+    }
+    const auto& artifact_hash = receipt.at("artifact_sha256");
+    auto expected_built_lock = player.lock;
+    expected_built_lock["status"] = "built";
+    expected_built_lock["engine_build_id"] = artifact_hash;
+    expected_built_lock["toolchain_lock_hash"] = receipt.at("toolchain_lock_hash");
+    expected_built_lock["luau_revision"] = Json::parse(toolchain).at("luau").at("revision");
+    for (auto& module : expected_built_lock.at("modules")) module["native_build_id"] = artifact_hash;
+    if (modules::parse_document(built_lock_bytes, modules::DocumentKind::lock, path_text(built_lock_file))
+        != expected_built_lock) {
+        throw ValidationError("E_BUILD_STALE", path_text(built_lock_file), "Built lock does not match the verified selection");
+    }
+    return built_lock_bytes;
 }
 
 bool matches_build(const VerifiedPlayer& player, const ProjectSnapshot& project, const Json& lock)
@@ -400,14 +461,7 @@ Json primitive_request(const fs::path& root, const ProjectSnapshot& project, con
     if (modules::is_action_profile(profile) && (!settings.contains("arena") || !settings.at("arena").is_object())) {
         throw ValidationError("E_ARENA_CONFIG", "/settings/arena", "An action profile requires arena settings");
     }
-    const auto configured_speed = settings.value("movement_speed", Json(1.0));
-    if (!configured_speed.is_number()) {
-        throw ValidationError("E_SETTINGS", "/settings/movement_speed", "Expected a number");
-    }
-    const auto speed = configured_speed.get<double>();
-    if (!std::isfinite(speed) || speed < 0.01 || speed > 32.0) {
-        throw ValidationError("E_SETTINGS", "/settings/movement_speed", "Expected a number from 0.01 to 32");
-    }
+    const auto speed = configured_movement_speed(settings);
     Json request{{"scene", path_text(scene)}, {"asset_project", path_text(root)},
                  {"revision", project.revision}, {"movement_speed", speed},
                  {"ticks", options.ticks}, {"headless", options.headless}, {"gpu_debug", options.gpu_debug}};
@@ -425,6 +479,13 @@ Json primitive_request(const fs::path& root, const ProjectSnapshot& project, con
     if (settings.contains("combat")) request["combat"] = settings.at("combat");
     if (settings.contains("arena")) request["arena"] = settings.at("arena");
     return request;
+}
+
+void apply_runtime_settings(Json& request, const modules::Catalog& catalog, const Json& project, const Json& selected)
+{
+    const auto fields = modules::module_parameters(catalog, project, selected);
+    request["module_settings"] = modules::runtime_parameters(fields);
+    if (fields.contains("damage")) request["combat"]["rules"]["damage"] = fields.at("damage").at("value");
 }
 
 fs::path request_scene(const Json& request)
@@ -481,6 +542,90 @@ void validate_scene(const fs::path& scene, const fs::path& asset_project, const 
         const auto& error = authored.error();
         throw ValidationError(error.code, error.path, error.message);
     }
+}
+
+// A reimport or an edit to the original scene can change playback without a new project revision.
+std::string playback_digest(const fs::path& root, const Json& project, const fs::path& scene,
+                            std::set<std::string> references)
+{
+    try {
+        Json inputs{{"scene", modules::sha256(read_all(scene))}};
+        const auto& settings = project.at("settings");
+        if (settings.contains("combat") && settings.at("combat").contains("animation")) {
+            const auto id = settings.at("combat").at("animation").at("asset_id").get<std::string>();
+            const auto parsed = kernel::Uuid::parse(id);
+            if (!parsed || parsed->str() != id) return {};
+            if (references.insert(id).second && !assets::read_ready_asset(root, *parsed)) return {};
+        }
+        for (const auto& id : references) {
+            const auto path = root / ".maha" / "assets" / "records" / (id + ".json");
+            inputs["assets"][id] = modules::sha256(assets::read_file(path, assets::max_ready_bytes));
+        }
+        if (project.at("bindings").value("render.style", "") == "maha.render.pbr" &&
+            settings.contains("pbr") && settings.at("pbr").contains("ibl")) {
+            const auto path = root / fs::u8path(settings.at("pbr").at("ibl").get<std::string>());
+            inputs["ibl"] = modules::sha256(assets::read_file(path, assets::max_metadata_bytes));
+        }
+        return modules::sha256(inputs.dump());
+    } catch (const std::exception&) {
+        return {};
+    }
+}
+
+Json verification_record(const VerifiedPlayer& player, const ProjectSnapshot& active, std::string_view inputs,
+                         const std::string& run_id, const Json& report, std::string_view log_bytes,
+                         std::string_view session_bytes)
+{
+    const auto& receipt = player.receipt;
+    const auto& lock = player.lock;
+    const auto& order = lock.at("activation_order");
+    if (inputs.empty() || receipt.at("revision") != active.revision ||
+        (receipt.at("configuration") == "development" && receipt.at("studio_player_version") != studio_player_version) ||
+        lock.at("target") != active.document.at("target") || lock.at("project_profile") != active.document.at("preset").at("id") ||
+        report.at("service_invoked") != true || report.at("activation_order") != order ||
+        report.at("registered_modules") != order || report.at("state").at("project_revision") != active.revision ||
+        report.at("render_style").at("provider") != lock.at("bindings").at("render.style").at("provider") ||
+        report.at("camera").at("provider") != lock.at("bindings").at("camera.primary").at("provider") ||
+        std::ranges::find(order, Json("maha.render.dx12")) == order.end()) return nullptr;
+
+    const auto& gpu = report.at("gpu");
+    const auto& shared = gpu.at("shared_scene");
+    const auto positive = [](const Json& n) { return n.is_number_unsigned() && n != 0; };
+    if (gpu.at("software_adapter") != false || !gpu.at("errors").is_number_unsigned() || gpu.at("errors") != 0 ||
+        gpu.at("adapter").get_ref<const std::string&>().empty() || !positive(gpu.at("submitted_frames")) ||
+        !positive(shared.at("frames")) || shared.at("frames") > gpu.at("submitted_frames") ||
+        !positive(shared.at("visible_mesh_draws")) || !positive(report.at("arena").at("process_id"))) return nullptr;
+
+    verified_scene_build_lock(player);
+    Json summary{{"verified", true}, {"project_id", active.document.at("project_id")}, {"revision", active.revision},
+        {"target", lock.at("target")}, {"profile", lock.at("project_profile")}, {"run_id", run_id},
+        {"build_id", receipt.at("build_id")}, {"engine_build_id", receipt.at("engine_build_id")},
+        {"lock_sha256", receipt.at("lock_sha256")}, {"adapter", gpu.at("adapter")},
+        {"submitted_frames", gpu.at("submitted_frames")}, {"errors", 0}, {"software_adapter", false}};
+    return {{"schema_version", 1}, {"verification", std::move(summary)}, {"inputs_sha256", inputs},
+        {"receipt_sha256", modules::sha256(receipt.dump())}, {"run_sha256", modules::sha256(log_bytes)},
+        {"session_sha256", modules::sha256(session_bytes)}};
+}
+
+Json read_verification(const fs::path& root, const VerifiedPlayer& player, const ProjectSnapshot& active,
+                       std::string_view inputs)
+{
+    const Json pending{{"verified", false}};
+    const auto file = player.directory / "verification.json";
+    if (inputs.empty() || !fs::is_regular_file(file)) return pending;
+    const auto published_lock = root / "modules.lock.json";
+    if ((active.revision || fs::exists(published_lock)) &&
+        modules::read_document(published_lock, modules::DocumentKind::lock) != player.lock) return pending;
+    const auto stored = Json::parse(assets::read_file(file, 64 * 1024));
+    const auto id = stored.at("verification").at("run_id").get<std::string>();
+    const auto parsed = kernel::Uuid::parse(id);
+    if (!parsed || parsed->str() != id) return pending;
+    const auto log = assets::read_file(player.directory / ("run-" + id + ".json"), assets::max_metadata_bytes);
+    const auto session = assets::read_file(player.directory / ("session-" + id + ".json"), assets::max_metadata_bytes);
+    if (stored.at("run_sha256") != modules::sha256(log) || stored.at("session_sha256") != modules::sha256(session))
+        return pending;
+    const auto expected = verification_record(player, active, inputs, id, Json::parse(log), log, session);
+    return expected == stored ? expected.at("verification") : pending;
 }
 
 struct PackageStage {
@@ -595,9 +740,10 @@ NativeBuildDirectory action_compile_directory(const fs::path& artifact_directory
 }
 
 Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const ProjectSnapshot& active,
-                    const Json& lock, std::string_view configuration)
+                    const Json& lock, std::string_view configuration, PlayerTarget target, const BuildProgress& progress)
 {
-    const auto mode = build_configuration(configuration);
+    if (progress) progress(BuildStep::configure);
+    const auto mode = build_configuration(configuration, target);
     for (const auto& module : lock.at("modules")) {
         const auto id = module.at("id").get<std::string>();
         if (module.at("kind") != "native") {
@@ -626,6 +772,7 @@ Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const
     require_success(cmake_exe, {L"--preset", preset, L"-B", compiler.path.native(),
         L"-DBUILD_TESTING=OFF", L"-DMAHA_PLAYER_LOCK=" + selected_lock.native()},
         source_root, build_dir / "configure.log");
+    if (progress) progress(BuildStep::compile);
     require_success(cmake_exe, {L"--build", compiler.path.native(), L"--config", fs::path(mode).native(),
         L"--target", L"maha_foundation_player"}, source_root, build_dir / "build.log");
 
@@ -633,10 +780,10 @@ Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const
         throw ValidationError("E_BUILD_STALE", path_text(toolchain_file), "Toolchain changed during the build");
     }
     if (scene_profile) validate_scene(request_scene(primitive_request(root, active, {})), root, &active.document);
-    const auto artifact = artifact_path(build_dir, configuration);
+    const auto artifact = artifact_path(build_dir, mode);
     if (compiler.lease) {
         fs::create_directories(artifact.parent_path());
-        fs::copy_file(artifact_path(compiler.path, configuration), artifact);
+        fs::copy_file(artifact_path(compiler.path, mode), artifact);
     }
     const auto artifact_hash = modules::sha256(read_all(artifact));
     auto build_lock = lock;
@@ -655,11 +802,14 @@ Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const
     const auto selection_hash = modules::sha256(lock.dump());
     Json receipt = {
         {"artifact", path_text(artifact)}, {"artifact_sha256", artifact_hash}, {"engine_build_id", artifact_hash},
-        {"build_id", id}, {"configuration", configuration}, {"lock_sha256", selection_hash}, {"revision", active.revision},
+        {"build_id", id}, {"configuration", configuration}, {"cmake_config", mode},
+        {"lock_sha256", selection_hash}, {"revision", active.revision},
         {"configure_log", path_text(build_dir / "configure.log")}, {"build_log", path_text(build_dir / "build.log")},
         {"build_lock", path_text(built_lock_file)}, {"built_lock_sha256", modules::sha256(read_all(built_lock_file))},
         {"toolchain_lock_hash", toolchain_hash}
     };
+    if (configuration == "development" && modules::is_action_profile(profile))
+        receipt["studio_player_version"] = studio_player_version;
     if (scene_profile) {
         const auto source = Json::parse(read_all(compiler.path / "player-source.json"));
         for (const auto* key : {"source_revision", "source_dirty", "static_crt"}) receipt[key] = source.at(key);
@@ -670,25 +820,32 @@ Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const
     return receipt;
 }
 
-Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active, const Json& lock,
-                           const VerifiedPlayer& player, const RunOptions& options, DWORD timeout = INFINITE)
+Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active, const Json& lock, const modules::Catalog& catalog,
+                           const VerifiedPlayer& player, const RunOptions& options, DWORD timeout = INFINITE, bool check_script = false)
 {
     const auto lock_sha256 = modules::sha256(lock.dump());
     const auto& receipt = player.receipt;
     const auto& build_dir = player.directory;
     const auto run_id = kernel::Uuid::generate().str();
+    std::string session_bytes, inputs;
+    std::set<std::string> references;
     std::vector<std::wstring> arguments{(build_dir / "selected.lock.json").native()};
     if (modules::is_scene_profile(lock.at("project_profile").get_ref<const std::string&>())) {
         auto request = primitive_request(root, active, options);
         const auto& settings = active.document.at("settings");
         const auto& selected = lock.at("activation_order");
+        const bool action = modules::is_action_profile(lock.at("project_profile").get_ref<const std::string&>());
+        if (action) apply_runtime_settings(request, catalog, active.document, selected);
         if (options.headless && settings.contains("character_replay")
             && std::find(selected.begin(), selected.end(), "maha.move.character") != selected.end()) {
             request["character_replay"] = settings.at("character_replay");
         }
-        validate_scene(request_scene(request), root);
+        const auto scene = request_scene(request);
+        validate_scene(scene, root, nullptr, action ? &references : nullptr);
+        if (action && !options.software_dx12) inputs = playback_digest(root, active.document, scene, references);
         const auto request_path = build_dir / ("session-" + run_id + ".json");
-        modules::replace_file_atomically(request_path, request.dump() + '\n');
+        session_bytes = request.dump() + '\n';
+        modules::replace_file_atomically(request_path, session_bytes);
         arguments.push_back(request_path.native());
     } else if (options.ticks || options.gpu_debug || !options.capture.empty() || options.benchmark_seconds ||
                options.debug_overlay || options.software_dx12) {
@@ -697,10 +854,27 @@ Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active,
     const auto log = build_dir / ("run-" + run_id + ".json");
     const auto error_log = build_dir / ("run-" + run_id + ".log");
     std::cerr << "Running the selected Win32 Player\n";
-    require_success(player.executable, arguments, root, log, error_log, timeout);
+    try {
+        require_success(player.executable, arguments, root, log, error_log, timeout, options.studio);
+    } catch (const ValidationError& error) {
+        if (check_script && error.code == "E_PROCESS" && fs::is_regular_file(error_log)) {
+            const auto diagnostic = Json::parse(read_all(error_log), nullptr, false);
+            if (diagnostic.is_object() && diagnostic.contains("code") && diagnostic.at("code").is_string() &&
+                diagnostic.contains("message") && diagnostic.at("message").is_string()) {
+                const auto code = diagnostic.at("code").get<std::string>();
+                if (code.starts_with("E_SCRIPT_") || code.starts_with("E_COMBAT_")) {
+                    auto detail = diagnostic.at("message").get<std::string>();
+                    if (detail.starts_with(": ")) detail.erase(0,2);
+                    throw ValidationError(code, "/settings/combat/script", detail.substr(0,2048));
+                }
+            }
+        }
+        throw;
+    }
+    const auto log_bytes = read_all(log);
     Json result;
     try {
-        result = Json::parse(read_all(log));
+        result = Json::parse(log_bytes);
     } catch (const Json::exception&) {
         throw ValidationError("E_PLAYER_OUTPUT", path_text(log), "Player did not return a valid JSON result");
     }
@@ -729,34 +903,54 @@ Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active,
     for (const auto* key : {"source_revision", "source_dirty", "toolchain_lock_hash", "built_lock_sha256"}) {
         if (receipt.contains(key)) result[key] = receipt.at(key);
     }
+    result["verification"] = {{"verified", false}};
+    if (!inputs.empty() && result.contains("gpu")) {
+        // Prepared changes use their own build directory until the journal publishes the matching receipt.
+        try {
+            const auto evidence = verification_record(player, active, inputs, run_id, result, log_bytes, session_bytes);
+            if (!evidence.is_null() && inputs == playback_digest(root, active.document,
+                action_scene(root, active.document), references)) {
+                modules::replace_file_atomically(build_dir / "verification.json", evidence.dump() + '\n');
+                result["verification"] = evidence.at("verification");
+            }
+        } catch (const std::exception& error) {
+            std::cerr << "Could not record Player verification: " << error.what() << '\n';
+        }
+    }
     return result;
 }
 
 }
 
-Json inspect_build(const fs::path& project, const ProjectSnapshot& active, const Json& lock)
+BuildInspection inspect_build(const fs::path& project, const ProjectSnapshot& active, const Json& lock,
+                              std::string_view verification_inputs)
 {
     // A broken or obsolete receipt should not prevent opening the project to rebuild it.
+    BuildInspection result;
     try {
-        if (!fs::is_regular_file(project / ".maha" / "build.json")) return nullptr;
+        if (!fs::is_regular_file(project / ".maha" / "build.json")) return result;
         const auto player = cached_player(project);
-        if (!matches_build(player, active, lock)) return nullptr;
-        return {{"build_id", player.receipt.at("build_id")}, {"engine_build_id", player.receipt.at("engine_build_id")}};
+        if (!matches_build(player, active, lock)) return result;
+        result.build = {{"build_id", player.receipt.at("build_id")}, {"engine_build_id", player.receipt.at("engine_build_id")},
+                {"configuration", player.receipt.at("configuration")}, {"cmake_config", player.cmake_config},
+                {"studio_ready", player.cmake_config == "Release" && player.receipt.contains("studio_player_version") &&
+                    player.receipt.at("studio_player_version") == studio_player_version}};
+        result.verification = read_verification(project, player, active, verification_inputs);
     } catch (const ValidationError&) {
-        return nullptr;
     } catch (const Json::exception&) {
-        return nullptr;
     } catch (const fs::filesystem_error&) {
-        return nullptr;
     }
+    return result;
 }
 
-Json build_player(const fs::path& project, const modules::Catalog& catalog, std::string_view configuration)
+Json build_player(const fs::path& project, const modules::Catalog& catalog, std::string_view configuration,
+                  PlayerTarget target, const BuildProgress& progress)
 {
     const auto root = fs::absolute(project);
     const auto active = snapshot_project(root);
     const auto lock = modules::resolve(catalog, active.document);
-    auto receipt = prepare_player(root, catalog, active, lock, configuration);
+    auto receipt = prepare_player(root, catalog, active, lock, configuration, target, progress);
+    if (progress) progress(BuildStep::publish);
     publish_build_receipt(root, catalog, receipt.at("lock_sha256").get_ref<const std::string&>(), receipt);
     return receipt;
 }
@@ -770,6 +964,19 @@ Json run_player(const fs::path& project, const modules::Catalog& catalog, const 
         throw ValidationError("E_ARGUMENT", "--benchmark", "A benchmark requires an action profile");
     }
     const auto player = cached_player(root);
+    if (options.studio) {
+        if (active.revision != options.studio->revision) {
+            throw ValidationError("E_STALE_REVISION", "", "Project changed before entering play mode");
+        }
+        if (player.receipt.value("studio_player_version", 0u) != studio_player_version)
+            throw ValidationError("E_BUILD_STALE", "", "Rebuild the Studio Player for this editor version");
+        if (!options.studio->channel || player.receipt.at("configuration") != "development" ||
+            !modules::is_action_profile(lock.at("project_profile").get_ref<const std::string&>()) ||
+            options.headless || options.software_dx12 || options.ticks || options.benchmark_seconds ||
+            !options.capture.empty() || !options.candidate.empty()) {
+            throw ValidationError("E_PLAY_MODE", "", "Embedded play requires an interactive development action build");
+        }
+    }
     const auto primitive = lock.at("project_profile") == "foundation.primitive";
     const auto reusable = reusable_movement_build(player, active, lock);
     if (!matches_build(player, active, lock) && !reusable) {
@@ -798,10 +1005,28 @@ Json run_player(const fs::path& project, const modules::Catalog& catalog, const 
     if (options.reuse_native && !primitive) {
         throw ValidationError("E_ARGUMENT", "--reuse-native", "Native movement reuse requires foundation.primitive");
     }
-    return launch_prepared_player(root, active, lock, player, options);
+    return launch_prepared_player(root, active, lock, catalog, player, options);
 }
 
-void validate_action_candidate(const fs::path& project, const Json& candidate)
+Json run_prepared(const std::filesystem::path& root, const modules::Catalog& catalog, const Json& candidate, const Json& lock,
+                  const Json& receipt, const StudioRun& studio)
+{
+    if (receipt.value("studio_player_version", 0u) != studio_player_version)
+        throw ValidationError("E_BUILD_STALE", "", "Rebuild the Studio Player for this editor version");
+    if (!studio.channel || receipt.at("configuration") != "development" ||
+        !modules::is_action_profile(lock.at("project_profile").get_ref<const std::string&>()) ||
+        candidate.at("preset").at("id") != lock.at("project_profile")) {
+        throw ValidationError("E_PLAY_MODE", "", "A prepared Studio action build is required");
+    }
+    const ProjectSnapshot active{candidate, studio.revision};
+    const auto player = verify_player(receipt, root);
+    if (!matches_build(player, active, lock))
+        throw ValidationError("E_BUILD_STALE", "", "Reload candidate and receipt do not match");
+    validate_action_candidate(root, candidate);
+    return launch_prepared_player(root, active, lock, catalog, player, RunOptions{.studio = &studio});
+}
+
+void validate_action_candidate(const fs::path& project, const Json& candidate, std::string* verification_inputs)
 {
     const auto& profile = candidate.at("preset").at("id").get_ref<const std::string&>();
     if (!modules::is_action_profile(profile)) {
@@ -809,11 +1034,18 @@ void validate_action_candidate(const fs::path& project, const Json& candidate)
     }
     const auto root = fs::absolute(project);
     const auto request = primitive_request(root, ProjectSnapshot{candidate, 0}, {});
-    validate_scene(request_scene(request), root, &candidate);
+    const auto scene = request_scene(request);
+    std::set<std::string> references;
+    validate_scene(scene, root, &candidate, verification_inputs ? &references : nullptr);
+    if (candidate.at("settings").contains("editor")) {
+        validate_prefabs(Json::parse(read_all(scene)), candidate.at("settings"));
+    }
+    if (verification_inputs) *verification_inputs = playback_digest(root, candidate, scene, std::move(references));
 }
 
 PreparedChange prepare_action_change(const fs::path& project, const modules::Catalog& catalog, const Json& candidate,
-                                     const Json& lock, std::uint64_t next_revision, bool software_dx12)
+                                     const Json& lock, std::uint64_t next_revision, bool software_dx12, PlayerTarget target,
+                                     const BuildProgress& progress)
 {
     const auto& profile = candidate.at("preset").at("id").get_ref<const std::string&>();
     if (!modules::is_action_profile(profile) || lock.at("project_profile") != profile) {
@@ -821,13 +1053,20 @@ PreparedChange prepare_action_change(const fs::path& project, const modules::Cat
     }
     const auto root = fs::absolute(project);
     const ProjectSnapshot active{candidate, next_revision};
-    auto build = prepare_player(root, catalog, active, lock, "development");
+    auto build = prepare_player(root, catalog, active, lock, "development", target, progress);
+    if (progress) progress(BuildStep::verify);
     const auto built_lock = fs::u8path(build.at("build_lock").get_ref<const std::string&>());
     const auto verified = verify_player(build, built_lock);
     const auto capture = verified.directory / "candidate.bmp";
-    constexpr std::uint64_t smoke_ticks = 2;
-    auto player = launch_prepared_player(root, active, lock, verified,
-        {.headless = true, .software_dx12 = software_dx12, .ticks = smoke_ticks, .capture = capture}, 30'000);
+    // The project lease still protects the old document until the preparation callback returns.
+    const auto original = modules::read_document(root / "project.maha.json", modules::DocumentKind::project);
+    const auto script = [](const Json& doc) {
+        return doc.at("settings").value("combat", Json::object()).value("script", Json(nullptr));
+    };
+    const bool check_script = script(original) != script(candidate);
+    const std::uint64_t smoke_ticks = check_script ? 180 : 2;
+    auto player = launch_prepared_player(root, active, lock, catalog, verified,
+        {.headless = true, .software_dx12 = software_dx12, .ticks = smoke_ticks, .capture = capture}, check_script ? 90'000 : 30'000, check_script);
     const auto& log = player.at("run_log").get_ref<const std::string&>();
     const auto gpu = player.value("gpu", Json::object());
     const auto shared = gpu.value("shared_scene", Json::object());
@@ -877,26 +1116,11 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
         throw ValidationError("E_BUILD_STALE", path_text(root), "Build this scene profile with the current shipping configuration");
     }
 
-    const auto built_lock_file = player.directory / "built.lock.json";
-    const auto built_lock_bytes = read_all(built_lock_file);
-    const auto toolchain = read_all(source_root / "toolchain.lock.json");
-    if (modules::sha256(built_lock_bytes) != receipt.value("built_lock_sha256", std::string{})
-        || modules::sha256(toolchain) != receipt.value("toolchain_lock_hash", std::string{})) {
-        throw ValidationError("E_BUILD_STALE", path_text(built_lock_file), "Build lock or toolchain changed");
-    }
+    const auto built_lock_bytes = verified_scene_build_lock(player);
     const auto& artifact_hash = receipt.at("artifact_sha256");
-    auto expected_built_lock = player.lock;
-    expected_built_lock["status"] = "built";
-    expected_built_lock["engine_build_id"] = artifact_hash;
-    expected_built_lock["toolchain_lock_hash"] = receipt.at("toolchain_lock_hash");
-    expected_built_lock["luau_revision"] = Json::parse(toolchain).at("luau").at("revision");
-    for (auto& module : expected_built_lock.at("modules")) module["native_build_id"] = artifact_hash;
-    if (modules::parse_document(built_lock_bytes, modules::DocumentKind::lock, path_text(built_lock_file))
-        != expected_built_lock) {
-        throw ValidationError("E_BUILD_STALE", path_text(built_lock_file), "Built lock does not match the verified selection");
-    }
 
     auto session = primitive_request(root, active, {});
+    if (action) apply_runtime_settings(session, catalog, active.document, lock.at("activation_order"));
     const auto scene = request_scene(session);
     session["scene"] = "primitive.scene.json";
     session["asset_project"] = ".";
@@ -927,7 +1151,7 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     fs::copy_file(player.directory / "_deps" / "luau-src" / "LICENSE.txt", stage.directory / "LICENSE-Luau.txt");
     fs::copy_file(player.directory / "_deps" / "nlohmann_json-src" / "LICENSE.MIT",
                   stage.directory / "LICENSE-nlohmann-json.txt");
-    const auto& activated = expected_built_lock.at("activation_order");
+    const auto& activated = player.lock.at("activation_order");
     if (std::ranges::find(activated, Json("maha.physics.jolt")) != activated.end()) {
         fs::copy_file(player.directory / "_deps" / "jolt-src" / "LICENSE", stage.directory / "LICENSE-Jolt.txt");
     }
@@ -994,6 +1218,27 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     provenance["package"] = path_text(destination);
     provenance["revision"] = active.revision;
     return provenance;
+}
+
+Json ask_studio(std::string_view pipe, std::string_view prompt, std::uint64_t revision,
+                std::string_view context, std::stop_token stop)
+{
+    const auto node = fs::u8path(MAHA_NODE_COMMAND);
+    if (!node.is_absolute() || !fs::is_regular_file(node))
+        throw ValidationError("E_ENV", "node.exe", "Node.js LTS is required by the development AgentHost");
+    if (prompt.empty() || prompt.size() > 16384)
+        throw ValidationError("E_ARGUMENT", "", "Enter a short request");
+    const AgentFiles files;
+    const auto output = files.directory / "reply.json";
+    const auto script = source_root / "tools" / "studio-agent" / "cli.ts";
+    const std::vector<std::wstring> args{script.native(), L"--pipe", fs::u8path(pipe).native(), L"ask",
+        L"--revision", std::to_wstring(revision), L"--context", fs::u8path(context).native()};
+    const auto status = run_process(node, args, source_root, output, {}, prompt, 180'000, nullptr, stop);
+    const auto reply = Json::parse(read_all(output), nullptr, false);
+    if (!reply.is_object() || !reply.contains("ok") || reply.at("ok") != (status == 0) ||
+        !reply.contains(status == 0 ? "result" : "error"))
+        throw ValidationError("E_PROTOCOL", "", "Unexpected response from Studio AgentHost");
+    return reply;
 }
 
 Json ask_player(const fs::path& project, std::wstring_view prompt, std::string_view request_id,

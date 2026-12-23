@@ -1,4 +1,5 @@
 #include "engine/script/detail/combat_luau.hpp"
+#include "engine/contracts/combat_luau.hpp"
 
 #include <lualib.h>
 #include <nlohmann/json.hpp>
@@ -7,9 +8,8 @@ namespace maha::script::detail {
 
 void add_combat_contract(nlohmann::json& metadata, std::string& declarations)
 {
-    constexpr std::string_view frame = "{ tick: number, health: number, attack_pressed: boolean, "
-        "attack_tick: number?, cooldown_until: number, windup_ticks: number, active_ticks: number }";
-    constexpr std::string_view decision = "{ begin_attack: boolean, strike: boolean }";
+    constexpr auto frame = combat::luau_frame;
+    constexpr auto decision = combat::luau_decision;
     declarations += "export type CombatFrame = " + std::string(frame) + "\n";
     declarations += "export type CombatDecision = " + std::string(decision) + "\n";
     metadata["callbacks"] = nlohmann::json::array({{

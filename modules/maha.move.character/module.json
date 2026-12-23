@@ -20,5 +20,21 @@
   "schemas": {"character_motor": 1},
   "reload": {"configuration": "session", "implementation": "rebuild", "state": "session"},
   "tests": ["T-M2-02"],
-  "implementation_status": "implemented"
+  "implementation_status": "implemented",
+  "editor": {
+    "fields": {
+      "movement_speed": {
+        "label": "이동 속도",
+        "group": "조작",
+        "type": "number",
+        "order": 30,
+        "default": 5,
+        "min": 0.01,
+        "max": 32,
+        "step": 0.05,
+        "unit": "m/s",
+        "description": "이동 키를 누를 때 캐릭터의 초당 목표 이동 거리입니다."
+      }
+    }
+  }
 }

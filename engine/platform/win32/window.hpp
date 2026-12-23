@@ -26,7 +26,8 @@ struct MouseDelta {
 class Window {
 public:
     // Win32 destruction must occur on the creating thread.
-    static kernel::Result<Window> create(std::wstring_view title, int width, int height, bool visible = true);
+    static kernel::Result<Window> create(std::wstring_view title, int width, int height, bool visible = true,
+                                         void* parent = nullptr);
     static kernel::Result<Window> create_client(std::wstring_view title, int width, int height);
     Window(Window&&) noexcept;
     Window& operator=(Window&&) noexcept;

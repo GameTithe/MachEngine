@@ -1,9 +1,10 @@
 #include "engine/commands/project.hpp"
 #include "engine/commands/authoring.hpp"
-#include "engine/contracts/melee_combat.hpp"
 
 #include "engine/commands/journal.hpp"
 #include "engine/commands/launch.hpp"
+#include "engine/commands/movement_speed.hpp"
+#include "engine/commands/module_settings.hpp"
 #include "engine/kernel/kernel.hpp"
 #include "engine/modules/player_profile.hpp"
 #include "engine/modules/resolver.hpp"
@@ -165,7 +166,18 @@ Json project_from_preset(const Json& preset, std::string_view name)
 
 }
 
-Json create_project(const fs::path& project_directory, const fs::path& preset_file, const modules::Catalog& catalog)
+Json preview_project(const fs::path& preset_file, const modules::Catalog& catalog, const Json& overrides)
+{
+    const auto preset = modules::read_document(preset_file, modules::DocumentKind::preset);
+    auto manifest = project_from_preset(preset, preset.at("id").get_ref<const std::string&>());
+    const auto accepted = set_module_settings(catalog, manifest, overrides, true);
+    const auto order = modules::activation_order(catalog, manifest);
+    return {{"activation_order", order}, {"changes", accepted},
+            {"parameters", modules::module_parameters(catalog, manifest, order)}};
+}
+
+Json create_project(const fs::path& project_directory, const fs::path& preset_file, const modules::Catalog& catalog,
+                    const Json& overrides, const std::function<void()>& before_publish)
 {
     if (project_directory.empty()) {
         throw ValidationError("E_PROJECT_CREATE", "project", "Project directory is required");
@@ -180,7 +192,8 @@ Json create_project(const fs::path& project_directory, const fs::path& preset_fi
 
     const bool existing_empty = empty_or_missing(destination);
     const auto preset = modules::read_document(preset_file, modules::DocumentKind::preset);
-    const auto manifest = project_from_preset(preset, utf8_path(destination.filename()));
+    auto manifest = project_from_preset(preset, utf8_path(destination.filename()));
+    if (!overrides.is_null()) set_module_settings(catalog, manifest, overrides);
     modules::validate_document(manifest, modules::DocumentKind::project, utf8_path(destination / project_file));
     static_cast<void>(modules::resolve(catalog, manifest));
 
@@ -189,6 +202,7 @@ Json create_project(const fs::path& project_directory, const fs::path& preset_fi
     staging.write(manifest);
     const auto seeded = modules::is_action_profile(preset.at("id").get_ref<const std::string&>());
     if (seeded) seed_action_project(staging.path(), manifest);
+    if (before_publish) before_publish();
     staging.publish(destination, existing_empty, seeded);
     return manifest;
 }
@@ -220,14 +234,45 @@ Json inspect_project(const fs::path& root, const modules::Catalog& catalog)
             if (preset.at("id").get_ref<const std::string&>() != id) {
                 throw ValidationError("E_PROFILE_PRESET", "/id", "Preset ID mismatch");
             }
-            auto lock = modules::resolve(catalog, project_from_preset(preset, id));
+            const auto project = project_from_preset(preset, id);
             presets.push_back({{"id", id}, {"bindings", preset.at("bindings")}, {"target", preset.at("target")},
-                               {"activation_order", lock.at("activation_order")}});
+                               {"activation_order", modules::activation_order(catalog, project)}});
         } catch (const ValidationError& error) {
             unavailable.push_back({{"id", id}, {"code", error.code}, {"message", error.what()}});
         }
     }
     Json result{{"installed", std::move(installed)}, {"presets", std::move(presets)}, {"unavailable", std::move(unavailable)}};
+    result["labels"] = {
+        {"camera.primary", "주 카메라"}, {"control.player", "플레이어 조작"}, {"aim.player", "조준"},
+        {"movement.player", "이동"}, {"render.style", "화풍"}, {"rules.main", "게임 규칙"},
+        {"maha.control.look", "시선 회전"}, {"maha.control.orbit", "카메라 회전"},
+        {"maha.control.top_down", "평면 이동"}, {"maha.aim.camera_ray", "화면 중앙"},
+        {"maha.aim.cursor_ground", "지면 위 마우스 커서"}, {"maha.move.character", "캐릭터 모터"},
+        {"game.rules.arena", "아레나"},
+        {"maha.navigation.grid", "격자 경로 탐색"}, {"maha.physics.jolt", "물리 (Jolt)"},
+        {"maha.presentation.character", "캐릭터 표시"}, {"maha.combat.melee", "근접 전투"},
+        {"maha.input", "입력"}, {"maha.animation", "애니메이션"}, {"maha.assets", "에셋"},
+        {"maha.world", "월드"}, {"maha.script.luau", "Luau 스크립트"}, {"maha.render.dx12", "DirectX 12"},
+        {"maha.render.core", "렌더링 기반"}, {"maha.ai.basic", "기본 적 행동"},
+        {"movement_speed", "이동 속도"}, {"damage", "공격력"}};
+    auto& providers = result["providers"] = Json::object();
+    for (const auto& [id, package] : catalog.packages) {
+        const auto& manifest = package.manifest;
+        if (!manifest.contains("editor")) continue;
+        const auto& editor = manifest.at("editor");
+        if (editor.contains("name")) result["labels"][id] = editor.at("name");
+        if (editor.contains("role") && manifest.value("implementation_status", "planned") != "planned") {
+            providers[editor.at("role").get<std::string>()].push_back(id);
+        }
+    }
+    for (auto& choices : providers) {
+        std::sort(choices.begin(), choices.end(), [&](const Json& a, const Json& b) {
+            const auto order = [&](const Json& id) {
+                return catalog.packages.at(id.get_ref<const std::string&>()).manifest.at("editor").at("order").get<int>();
+            };
+            return order(a) == order(b) ? a < b : order(a) < order(b);
+        });
+    }
     if (root.empty()) return result;
 
     const auto active = snapshot_project(root);
@@ -237,16 +282,23 @@ Json inspect_project(const fs::path& root, const modules::Catalog& catalog)
     result.update({{"revision", active.revision}, {"project_id", project.at("project_id")}, {"name", project.at("name")},
                    {"preset", profile}, {"bindings", project.at("bindings")}, {"settings", settings},
                    {"lock", modules::resolve(catalog, project)}, {"target", project.at("target")}});
+    if (profile == "foundation.primitive") {
+        result["parameters"]["movement_speed"] = {
+            {"min", minimum_movement_speed}, {"max", maximum_movement_speed},
+            {"default", fallback_movement_speed},
+            {"value", configured_movement_speed(settings)}, {"unit", "m/s"}};
+    }
+    std::string verification_inputs;
     if (modules::is_action_profile(profile)) {
-        validate_action_candidate(root, project);
+        validate_action_candidate(root, project, &verification_inputs);
         std::ifstream input(action_scene(root, project), std::ios::binary);
         result["scene"] = Json::parse(input);
-        const auto rules = settings.at("combat").value("rules", Json::object());
-        constexpr auto damage = combat::Rules{}.damage;
-        result["parameters"]["damage"] = {{"min", 1}, {"max", combat::maximum_damage},
-            {"default", damage}, {"value", rules.value("damage", Json(damage))}};
+        result["parameters"] = modules::module_parameters(catalog, project, result.at("lock").at("activation_order"));
+        for (const auto& [key, field] : result.at("parameters").items()) result["labels"][key] = field.at("label");
     }
-    result["build"] = inspect_build(root, active, result.at("lock"));
+    auto inspected = inspect_build(root, active, result.at("lock"), verification_inputs);
+    result["build"] = std::move(inspected.build);
+    result["verification"] = std::move(inspected.verification);
     auto history = project_history(root);
     if (history.at("revision") != active.revision ||
         history.at("entries").back().at("project_sha256") != modules::sha256(project.dump(2) + '\n')) {

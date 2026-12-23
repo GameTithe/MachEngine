@@ -138,6 +138,12 @@ void CombatSession::step(std::uint64_t tick, kernel::Handle actor, const std::op
     }
 }
 
+void CombatSession::step_inactive(std::uint64_t tick)
+{
+    require(melee_->step_inactive(tick));
+    attack_playing_ = false;
+}
+
 std::optional<contracts::ActorRenderPose> CombatSession::render_pose(std::uint64_t render_tick) const
 {
     if (!visual_ || !attack_playing_) return std::nullopt;
@@ -147,6 +153,25 @@ std::optional<contracts::ActorRenderPose> CombatSession::render_pose(std::uint64
 }
 
 std::vector<combat::Status> CombatSession::fighters() const { return melee_->snapshot(); }
+
+#ifdef MAHA_DEVELOPMENT_OVERLAY
+combat::CombatCheckpoint CombatSession::checkpoint(std::span<combat::FighterCheckpoint> fighters) const
+{
+    return require(melee_->checkpoint(fighters));
+}
+
+void CombatSession::restore(const combat::CombatCheckpoint& checkpoint, std::span<const combat::FighterCheckpoint> fighters,
+    bool combat_enabled)
+{
+    require(melee_->restore(checkpoint, fighters));
+    const auto player = std::ranges::find(fighters, player_, &combat::FighterCheckpoint::entity);
+    if (combat_enabled && visual_ && player != fighters.end() && player->attack_id) {
+        const combat::Event active{player->attack_start, player->attack_id, player_, {}, combat::EventKind::attack_started};
+        require(combat::animate({player_, *visual_, attack_clip_, {}, {}}, std::span(&active, 1)));
+        attack_playing_ = true;
+    }
+}
+#endif
 
 Json CombatSession::snapshot() const
 {

@@ -254,6 +254,18 @@ struct Programs {
     bool requires_toon{};
 };
 
+struct CachedStyle {
+    RenderGraph graph;
+    std::string material, resolve;
+    std::shared_ptr<const Programs> programs;
+
+    bool matches(const RenderGraph& candidate, SceneStyleShaders style) const
+    {
+        return programs && programs->requires_ibl == style.requires_ibl && programs->requires_toon == style.requires_toon
+            && material == style.material && resolve == style.resolve && graph == candidate;
+    }
+};
+
 CompiledGraph validate_scene_graph(const RenderGraph& graph)
 {
     auto compiled = compile_graph(graph);
@@ -447,6 +459,13 @@ Targets create_targets(ID3D12Device* device, unsigned width, unsigned height)
     return result;
 }
 
+struct Geometry {
+    Resource vertices, indices;
+    std::uint32_t highest_joint{};
+};
+using GeometryKey = std::pair<std::shared_ptr<const RenderAsset>, unsigned>;
+using GeometryCache = std::map<GeometryKey, Geometry>;
+
 struct GpuDraw {
     Resource vertices, indices, constants, palette, skinned;
     unsigned vertex_count{}, index_count{}, rasterizer{};
@@ -463,15 +482,16 @@ struct IblUpload {
     std::array<TextureUpload, 3> maps;
 };
 
-Resource upload_bytes(ID3D12Device* device, std::span<const std::byte> bytes)
+void upload_bytes(ID3D12Device* device, Resource& resource, std::span<const std::byte> bytes)
 {
-    auto resource = create_resource(device, buffer(bytes.size()), D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD);
+    if (!resource || resource->GetDesc().Width < bytes.size()) {
+        resource = create_resource(device, buffer(bytes.size()), D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD);
+    }
     void* mapped{};
     const D3D12_RANGE unread{0, 0};
     check(device, resource->Map(0, &unread, &mapped), "map scene upload");
     std::memcpy(mapped, bytes.data(), bytes.size());
     resource->Unmap(0, nullptr);
-    return resource;
 }
 
 bool valid_texture(const RenderTexture& source)
@@ -663,33 +683,32 @@ void validate_material(const RenderAsset& asset, const RenderMaterial& material)
     }
 }
 
-void validate_geometry(const RenderMeshDraw& draw, const RenderPrimitive& primitive, std::uint64_t tick)
+std::uint32_t validate_geometry(const RenderAsset& asset, const RenderPrimitive& primitive)
 {
     if (primitive.vertices.empty() || primitive.vertices.size() > 2'000'000 || primitive.indices.empty()
         || primitive.indices.size() > 6'000'000 || primitive.indices.size() % 3 != 0
         || std::ranges::any_of(primitive.indices, [&](auto index) { return index >= primitive.vertices.size(); })) {
-        fail("E_RENDER_MESH", "Invalid indexed triangle geometry", draw.asset->content_id);
+        fail("E_RENDER_MESH", "Invalid indexed triangle geometry", asset.content_id);
     }
-    if (primitive.skinned && (!draw.pose || draw.pose->tick != tick || draw.pose->joint_palette.empty()
-        || draw.pose->joint_palette.size() > 128)) {
-        fail("E_RENDER_PALETTE", "A skinned draw requires the current tick's bounded joint palette", draw.asset->content_id);
-    }
+    std::uint32_t highest_joint{};
     for (const auto& vertex : primitive.vertices) {
         if (!finite(vertex.position) || !finite(vertex.normal) || !finite(vertex.tangent)
             || !finite(vertex.uv0) || !finite(vertex.uv1) || !finite(vertex.color)) {
-            fail("E_RENDER_MESH", "Vertex contains non-finite attributes", draw.asset->content_id);
+            fail("E_RENDER_MESH", "Vertex contains non-finite attributes", asset.content_id);
         }
         if (!primitive.skinned) continue;
         double sum{};
         for (unsigned i = 0; i < 4; ++i) {
             const auto weight = vertex.weights[i];
-            if (!std::isfinite(weight) || weight < 0 || weight > 1 || vertex.joints[i] >= draw.pose->joint_palette.size()) {
-                fail("E_RENDER_PALETTE", "A vertex influence exceeds its palette or weight range", draw.asset->content_id);
+            if (!std::isfinite(weight) || weight < 0 || weight > 1) {
+                fail("E_RENDER_PALETTE", "A vertex influence exceeds its weight range", asset.content_id);
             }
+            highest_joint = std::max(highest_joint, vertex.joints[i]);
             sum += weight;
         }
-        if (std::abs(sum - 1) > 1e-5) fail("E_RENDER_PALETTE", "Skin weights must sum to one", draw.asset->content_id);
+        if (std::abs(sum - 1) > 1e-5) fail("E_RENDER_PALETTE", "Skin weights must sum to one", asset.content_id);
     }
+    return highest_joint;
 }
 
 std::shared_ptr<const RenderAsset> primitive_asset(std::string_view name)
@@ -835,7 +854,9 @@ struct Dx12Scene::Work {
     std::shared_ptr<const Programs> programs;
     ComPtr<ID3D12DescriptorHeap> srvs, samplers;
     std::vector<GpuDraw> draws;
-    std::vector<TextureUpload> textures;
+    unsigned descriptor_capacity{};
+    using TextureKey = std::pair<std::shared_ptr<const RenderAsset>, unsigned>;
+    std::map<TextureKey, TextureUpload> textures;
     std::shared_ptr<const IblUpload> ibl;
     bool upload_ibl{};
     std::size_t mesh_draw_count{};
@@ -850,6 +871,9 @@ struct Dx12Scene::State {
     std::optional<Targets> targets;
     std::shared_ptr<const Programs> programs;
     std::shared_ptr<const IblUpload> cached_ibl;
+    GeometryCache geometry;
+    std::array<CachedStyle, 2> styles;
+    std::map<std::string, std::shared_ptr<const RenderAsset>> builtins;
     std::uint64_t generation{};
 
     static void record_upload(const TextureUpload& upload, ID3D12GraphicsCommandList* commands)
@@ -870,7 +894,9 @@ struct Dx12Scene::State {
 
     void record_uploads(const Work& work, ID3D12GraphicsCommandList* commands)
     {
-        for (const auto& upload : work.textures) record_upload(upload, commands);
+        for (const auto& [key, upload] : work.textures) {
+            if (upload.staging) record_upload(upload, commands);
+        }
         if (work.upload_ibl) {
             for (const auto& upload : work.ibl->maps) record_upload(upload, commands);
             cached_ibl = work.ibl;
@@ -972,28 +998,44 @@ void Dx12Scene::resize(unsigned width, unsigned height)
 
 void Dx12Scene::install(const RenderGraph& graph, std::string_view shader, SceneStyleShaders style)
 {
-    auto candidate = create_programs(state_->device, graph, shader, style, state_->shader_compile_ms);
-    state_->programs = std::move(candidate);
+    if (shader.empty()) {
+        // Retain the two most recent styles on this device for profile switches and undo.
+        auto& [current, previous] = state_->styles;
+        if (!current.matches(graph, style)) {
+            if (!previous.matches(graph, style)) {
+                auto candidate = create_programs(state_->device, graph, shader, style, state_->shader_compile_ms);
+                previous = {graph, std::string(style.material), std::string(style.resolve), std::move(candidate)};
+            }
+            std::swap(current, previous);
+        }
+        state_->programs = current.programs;
+    } else {
+        state_->programs = create_programs(state_->device, graph, shader, style, state_->shader_compile_ms);
+    }
     ++state_->generation;
 }
 
 std::uint64_t Dx12Scene::pipeline_generation() const noexcept { return state_->generation; }
 double Dx12Scene::shader_compile_ms() const noexcept { return state_->shader_compile_ms; }
 
-std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapshot)
+std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapshot, std::shared_ptr<Work> work)
 {
     if (snapshot.mesh_draws.size() + snapshot.draws.size() > max_draws) {
         fail("E_RENDER_DESCRIPTORS", "Scene draw bindings exceed frame descriptor capacity");
     }
     if (!state_->programs) install(scene_render_graph(), {});
-    auto work = std::make_shared<Work>();
+    if (!work) work = std::make_shared<Work>();
+    auto previous_textures = std::exchange(work->textures, {});
+    work->upload_ibl = false;
+    work->ibl.reset();
     work->programs = state_->programs;
     work->mesh_draw_count = snapshot.mesh_draws.size();
     auto draws = snapshot.mesh_draws;
-    std::map<std::string, std::shared_ptr<const RenderAsset>> builtins;
     for (const auto& primitive : snapshot.draws) {
-        auto [it, inserted] = builtins.try_emplace(primitive.mesh);
-        if (inserted) it->second = primitive_asset(primitive.mesh);
+        auto it = state_->builtins.find(primitive.mesh);
+        if (it == state_->builtins.end()) {
+            it = state_->builtins.emplace(primitive.mesh, primitive_asset(primitive.mesh)).first;
+        }
         draws.push_back({it->second, 0, primitive.world, {}, primitive.color});
     }
 
@@ -1031,9 +1073,13 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
             work->upload_ibl = true;
         }
     }
-    work->draws.reserve(count);
-    work->srvs = descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, count * srv_per_draw + resolve_srv_count, true);
-    work->samplers = descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, count * samplers_per_draw, true);
+    work->draws.resize(count);
+    if (count > work->descriptor_capacity) {
+        work->srvs = descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            count * srv_per_draw + resolve_srv_count, true);
+        work->samplers = descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, count * samplers_per_draw, true);
+        work->descriptor_capacity = count;
+    }
     const auto resolve_index = count * srv_per_draw;
     create_srv(device, state_->targets->hdr.Get(), linear_color, cpu_descriptor(device, work->srvs.Get(), resolve_index));
     create_srv(device, state_->targets->normal.Get(), linear_color, cpu_descriptor(device, work->srvs.Get(), resolve_index + 1));
@@ -1049,8 +1095,8 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
     const auto light_view = kernel::look_to_lh({lx * light_distance, ly * light_distance, lz * light_distance},
         {-lx, -ly, -lz}, up);
     const auto light = *light_view * light_projection;
-    std::map<std::pair<const RenderAsset*, unsigned>, unsigned> texture_slots;
     std::map<std::array<std::uint8_t, 16>, unsigned> entity_masks;
+    GeometryCache frame_geometry;
     unsigned next_mask = 1;
 
     for (unsigned i = 0; i < count; ++i) {
@@ -1061,7 +1107,18 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
         const auto& primitive = asset.primitives[draw.primitive];
         if (primitive.material >= asset.materials.size()) fail("E_RENDER_MATERIAL", "Primitive material index is out of range", asset.content_id);
         const auto& material = asset.materials[primitive.material];
-        validate_geometry(draw, primitive, snapshot.tick);
+        // Only immutable inputs are shared. Every instance still supplies its own current pose.
+        auto [geometry_entry, first_instance] = frame_geometry.try_emplace(GeometryKey{draw.asset, draw.primitive});
+        auto& geometry = geometry_entry->second;
+        if (first_instance) {
+            const auto cached = state_->geometry.find(geometry_entry->first);
+            if (cached != state_->geometry.end()) geometry = cached->second;
+            else geometry.highest_joint = validate_geometry(asset, primitive);
+        }
+        if (primitive.skinned && (!draw.pose || draw.pose->tick != snapshot.tick
+            || geometry.highest_joint >= draw.pose->joint_palette.size() || draw.pose->joint_palette.size() > 128)) {
+            fail("E_RENDER_PALETTE", "A skinned draw requires a bounded current palette covering all joints", asset.content_id);
+        }
         validate_material(asset, material);
         if (work->programs->requires_toon && (draw.viewmodel || !material.toon)) {
             fail("E_RENDER_TOON_MATERIAL", "Toon requires a world-space opaque or mask draw and a prepared Toon variant", asset.content_id);
@@ -1116,9 +1173,17 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
             auto format = output_color;
             if (maps[slot]) {
                 const auto binding = *maps[slot];
-                auto [entry, inserted] = texture_slots.try_emplace({&asset, binding.texture}, static_cast<unsigned>(work->textures.size()));
-                if (inserted) work->textures.push_back(upload_texture(device, asset.textures[binding.texture]));
-                gpu_texture = work->textures[entry->second].resource.Get();
+                // Immutable asset identity changes on reimport, even if the content label is retained.
+                auto [entry, inserted] = work->textures.try_emplace(Work::TextureKey{draw.asset, binding.texture});
+                if (inserted) {
+                    const auto found = previous_textures.find(entry->first);
+                    if (found == previous_textures.end()) {
+                        entry->second = upload_texture(device, asset.textures[binding.texture]);
+                    } else {
+                        entry->second.resource = std::move(found->second.resource);
+                    }
+                }
+                gpu_texture = entry->second.resource.Get();
                 format = gpu_texture->GetDesc().Format;
                 constants.material_flags[0] |= 1u << slot;
                 if (slot < constants.uv_sets.size()) constants.uv_sets[slot] = binding.uv_set;
@@ -1140,15 +1205,19 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
         ibl_sampling.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
         device->CreateSampler(&ibl_sampling, cpu_descriptor(device, work->samplers.Get(), i * samplers_per_draw + 5));
 
-        GpuDraw result;
+        auto& result = work->draws[i];
         result.vertex_count = static_cast<unsigned>(primitive.vertices.size());
         result.index_count = static_cast<unsigned>(primitive.indices.size());
         result.rasterizer = material.double_sided ? 0 : mirrored ? 2 : 1;
         result.visible = draw.visible;
         result.cast_shadows = draw.casts_shadow && material.cast_shadows;
-        result.vertices = upload_bytes(device, std::as_bytes(std::span{primitive.vertices}));
-        result.indices = upload_bytes(device, std::as_bytes(std::span{primitive.indices}));
-        result.constants = upload_bytes(device, std::as_bytes(std::span{&constants, 1}));
+        if (!geometry.vertices) {
+            upload_bytes(device, geometry.vertices, std::as_bytes(std::span{primitive.vertices}));
+            upload_bytes(device, geometry.indices, std::as_bytes(std::span{primitive.indices}));
+        }
+        result.vertices = geometry.vertices;
+        result.indices = geometry.indices;
+        upload_bytes(device, result.constants, std::as_bytes(std::span{&constants, 1}));
         if (primitive.skinned) {
             std::vector<std::array<float, 16>> palette;
             palette.reserve(draw.pose->joint_palette.size());
@@ -1158,13 +1227,19 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
                 }
                 palette.push_back(float_matrix(joint, "E_RENDER_PALETTE"));
             }
-            result.palette = upload_bytes(device, std::as_bytes(std::span{palette}));
-            result.skinned = create_resource(device,
-                buffer(primitive.vertices.size() * sizeof(RenderVertex), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
-                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            upload_bytes(device, result.palette, std::as_bytes(std::span{palette}));
+            const auto bytes = primitive.vertices.size() * sizeof(RenderVertex);
+            if (!result.skinned || result.skinned->GetDesc().Width < bytes) {
+                result.skinned = create_resource(device, buffer(bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            }
+        } else {
+            result.skinned.Reset();
+            result.palette.Reset();
         }
-        work->draws.push_back(std::move(result));
     }
+    // Bound the lookup to one frame. In-flight draws retain their own resource references.
+    state_->geometry = std::move(frame_geometry);
     return work;
 }
 

@@ -21,7 +21,10 @@ public:
     kernel::Result<void> replace_rules(std::string_view source, std::uint64_t revision);
     kernel::Result<std::vector<Event>> step(std::uint64_t fixed_tick, std::span<const AttackRequest> requests = {},
         std::span<const TargetAttack> targeted = {});
+    kernel::Result<void> step_inactive(std::uint64_t fixed_tick);
     std::vector<Status> snapshot() const;
+    kernel::Result<CombatCheckpoint> checkpoint(std::span<FighterCheckpoint> fighters) const;
+    kernel::Result<void> restore(const CombatCheckpoint& state, std::span<const FighterCheckpoint> fighters);
     std::uint64_t tick() const;
     std::uint64_t rules_revision() const;
 

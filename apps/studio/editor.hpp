@@ -1,0 +1,179 @@
+#pragma once
+
+#include "bridge.hpp"
+#include "compositor.hpp"
+#include "document.hpp"
+#include "play_session.hpp"
+#include "viewport.hpp"
+
+#include <array>
+#include <chrono>
+#include <deque>
+#include <future>
+#include <memory>
+#include <optional>
+
+namespace maha::studio {
+struct Panel {
+    const char* id;
+    const char* title;
+    const char* label;
+    bool open{true}, visible{}, focused{};
+    ImVec2 pos{}, size{};
+};
+
+enum class Glyph { none, play, pause, step, stop, save, undo, redo, build, cube, move, select, rotate, scale,
+    plus, grid, magnet, target, arrow, sparkle, camera, group, cross, file, diamond, reload, folder, list, settings };
+
+struct Theme {
+    float scale{1};
+    ImFont* regular{};
+    ImFont* bold{};
+    ImFont* mono{};
+    void apply(float dpi);
+};
+
+class Editor {
+public:
+    Editor(void* window, fs::path workspace, fs::path project, std::string pipe, Theme& theme,
+           render::Dx12Renderer& renderer, Compositor& compositor, modules::Catalog catalog);
+    ~Editor();
+    void update(bool minimized);
+    void reset_layout() { reset_layout_ = true; }
+    void draw();
+    const Json& controls() const { return controls_; }
+    void after_present(unsigned width, unsigned height);
+    void request_close();
+    bool done() const { return done_; }
+    const contracts::RenderSnapshot& snapshot() const
+    {
+        static const contracts::RenderSnapshot ui_only{};
+        return edit_view_visible_ ? viewport_.snapshot() : ui_only;
+    }
+    std::wstring title() const;
+private:
+    void* window_;
+    fs::path workspace_;
+    std::string pipe_id_;
+    Theme& theme_;
+    render::Dx12Renderer& renderer_;
+    Compositor& compositor_;
+    modules::Catalog catalog_;
+    Document document_;
+    Viewport viewport_;
+    PlaySession play_;
+    Bridge bridge_;
+    Region game_{};
+    bool edit_view_visible_{};
+    std::string style_, tool_{"move"}, context_id_, last_mode_{"stopped"}, last_view_;
+    std::uint64_t serial_{}, edit_revision_{};
+    bool done_{}, close_requested_{}, closing_{}, reset_layout_{}, reveal_{}, pending_new_{};
+    bool modifying_{}, invalid_preview_{}, dirty_{}, play_after_job_{}, close_after_job_{};
+    std::array<Panel, 9> panels_{{
+        {"hierarchy", "계층 구조###hierarchy", "계층 구조"},
+        {"scene", "장면###scene", "장면"},
+        {"inspector", "인스펙터###inspector", "인스펙터"},
+        {"assets", "에셋###assets", "에셋"},
+        {"modules", "프로젝트 설정###modules", "프로젝트 설정"},
+        {"console", "콘솔###console", "콘솔"},
+        {"history", "히스토리###history", "히스토리"},
+        {"script", "Luau###script", "Luau"},
+        {"assistant", "AI 어시스턴트###assistant", "AI 어시스턴트"},
+    }};
+    std::string focus_panel_, current_panel_, filter_, new_name_;
+    struct ProjectChoices {
+        std::string style{"maha.render.toon"}, camera{"maha.camera.third_person"};
+        std::string preset() const;
+    } new_choices_;
+    std::string name_edit_, editing_id_, drag_id_, new_error_, asset_id_;
+    Json asset_options_;
+    std::array<float, 4> drag_value_{};
+    std::string module_filter_;
+    Json parameters_, new_overrides_ = Json::object(), field_edits_ = Json::object();
+    Json new_preview_, preview_overrides_;
+    std::string preview_preset_, preview_error_, pending_role_preset_;
+    std::optional<Json> local_;
+    std::vector<fs::path> projects_;
+    Json controls_, job_, events_ = Json::array(), view_state_, runtime_;
+    struct WorkControl;
+    std::shared_ptr<WorkControl> work_control_;
+    std::deque<Json> recent_jobs_;
+    struct ReloadGate;
+    std::shared_ptr<ReloadGate> gate_;
+    std::string script_text_;
+    bool script_changed_{};
+    std::future<Document> work_;
+    std::shared_ptr<Query> capture_, observation_;
+    std::future<std::vector<std::byte>> encoding_;
+    unsigned frames_{};
+    std::uint32_t capture_id_{};
+    std::chrono::steady_clock::time_point capture_start_{}, started_{};
+    std::string prompt_, last_prompt_, answer_, assistant_error_;
+    Json provider_;
+    bool send_{};
+    std::stop_source ask_stop_;
+    std::future<Json> assistant_;
+
+    Panel& panel(std::string_view id);
+    void touch() { ++serial_; }
+    std::string context() const;
+    std::uint64_t revision() const { return document_.base.revision; }
+    bool busy() const { return work_.valid() || play_.persisting(); }
+    bool can_edit() const { return !busy() && !play_.active() && !closing_ && !script_changed_; }
+    bool can_configure() const;
+    bool unsaved() const { return dirty_ || script_changed_; }
+    const Draft& draft() const { return document_.current; }
+    const std::string& selected() const { return draft().selected; }
+    const Json* selection() const { return find_entity(draft().scene, selected()); }
+    void sync_settings();
+    void log(std::string message, std::string code = {});
+    void fail(const std::exception& e);
+    void load_view(const Document& document, const Draft& next);
+    void install(Document next);
+    void start_work(std::string op, const fs::path& path = {}, const std::string& preset = {}, Json arguments = {},
+                    std::string id = {});
+    void begin_job(const std::string& id, const std::string& op, const char* detail);
+    bool cancellable() const;
+    Json find_job(const std::string& id) const;
+    Json verification() const;
+    void poll_work();
+    void poll_reload();
+    void script_panel();
+    void apply_script();
+    void poll_assistant();
+    void start_play();
+    void scan_projects();
+    void apply(const Json& command);
+    void submit(Json command);
+    void submit_edit(std::string field, Json value);
+    Json dispatch(const Json& message);
+    Json state() const;
+    void record(std::string id, std::string label, bool enabled, Json command = {}, Json value = {},
+                std::string_view kind = "button");
+    bool button(const char* id, const char* label, Glyph glyph, bool enabled = true, Json command = {},
+                bool accent = false, float width = 0, const char* tip = nullptr);
+    void toolbar();
+    void statusbar();
+    void dockspace();
+    void shortcuts();
+    void dialog();
+    void project_setup();
+    std::string project_name_error(const std::string& name) const;
+    void role_choices(bool creating, const Json& bindings, const Json& parameters);
+    enum class ChoiceArea { project, settings, toolbar };
+    void module_choices(ChoiceArea area, bool compact = false, std::string_view role = {});
+    void parameter_row(const std::string& key, const Json& field, bool creating = false, bool inspector = false);
+    void game_settings(const Json& parameters, bool creating = false);
+    void hierarchy();
+    void inspector();
+    void scene();
+    void assets();
+    void asset_options(const Json& asset);
+    void modules_panel();
+    void console();
+    void history();
+    void assistant();
+    void transform_row(const char* label, const char* key, const Json& source, float speed);
+    void color_row(const Json& source);
+};
+}

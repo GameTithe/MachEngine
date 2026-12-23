@@ -68,6 +68,18 @@ struct Grid::State {
         std::array<int, 4> clear_edges{unknown, unknown, unknown, unknown};
     };
 
+    struct Route {
+        struct Step {
+            int cell;
+            bool verified{};
+        };
+        int from{unknown}, to{unknown};
+        Status status{};
+        Reason reason{};
+        std::size_t expanded{};
+        std::vector<Step> steps;
+    };
+
     State(const physics::QueryWorld& physics, GridSettings settings)
         : physics(physics), settings(settings), columns(static_cast<int>(settings.columns)),
           rows(static_cast<int>(settings.rows)), cells(static_cast<std::size_t>(columns) * rows) {}
@@ -78,6 +90,7 @@ struct Grid::State {
         if (!revision) return std::unexpected(revision.error());
         if (!geometry_revision || *geometry_revision != *revision) {
             std::ranges::fill(cells, Cell{});
+            for (auto& route : routes) route.from = unknown;
             geometry_revision = *revision;
             grid_revision = next_revision.fetch_add(1, std::memory_order_relaxed);
         }
@@ -140,15 +153,14 @@ struct Grid::State {
         return {Status::unreachable, {}, grid_revision, reason, expanded, false};
     }
 
-    Result<PathResult> assemble(Vec3 start, Vec3 goal, int from, int end, const std::vector<int>& parent,
-        Status status, Reason reason, std::size_t expanded) const
+    Result<PathResult> assemble(Vec3 start, Vec3 goal, Route& route) const
     {
-        std::vector<int> route;
-        for (auto current = end; current != from; current = parent[current]) route.push_back(current);
-        std::ranges::reverse(route);
-        PathResult result{status, {}, grid_revision, reason, expanded, status == Status::partial};
+        const auto status = route.status;
+        PathResult result{status, {}, grid_revision, route.reason, route.expanded, status == Status::partial};
+        if (status == Status::unreachable) return result;
+        result.points.reserve(std::min(max_points, route.steps.size() + 2));
         auto previous = start;
-        const auto add = [&](Vec3 point) -> Result<bool> {
+        const auto add = [&](Vec3 point, bool* verified = nullptr) -> Result<bool> {
             if (distance_xy(previous, point) <= waypoint_tolerance_m && std::abs(previous.z - point.z) <= waypoint_tolerance_m) {
                 return true;
             }
@@ -158,31 +170,38 @@ struct Grid::State {
                 result.truncated = true;
                 return false;
             }
-            const auto segment = clear(previous, point);
-            if (!segment) return std::unexpected(segment.error());
-            if (!*segment) {
-                result = unreachable(Reason::no_path, expanded);
-                return false;
+            if (!verified || !*verified) {
+                const auto segment = clear(previous, point);
+                if (!segment) return std::unexpected(segment.error());
+                if (!*segment) {
+                    result = unreachable(Reason::no_path, route.expanded);
+                    return false;
+                }
+                if (verified) *verified = true;
             }
             result.points.push_back(point);
             previous = point;
             return true;
         };
 
-        if (status == Status::complete || !route.empty()) {
-            const auto next = route.empty() ? goal : center(route.front());
+        if (status == Status::complete || !route.steps.empty()) {
+            const auto next = route.steps.empty() ? goal : center(route.steps.front().cell);
             const auto direct = clear(start, next);
             if (!direct) return std::unexpected(direct.error());
             if (!*direct) {
-                const auto appended = add(center(from));
+                const auto appended = add(center(route.from));
                 if (!appended) return std::unexpected(appended.error());
                 if (!*appended) return result;
             }
         }
-        for (const auto cell : route) {
-            const auto appended = add(center(cell));
+        // Only consecutive cell centers have fixed endpoints. A skipped waypoint breaks that guarantee.
+        bool at_center = false;
+        for (auto& step : route.steps) {
+            const auto size = result.points.size();
+            const auto appended = add(center(step.cell), at_center ? &step.verified : nullptr);
             if (!appended) return std::unexpected(appended.error());
             if (!*appended) return result;
+            at_center = result.points.size() != size;
         }
         if (status == Status::complete) {
             const auto appended = add(goal);
@@ -196,6 +215,9 @@ struct Grid::State {
     int columns;
     int rows;
     std::vector<Cell> cells;
+    std::array<Route, 16> routes;
+    std::size_t next_route{};
+    std::uint64_t searches{};
     std::optional<std::uint64_t> geometry_revision;
     std::uint64_t grid_revision{};
 };
@@ -217,6 +239,8 @@ Result<std::unique_ptr<Grid>> Grid::create(const physics::QueryWorld& physics, G
 
 std::uint64_t Grid::world_epoch() const { return state_->physics.world_epoch(); }
 
+std::uint64_t Grid::search_count() const { return state_->searches; }
+
 Result<PathResult> Grid::find_path(Vec3 start, Vec3 goal) const
 {
     if (!finite(start) || !finite(goal)) return fail("E_NAVIGATION_POINT", "Path endpoints must be finite");
@@ -234,6 +258,12 @@ Result<PathResult> Grid::find_path(Vec3 start, Vec3 goal) const
         if (!*open || !*endpoint) return grid.unreachable(reason);
     }
 
+    // A* depends on the cell pair, but exact endpoint clearance and steering change as actors move.
+    for (auto& route : grid.routes) {
+        if (route.from == *from && route.to == *to) return grid.assemble(start, goal, route);
+    }
+
+    ++grid.searches;
     std::vector<int> cost(grid.cells.size(), infinity);
     std::vector<int> parent(grid.cells.size(), unknown);
     std::vector<bool> closed(grid.cells.size(), false);
@@ -242,17 +272,29 @@ Result<PathResult> Grid::find_path(Vec3 start, Vec3 goal) const
     frontier.push({grid.heuristic(*from, *to), *from, 0});
     int best = *from;
     std::size_t expanded = 0;
+    const auto finish = [&](int end, Status status, Reason reason) {
+        auto& route = grid.routes[grid.next_route++ % grid.routes.size()];
+        route.from = *from;
+        route.to = *to;
+        route.status = status;
+        route.reason = reason;
+        route.expanded = expanded;
+        route.steps.clear();
+        for (int cell = end; cell != *from; cell = parent[cell]) route.steps.push_back({cell});
+        std::ranges::reverse(route.steps);
+        return grid.assemble(start, goal, route);
+    };
     while (!frontier.empty()) {
         const auto current = frontier.top();
         frontier.pop();
         if (closed[current.index] || cost[current.index] != current.g) continue;
         if (expanded == max_expansions) {
-            return grid.assemble(start, goal, *from, best, parent, Status::partial, Reason::expansion_limit, expanded);
+            return finish(best, Status::partial, Reason::expansion_limit);
         }
         closed[current.index] = true;
         ++expanded;
         if (current.index == *to) {
-            return grid.assemble(start, goal, *from, *to, parent, Status::complete, Reason::none, expanded);
+            return finish(*to, Status::complete, Reason::none);
         }
         if (std::pair{grid.heuristic(current.index, *to), current.index}
             < std::pair{grid.heuristic(best, *to), best}) best = current.index;
@@ -274,7 +316,7 @@ Result<PathResult> Grid::find_path(Vec3 start, Vec3 goal) const
             frontier.push({candidate_cost + grid.heuristic(next, *to), next, candidate_cost});
         }
     }
-    return grid.unreachable(Reason::no_path, expanded);
+    return finish(*from, Status::unreachable, Reason::no_path);
 }
 
 Result<Steering> Grid::steer(Vec3 start, Vec3 goal, double speed_mps) const

@@ -35,6 +35,7 @@ public:
     }
 
     std::uint64_t ticks() const { return ticks_; }
+    double fraction() const { return static_cast<double>(remainder_) / 1'000'000'000; }
 private:
     std::uint64_t ticks_{};
     std::uint64_t remainder_{};

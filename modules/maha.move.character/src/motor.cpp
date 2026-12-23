@@ -54,11 +54,12 @@ Result<void> CharacterMotor::open_candidate(const std::filesystem::path& path)
     return open_candidate(*authored);
 }
 
-Result<void> CharacterMotor::open_candidate(const world::AuthoringWorld& authored)
+Result<void> CharacterMotor::open_candidate(const world::AuthoringWorld& authored, std::uint64_t completed_tick)
 {
     const auto characters = authored.character_motors();
     if (!characters) return std::unexpected(characters.error());
     auto candidate = std::make_unique<Active>();
+    candidate->completed_tick = completed_tick;
     if (auto opened = candidate->scene.open_candidate(authored); !opened) return opened;
     for (const auto& setup : *characters) {
         const auto entity = candidate->scene.world()->resolve(setup.entity);
@@ -69,7 +70,8 @@ Result<void> CharacterMotor::open_candidate(const world::AuthoringWorld& authore
         if (!handle) return std::unexpected(handle.error());
         const auto& translation = transform->rows[3];
         candidate->actors.emplace(setup.entity.bytes,
-            Active::Actor{*handle, {*entity, {translation[0], translation[1], translation[2]}, {}}, {}});
+            Active::Actor{*handle, {*entity, {translation[0], translation[1], translation[2]}, {},
+                                    contracts::movement::GroundState::in_air, completed_tick}, {}});
     }
     active_.swap(candidate);
     return {};

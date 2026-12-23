@@ -27,6 +27,8 @@ struct PreparedChange {
 using PrepareChange = std::function<PreparedChange(const Json& candidate, const Json& lock, std::uint64_t revision)>;
 
 ProjectSnapshot snapshot_project(const std::filesystem::path& project_dir);
+// The callback runs under the project writer lease and must not enter another journal operation.
+Json with_project_snapshot(const std::filesystem::path& project_dir, const std::function<Json(const ProjectSnapshot&)>& visit);
 Json read_active_project(const std::filesystem::path& project_dir);
 std::uint64_t project_revision(const std::filesystem::path& project_dir);
 Json project_history(const std::filesystem::path& project_dir);

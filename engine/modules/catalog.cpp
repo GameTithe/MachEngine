@@ -1,4 +1,5 @@
 #include "engine/modules/catalog.hpp"
+#include "engine/modules/parameters.hpp"
 
 #include <algorithm>
 #include <array>
@@ -211,6 +212,30 @@ std::set<std::string> distinct_names(const Json& items, std::string_view field, 
     return names;
 }
 
+void check_field_owners(Catalog& catalog)
+{
+    // Overrides survive provider switches, so two packages cannot acquire the same
+    // key just because they happen not to be selected at the same time.
+    std::map<std::string, std::vector<std::string>> owners;
+    for (const auto& [id, package] : catalog.packages) {
+        const auto* fields = runtime_fields(package.manifest);
+        if (!fields) continue;
+        for (const auto& [key, field] : fields->items())
+            owners[key].push_back(id);
+    }
+    std::set<std::string> conflicts;
+    for (const auto& [key, packages] : owners) {
+        if (packages.size() < 2) continue;
+        for (const auto& id : packages) {
+            const auto source = source_name(catalog.packages.at(id).root / "module.json");
+            catalog.diagnostics.push_back({"E_DUPLICATE_ID", source + "#/editor/fields/" + key,
+                                           "Multiple runtime modules declare the same setting: " + key});
+            conflicts.insert(id);
+        }
+    }
+    for (const auto& id : conflicts) catalog.packages.erase(id);
+}
+
 void check_lock(const Json& document, std::string_view source)
 {
     const auto& modules = document.at("modules");
@@ -329,6 +354,7 @@ void validate_document(const Json& document, DocumentKind kind, std::string_view
     switch (kind) {
     case DocumentKind::module:
         distinct_names(document.at("dependencies"), "id", source, "/dependencies");
+        validate_editor_metadata(document, source);
         break;
     case DocumentKind::project:
     case DocumentKind::preset:
@@ -405,6 +431,7 @@ Catalog load_catalog(const fs::path& root)
             catalog.diagnostics.push_back({"E_CATALOG_IO", source_name(manifest), error.code().message()});
         }
     }
+    check_field_owners(catalog);
     return catalog;
 }
 

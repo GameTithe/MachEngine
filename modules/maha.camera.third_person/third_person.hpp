@@ -38,6 +38,7 @@ private:
         kernel::Handle target;
         std::uint64_t tick;
         double length_m;
+        double shoulder_m;
     };
     ThirdPersonSettings settings_;
     std::optional<ArmState> arm_;
