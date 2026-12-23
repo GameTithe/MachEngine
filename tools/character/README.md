@@ -46,4 +46,4 @@ python tools/character/test_pipeline.py
 - 기본 형상 1024, 텍스처 1024, 목표 삼각형 60000개다. --texture 0은 무재질 검증용이고 --resolution 1536은 더 많은 GPU 메모리를 사용한다.
 - --head-sheet로 목을 포함한 고해상도 머리 4면 원화를 추가할 수 있다. 전신과 순차 생성하고 목에서 겹치는 두 메시로 정렬한다. 봉합이나 리토폴로지, 애니메이션 클립은 별도 작업이다. --rig는 A 자세 기반 초기 골격을 추정하므로 관절과 가중치를 검토한다.
 - job 아래에 원본 GLB, workflow.json, history.json을 보관한다. 동일 조건으로 재시작하면 대기 중인 작업을 조회하거나 성공한 원본을 재사용한다. 서버 재시작 등으로 대기 ID가 사라졌을 때만 --retry를 사용한다. 클라이언트를 닫아도 GPU 작업은 계속된다. 같은 job에는 한 번에 한 프로세스만 쓴다.
-- preview.png와 model.glb를 확인한 후 publish를 실행한다. 프로젝트의 assets/generated에 내용 기반 경로로 저장하고 assetcook을 호출한다. 출력 asset_id로 에셋을 찾는다. 장면에 배치하거나 프리팹으로 저장하는 단계는 별도다.
+- preview.png와 model.glb를 확인한 후 publish를 실행한다. 프로젝트의 assets/generated에 내용 기반 경로로 저장하고 assetcook을 호출한다. 프로젝트 설정의 render.style이 maha.render.toon이면 사용하는 재질별 .variants.json을 생성한다. 동일 GLB를 다시 등록하면 기존 UUID를 유지한다. 출력 asset_id로 에셋을 찾는다. 장면에 배치하거나 프리팹으로 저장하는 단계는 별도다.

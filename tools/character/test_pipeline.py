@@ -7,7 +7,7 @@ import unittest
 
 from PIL import Image
 
-from pipeline import check_glb, views, write
+from pipeline import check_glb, toon_settings, views, write
 from pixal import graph, EXPORT, VIEWS
 
 
@@ -53,6 +53,12 @@ class Tests(unittest.TestCase):
         for names, resolution in [(list(VIEWS), 512), (["a"], 1024)]:
             with self.assertRaises(ValueError):
                 graph(names, 5, resolution, 0)
+
+    def test_toon_material_indices(self):
+        doc = {"meshes": [{"primitives": [{"material": 1}, {"material": 1}, {}]},
+                           {"primitives": [{"material": 0}]}]}
+        settings = toon_settings(doc)
+        self.assertEqual([m["index"] for m in settings["materials"]], [None, 0, 1])
 
     def test_invalid_output(self):
         content = json.dumps({"meshes": []}).encode()

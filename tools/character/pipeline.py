@@ -31,8 +31,20 @@ def check_glb(data):
     if len(data) < 20 or struct.unpack_from("<4sII", data) != (b"glTF", 2, len(data)):
         raise ValueError("Invalid or incomplete GLB")
     size, kind = struct.unpack_from("<I4s", data, 12)
-    if kind != b"JSON" or not json.loads(data[20:20+size]).get("meshes"):
+    if kind != b"JSON":
+        raise ValueError("Missing glTF document")
+    document = json.loads(data[20:20+size])
+    if not document.get("meshes"):
         raise ValueError("GLB has no mesh")
+    return document
+
+
+def toon_settings(document):
+    used = {p.get("material") for m in document["meshes"] for p in m["primitives"]}
+    style = dict(bands=[0.27, 0.65], shadow_color=[0.12, 0.15, 0.19], outline_width=1.5)
+    return {"schema_version": 1, "materials": [
+        {"index": idx, "toon": style} for idx in sorted(used, key=lambda x: -1 if x is None else x)
+    ]}
 
 
 def artwork(args):
@@ -181,8 +193,9 @@ def make(args):
 
 def publish(args):
     data = (args.job/"model.glb").read_bytes()
-    check_glb(data)
+    document = check_glb(data)
     project = args.project.resolve(strict=True)
+    settings = json.loads((project/"project.maha.json").read_text(encoding="utf-8-sig"))
     # Immutable source names keep the prior successful import usable on failure.
     dest = project/"assets"/"generated"/(hashlib.sha256(data).hexdigest()+".glb")
     if not dest.resolve().is_relative_to(project):
@@ -194,6 +207,24 @@ def publish(args):
         raise ValueError("Asset content differs")
     cmd = [args.assetcook, "cook", "--project", project,
            "--source", dest.relative_to(project).as_posix()]
+    # Windows cache records use slash-separated paths even for native sources.
+    # Preserve the registered UUID when cooking a previously published GLB.
+    owners = []
+    for record in (project/".maha"/"assets"/"records").glob("*.json"):
+        info = json.loads(record.read_text(encoding="utf-8-sig"))
+        if Path(info["source"]) == dest.relative_to(project):
+            if record.stem != info["asset_id"]:
+                raise ValueError("Corrupt asset record")
+            owners.append(record.stem)
+    if len(owners) > 1:
+        raise ValueError("More than one asset owns this GLB")
+    if owners:
+        cmd.extend(["--id", owners[0]])
+    if settings.get("bindings", {}).get("render.style") == "maha.render.toon":
+        variants = dest.with_suffix(".variants.json")
+        if not variants.exists():
+            save(variants, toon_settings(document))
+        cmd.extend(["--style", "toon", "--variants", variants.relative_to(project).as_posix()])
     subprocess.run(cmd, check=True)
 
 
