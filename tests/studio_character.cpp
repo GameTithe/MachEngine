@@ -1,8 +1,10 @@
+#include "apps/studio/character_python.hpp"
 #include "apps/studio/document.hpp"
 #include "engine/commands/assetdb.hpp"
 #include "engine/commands/project.hpp"
 #include "engine/kernel/kernel.hpp"
 
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -21,6 +23,20 @@ void test()
     const auto root = fs::current_path() / ("studio-character-" + id.substr(0, 8));
     const auto project = root / "Project";
     fs::create_directories(root);
+    const auto venv = root / "MachAI/.venv/Scripts/python.exe";
+    const auto system_python = root / "Python 3/python.exe";
+    fs::create_directories(venv.parent_path());
+    fs::create_directories(system_python.parent_path());
+    const auto paths = L".;\"" + system_python.parent_path().wstring() + L"\"";
+    std::ofstream(system_python).close();
+    check(character_python({}, root, paths).empty(), "Empty Windows Python alias should be skipped");
+    std::ofstream(system_python) << "python";
+    check(character_python({}, root, paths) == system_python, "PATH interpreter not found");
+    std::ofstream(venv) << "python";
+    check(character_python({}, root, paths) == venv, "MachAI venv should override PATH");
+    check(character_python(system_python, root, paths) == system_python, "Configured Python not used");
+    check(character_python("python.exe", root, paths).empty(), "Relative override should fail closed");
+    check(character_python({}, {}, L".;;").empty(), "Relative PATH entries should not run");
     auto catalog = modules::load_catalog(fs::u8path(MAHA_SOURCE_ROOT) / "modules");
     commands::create_project(project, preset_file("action.third_person.toon"), catalog);
     const auto fixtures = fs::u8path(MAHA_SOURCE_ROOT) / "tests/fixtures/assets";

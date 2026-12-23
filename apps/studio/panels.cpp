@@ -5,6 +5,7 @@
 #define NOMINMAX
 #endif
 #include "style.hpp"
+#include "character_python.hpp"
 #include "engine/commands/prefab.hpp"
 #include <imgui_stdlib.h>
 #include <algorithm>
@@ -89,6 +90,17 @@ std::string lower(std::string str)
 {
     for (auto& c : str) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     return str;
+}
+
+std::wstring environment(const wchar_t* name)
+{
+    const auto size = GetEnvironmentVariableW(name, nullptr, 0);
+    if (!size) return {};
+    std::wstring value(size, L'\0');
+    const auto length = GetEnvironmentVariableW(name, value.data(), size);
+    if (length >= size) return {};
+    value.resize(length);
+    return value;
 }
 
 std::wstring quote_argument(std::wstring_view value)
@@ -763,7 +775,12 @@ void Editor::character_panel()
         const auto script = source / "tools" / "character" / "studio.py";
         std::array<wchar_t, 32768> executable{};
         const auto length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
-        if (!fs::is_regular_file(script)) {
+        const auto python = character_python(environment(L"MAHA_CHARACTER_PYTHON"),
+            environment(L"USERPROFILE"), environment(L"PATH"));
+        if (python.empty()) {
+            character_status_ = "Python을 찾을 수 없습니다. MAHA_CHARACTER_PYTHON에 python.exe 절대 경로를 지정하세요.";
+            launch_error = true;
+        } else if (!fs::is_regular_file(script)) {
             character_status_ = "tools/character/studio.py를 찾을 수 없습니다.";
             launch_error = true;
         } else if (length == 0 || length >= static_cast<DWORD>(executable.size())) {
@@ -774,7 +791,7 @@ void Editor::character_panel()
             launch_error = true;
         } else {
             const auto assetcook = fs::path(executable.data()).parent_path() / "assetcook.exe";
-            std::wstring command = L"python.exe";
+            std::wstring command = quote_argument(python.native());
             const std::array<std::wstring, 7> arguments{script.native(), L"--job", job.native(),
                     std::wstring(L"--project"), document_.root.native(), std::wstring(L"--assetcook"), assetcook.native()};
             for (const auto& argument : arguments) {
@@ -782,7 +799,7 @@ void Editor::character_panel()
             }
             STARTUPINFOW startup{sizeof(startup)};
             PROCESS_INFORMATION process{};
-            if (CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+            if (CreateProcessW(python.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
                     source.c_str(), &startup, &process)) {
                 CloseHandle(process.hThread);
                 character_process_ = process.hProcess;
