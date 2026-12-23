@@ -56,8 +56,9 @@ Json command_list()
         {"select", "Select entity UUID or null"}, {"focus", "Frame an entity UUID in the Scene view"},
         {"scene", "Edit an entity field. translation/scale XYZ, rotation XYZW, color RGBA, name, parent UUID or null, delete true. create takes XYZ only. duplicate copies a visual mesh."},
         {"script", "Validate and replace the active combat Luau source on a clean stopped project. Supply expected_sha256 and source or null to reset."},
-        {"asset_reimport", "Use a listed asset_id and its expected_key to cook and validate again"},
-        {"prefab", "Create, instantiate, reapply, revert or detach by entity UUID and action"},
+        {"asset_settings", "Show or hide import settings by asset_id and visible"},
+        {"asset_reimport", "Reimport asset_id with expected_key. Optional project-relative source and variants, style and target"},
+        {"prefab", "Create, instantiate, reapply, detach or revert by entity UUID. Use apply_override or revert with a field in value"},
         {"create_project", "Create in this workspace with name, action preset, windows-x64 target, fields and request_id UUID"},
         {"cancel_job", "Cancel by id before publishing a project or switching Game sessions"},
         {"profile", "Set preset or fields from parameters. Legacy damage and movement_speed are accepted"},
@@ -102,11 +103,21 @@ void validate_shape(const Json& command)
         require(fields && command.size() == 1u + fields);
     } else if (op == "script") {
         exact({"expected_sha256","source"});
+    } else if (op == "asset_settings") {
+        exact({"asset_id","visible"});
+        require(command.at("visible").is_boolean());
     } else if (op == "asset_reimport") {
-        exact({"asset_id","expected_key"});
+        require(command.at("asset_id").is_string() && command.at("expected_key").is_string());
+        for (const auto& [key, value] : command.items()) {
+            if (key == "op" || key == "asset_id" || key == "expected_key") continue;
+            if (key == "variants" && value.is_null()) continue;
+            require((key == "source" || key == "variants" || key == "style" || key == "target")
+                && value.is_string() && value != "");
+        }
     } else if (op == "prefab") {
         const std::string action = command.at("action");
-        require(action == "create" || action == "instantiate" || action == "reapply" || action == "revert" || action == "detach");
+        require(action == "create" || action == "instantiate" || action == "reapply" || action == "revert" ||
+                action == "apply_override" || action == "detach");
         if (command.contains("value")) exact({"entity", "action", "value"});
         else exact({"entity", "action"});
     } else if (op == "scene") {
@@ -284,6 +295,7 @@ void Editor::install(Document next)
         assistant_error_.clear();
     }
     document_ = std::move(next);
+    asset_options_ = nullptr;
     dirty_ = document_.dirty();
     script_text_ = document_.saved.at("script").at("source").get<std::string>();
     script_changed_ = false;
@@ -471,6 +483,10 @@ void Editor::apply(const Json& command)
         const auto preview = commands::preview_project(preset_file(preset), catalog_, command.at("fields"));
         start_work("create", workspace_ / fs::u8path(name), preset, preview.at("changes"), command.at("request_id"));
         job_["request_sha256"] = modules::sha256(command.dump());
+    } else if (op == "asset_settings" && command.at("visible") == false) {
+        if (busy()) reject("E_BUSY", "Wait for the current job");
+        require(!asset_options_.is_null() && asset_options_.at("asset_id") == command.at("asset_id"));
+        asset_options_ = nullptr;
     } else if (op == "script") {
         if (!can_edit() || dirty_) reject("E_UNSAVED", "Finish editing and stop the Game before changing scripts");
         start_work("script", {}, {}, command);
@@ -516,15 +532,26 @@ void Editor::apply(const Json& command)
         tool_ = std::move(tool);
     } else {
         if (!can_edit()) reject("E_BUSY", "Stop the player or wait for the current job");
-        if (op == "asset_reimport") {
+        if (op == "asset_reimport" || op == "asset_settings") {
             if (dirty_) reject("E_UNSAVED", "Save the draft before reimporting assets");
             const auto& id = command.at("asset_id");
-            const auto& key = command.at("expected_key");
             const auto& assets = document_.saved.at("assets");
-            if (!std::ranges::any_of(assets, [&](const Json& item) {
-                return item.at("asset_id") == id && item.at("key") == key;
-            })) reject("E_ASSET_STALE", "Asset not listed or changed");
-            start_work(op, {}, {}, {{"asset_id",id},{"expected_key",key},{"expected_revision",revision()}});
+            const auto item = std::ranges::find_if(assets, [&](const Json& entry) { return entry.at("asset_id") == id; });
+            if (item == assets.end()) reject("E_ASSET_STALE", "Asset not listed");
+            if (op == "asset_settings") {
+                asset_id_ = id.get<std::string>();
+                asset_options_ = *item;
+                panel("assets").open = true;
+                focus_panel_ = "assets";
+            } else {
+                if (item->at("key") != command.at("expected_key")) reject("E_ASSET_STALE", "Asset changed");
+                auto request = command;
+                request.erase("op");
+                request["expected_revision"] = revision();
+                request["expected_source"] = item->at("source");
+                request["expected_variants"] = item->at("variants");
+                start_work(op, {}, {}, std::move(request));
+            }
         } else if (op == "refresh" || op == "build" || op == "play" || op == "save") {
             if (op == "refresh" && dirty_) reject("E_UNSAVED", "Save the draft before refreshing");
             if (op == "save" && !dirty_) return;

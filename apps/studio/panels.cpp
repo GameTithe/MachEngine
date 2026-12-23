@@ -52,6 +52,30 @@ Json select_action(const std::string& id)
     return {{"op","select"},{"entity",id}};
 }
 
+std::string prefab_field(const Json& key)
+{
+    if (key == "name") return "이름";
+    if (key == "translation") return "위치";
+    if (key == "rotation") return "회전";
+    if (key == "scale") return "크기";
+    if (key == "color") return "색상";
+    return key.get<std::string>();
+}
+
+std::string prefab_value(const Json& value, const std::string& field)
+{
+    if (value.is_null()) return "기본 이름";
+    if (value.is_string()) return value.get<std::string>();
+    const auto numbers = to_display(value,field == "rotation");
+    std::string text;
+    for (std::size_t i = 0; i < (field == "color" ? 4u : 3u); ++i) {
+        if (i) text += ", ";
+        text += std::format("{:.4g}",numbers[i]);
+    }
+    if (field == "rotation") text += "°";
+    return text;
+}
+
 std::string lower(std::string str)
 {
     for (auto& c : str) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
@@ -433,14 +457,48 @@ void Editor::inspector()
             ImGui::SameLine();
             prefab("reapply","재적용");
             if (info.at("instances").empty()) prefab("detach","프리팹 해제");
-        } else button("source","원본 루트",Glyph::diamond,true,select_action(info.at("root").get<std::string>()));
+        } else button("source","원본 루트",Glyph::diamond,can_edit(),select_action(info.at("root").get<std::string>()));
         tint(violet,std::format("원본 r{}   ·   인스턴스 {}개",info.at("revision").dump(),info.at("instances").size()));
+        if (!info.at("linked_overrides").empty()) tint(muted,"개별 수정한 인스턴스");
+        for (const auto& linked : info.at("linked_overrides")) {
+            const auto id = linked.at("entity").get<std::string>();
+            std::string summary;
+            for (const auto& key : linked.at("fields")) {
+                if (!summary.empty()) summary += ", ";
+                summary += prefab_field(key);
+            }
+            button(("prefab.instance." + id).c_str(),short_id(id).c_str(),Glyph::arrow,can_edit(),select_action(id));
+            tooltip("인스턴스 선택   " + id);
+            ImGui::SameLine();
+            ImGui::PushTextWrapPos();
+            tint(violet,summary);
+            ImGui::PopTextWrapPos();
+        }
     } else {
-        button("source","원본 선택",Glyph::diamond,true,select_action(info.at("source").get<std::string>()));
+        button("source","원본 선택",Glyph::diamond,can_edit(),select_action(info.at("source").get<std::string>()));
         ImGui::SameLine();
-        prefab("revert","되돌리기",!info.at("overrides").empty());
+        prefab("revert","전체 되돌리기",!info.at("overrides").empty());
+        tooltip("선택한 객체에서 수정한 항목을 모두 원본 값으로 되돌립니다.");
         if (info.at("root") == selected()) prefab("detach","연결 해제");
-        for (const auto& field : info.at("overrides")) tint(violet,"수정한 항목    " + field.get<std::string>());
+        else button("prefab.root","인스턴스 루트",Glyph::group,can_edit(),select_action(info.at("root").get<std::string>()));
+        for (const auto& detail : info.at("override_details")) {
+            const auto field = detail.at("field").get<std::string>();
+            const auto label = prefab_field(detail.at("field"));
+            ImGui::Separator();
+            tint(violet,std::format("{}   ·   기준 r{}",label,detail.at("base_revision").dump()));
+            tooltip(detail.at("path").get<std::string>() + "\n" + detail.at("inherited").dump() + " → " + detail.at("value").dump());
+            ImGui::PushTextWrapPos();
+            tint(muted,"기본   " + prefab_value(detail.at("inherited"),field));
+            tint(ink,"수정   " + prefab_value(detail.at("value"),field));
+            ImGui::PopTextWrapPos();
+            button(("prefab.revert." + field).c_str(),"되돌리기",Glyph::undo,can_edit(),
+                {{"op","prefab"},{"action","revert"},{"entity",selected()},{"value",field}},false,0,
+                (label + "만 원본 값으로 되돌립니다.").c_str());
+            ImGui::SameLine();
+            button(("prefab.apply." + field).c_str(),"원본에 적용",Glyph::diamond,can_edit(),
+                {{"op","prefab"},{"action","apply_override"},{"entity",selected()},{"value",field}},false,0,
+                (label + " 값을 원본에 적용합니다. 다른 인스턴스의 개별 수정과 배치 간격은 유지됩니다.").c_str());
+        }
     }
     gap(1);
     button("entity.duplicate","메시 복제",Glyph::cube,can_edit() && components.contains("mesh_renderer"),
@@ -451,10 +509,91 @@ void Editor::inspector()
     ImGui::EndDisabled();
 }
 
+void Editor::asset_options(const Json& asset)
+{
+    const auto s = theme_.scale;
+    const bool editable = can_edit() && !dirty_;
+    const auto& id = asset.at("asset_id");
+    const auto width = available() / s;
+    strong(theme_,"가져오기 설정");
+    if (width > 460) {
+        ImGui::SameLine();
+        tint(muted,"   " + short_id(id.get<std::string>()) + "   /   프로젝트 폴더 기준 경로");
+        tooltip(id.get<std::string>());
+    }
+    ImGui::Separator();
+    const int columns = width >= 840 ? 4 : width >= 490 ? 2 : 1;
+    const auto table = ImGui::BeginTable("asset-options",columns,ImGuiTableFlags_SizingStretchProp);
+    if (table && columns == 4) {
+        ImGui::TableSetupColumn("source",ImGuiTableColumnFlags_WidthStretch,1.5f);
+        ImGui::TableSetupColumn("variants",ImGuiTableColumnFlags_WidthStretch,1.5f);
+        ImGui::TableSetupColumn("style",ImGuiTableColumnFlags_WidthFixed,105*s);
+        ImGui::TableSetupColumn("target",ImGuiTableColumnFlags_WidthFixed,230*s);
+    }
+    ImGui::BeginDisabled(!editable);
+    auto input = [&](const char* key, const char* caption, const char* hint) {
+        if (table) ImGui::TableNextColumn();
+        ImGui::PushID(key);
+        auto& text = asset_options_.at(key).get_ref<std::string&>();
+        ImGui::TextUnformatted(caption);
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::InputTextWithHint("##path",hint,&text)) touch();
+        record(std::string("asset.")+key,caption,editable,{},text,"text");
+        ImGui::PopID();
+    };
+    input("source","원본 파일","예) Assets/character.glb");
+    input("variants","재질 설정 파일","비워 두면 연결 해제");
+    auto choice = [&](const char* key, const char* caption, std::initializer_list<const char*> options) {
+        if (table) ImGui::TableNextColumn();
+        ImGui::PushID(key);
+        auto& text = asset_options_.at(key).get_ref<std::string&>();
+        ImGui::TextUnformatted(caption);
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::BeginCombo("##option",text.c_str())) {
+            for (const auto* value : options) {
+                if (ImGui::Selectable(value,text == value)) {
+                    text = value;
+                    touch();
+                }
+            }
+            ImGui::EndCombo();
+        }
+        record(std::string("asset.")+key,caption,editable,{},text,"combo");
+        ImGui::PopID();
+    };
+    choice("style","재질 형식",{"toon","pbr"});
+    choice("target","가져오기 대상",{"windows-x64","windows-x64-development","windows-x64-shipping"});
+    ImGui::EndDisabled();
+    if (table) ImGui::EndTable();
+    ImGui::Spacing();
+    Json command{{"op","asset_reimport"},{"asset_id",id},{"expected_key",asset.at("key")}};
+    for (const auto* key : {"source","variants","style","target"}) {
+        const auto& value = asset_options_.at(key);
+        if (value != asset.at(key)) command[key] = value == "" ? Json(nullptr) : value;
+    }
+    if (command.contains("variants") && command.at("variants").is_null()) tint(amber,"재질 설정 파일과의 연결이 해제됩니다.");
+    button("asset.apply","적용 및 재가져오기",Glyph::reload,editable && asset_options_.at("source") != "",command,true);
+    if (available() > 202*s) ImGui::SameLine();
+    button("asset.close","닫기",Glyph::none,!busy(),{{"op","asset_settings"},{"asset_id",id},{"visible",false}});
+    if (dirty_) tint(amber,"프로젝트 변경을 저장한 뒤 에셋을 다시 가져올 수 있습니다.");
+    if (job_.value("op","") == "asset_reimport" && job_.at("status") == "failed")
+        ImGui::TextWrapped("%s   %s",job_.at("code").get_ref<const std::string&>().c_str(),
+            job_.at("detail").get_ref<const std::string&>().c_str());
+}
+
 void Editor::assets()
 {
     const auto s = theme_.scale;
     const auto& assets = document_.saved.at("assets");
+    if (!asset_options_.is_null()) {
+        for (const auto& item : assets) {
+            if (item.at("asset_id") == asset_options_.at("asset_id")) {
+                asset_options(item);
+                return;
+            }
+        }
+        asset_options_ = nullptr;
+    }
     ImGui::AlignTextToFramePadding();
     strong(theme_, "Project");
     ImGui::SameLine();
@@ -533,10 +672,14 @@ void Editor::assets()
         tooltip(asset->at("source").get<std::string>());
         button("asset.reimport","다시 가져오기",Glyph::reload,can_edit() && !dirty_,
             {{"op","asset_reimport"},{"asset_id",id},{"expected_key",key}},false,0,"원본 경로에서 다시 가져오기");
+        if (available() > 247*s) ImGui::SameLine();
+        button("asset.reimport.options","가져오기 설정",Glyph::settings,can_edit() && !dirty_,
+            {{"op","asset_settings"},{"asset_id",id},{"visible",true}},false,0,
+            "이동한 원본을 연결하거나 재질과 빌드 대상을 변경합니다.");
         for (const auto& entity : draft().scene.at("entities")) {
             const auto& parts = entity.at("components");
             if (parts.contains("mesh_renderer") && parts.at("mesh_renderer").at("asset_id") == id) {
-                if (available() > 106*s) ImGui::SameLine();
+                if (available() > 355*s) ImGui::SameLine();
                 const auto select = std::string("asset.reference.") + id_of(entity);
                 button(select.c_str(),entity_name(entity).c_str(),Glyph::target,true,select_action(id_of(entity)));
                 break;

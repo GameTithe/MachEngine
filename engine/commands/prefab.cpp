@@ -147,6 +147,9 @@ Json placed(const Json& source, const Json& instance, const std::string& source_
     const auto& links = instance.at("links");
     copy["id"] = links.at(id);
     if (id == source_root) {
+        const auto path = path_of("translation");
+        if (!same_type(source_value(source, path), instance.at("offset")))
+            throw ValidationError("E_PREFAB_TYPE", id + path, "The source placement must contain three coordinates");
         auto& translation = copy.at("components").at("transform").at("translation");
         const auto& offset = instance.at("offset");
         for (std::size_t i = 0; i < 3; ++i)
@@ -231,43 +234,8 @@ void verify(const Objects& scene, const Json& sources, std::string_view updating
     }
 }
 
-// A source edit first reconciles stable links and overrides on a private copy. A single conflict rejects the draft.
-void refresh(const fs::path& root, Json& scene, const Json& external, const std::string& source_root, Json& source)
+void remove_linked(const fs::path& root, Json& scene, const Json& external, std::set<std::string> pending)
 {
-    auto objects = subtree(indexed(scene), source_root);
-    auto revision = source.at("revision").get<std::uint64_t>();
-    if (objects != source.at("objects")) ++revision;
-    for (auto& instance : source.at("instances")) {
-        auto& links = instance.at("links");
-        for (auto it = links.begin(); it != links.end();) {
-            if (objects.contains(it.key())) {
-                ++it;
-                continue;
-            }
-            if (instance.at("overrides").contains(it.key()))
-                throw ValidationError("E_PREFAB_DELETED", it.key(), "Revert or detach the instance before removing the overridden object");
-            scene = edit_scene(root, scene, external, it.value().get<std::string>(), "delete", true);
-            it = links.erase(it);
-        }
-        for (const auto& [id, object] : objects.items()) {
-            if (!links.contains(id)) links[id] = kernel::Uuid::generate().str();
-        }
-        auto& entities = scene.at("entities");
-        for (const auto& [id, object] : objects.items()) {
-            auto copy = materialize(object, instance, source_root, revision);
-            auto found = std::ranges::find_if(entities, [&](const auto& item) { return item.at("id") == copy.at("id"); });
-            if (found == entities.end()) entities.push_back(std::move(copy));
-            else *found = std::move(copy);
-        }
-    }
-    source["objects"] = std::move(objects);
-    source["revision"] = revision;
-}
-
-void remove_instance(const fs::path& root, Json& scene, const Json& external, const Json& instance)
-{
-    std::set<std::string> pending;
-    for (const auto& id : instance.at("links")) pending.insert(id.get<std::string>());
     while (!pending.empty()) {
         auto leaves = pending;
         for (const auto& entity : scene.at("entities")) {
@@ -283,6 +251,48 @@ void remove_instance(const fs::path& root, Json& scene, const Json& external, co
     }
 }
 
+// A source edit first reconciles stable links and overrides on a private copy. A single conflict rejects the draft.
+void refresh(const fs::path& root, Json& scene, const Json& external, const std::string& source_root, Json& source)
+{
+    const auto live = indexed(scene);
+    for (const auto& instance : source.at("instances"))
+        for (const auto& [id, entries] : instance.at("overrides").items()) lookup(live, id);
+    // Reapply may observe a source removed outside edit_scene, before any reference checks ran.
+    for (const auto& [id, object] : source.at("objects").items())
+        if (!live.contains(id)) check_entity_removal(scene.at("entities"), external, id);
+    auto objects = subtree(live, source_root);
+    auto revision = source.at("revision").get<std::uint64_t>();
+    if (objects != source.at("objects")) ++revision;
+    for (auto& instance : source.at("instances")) {
+        auto& links = instance.at("links");
+        std::set<std::string> removed;
+        for (auto it = links.begin(); it != links.end();) {
+            if (objects.contains(it.key())) {
+                ++it;
+                continue;
+            }
+            if (instance.at("overrides").contains(it.key()))
+                throw ValidationError("E_PREFAB_DELETED", it.key(), "Revert or detach the instance before removing the overridden object");
+            removed.insert(it.value().get<std::string>());
+            it = links.erase(it);
+        }
+        for (const auto& [id, object] : objects.items()) {
+            if (!links.contains(id)) links[id] = kernel::Uuid::generate().str();
+        }
+        auto& entities = scene.at("entities");
+        for (const auto& [id, object] : objects.items()) {
+            auto copy = materialize(object, instance, source_root, revision);
+            auto found = std::ranges::find_if(entities, [&](const auto& item) { return item.at("id") == copy.at("id"); });
+            if (found == entities.end()) entities.push_back(std::move(copy));
+            else *found = std::move(copy);
+        }
+        // Reparent surviving children before checking references to removed parents.
+        remove_linked(root, scene, external, std::move(removed));
+    }
+    source["objects"] = std::move(objects);
+    source["revision"] = revision;
+}
+
 void remove_source(Json& settings, const std::string& id)
 {
     auto& editor = settings.at("editor");
@@ -294,6 +304,42 @@ void remove_source(Json& settings, const std::string& id)
     if (editor.empty()) settings.erase("editor");
 }
 
+void clear_override(Json& changes, const std::string& id, const std::string& path)
+{
+    if (!changes.contains(id)) return;
+    changes.at(id).erase(path);
+    if (changes.at(id).empty()) changes.erase(id);
+}
+
+void apply_override(const fs::path& root, Json& scene, const Json& settings, Json& source,
+                    const std::string& source_root, const std::string& instance_root,
+                    const std::string& id, const std::string& path)
+{
+    const auto& selected = source.at("instances").at(instance_root);
+    auto value = selected.at("overrides").at(id).at(path).at("value");
+    const auto field = field_of(path);
+    if (id == source_root && field == "translation") {
+        // The original placement belongs to the instance, not the reusable source.
+        for (std::size_t i = 0; i < 3; ++i)
+            value[i] = value[i].get<double>() - selected.at("offset")[i].get<double>();
+    }
+    scene = edit_scene(root, scene, settings, id, field, value);
+    const auto& updated = lookup(indexed(scene), id);
+    const auto next_revision = source.at("revision").get<std::uint64_t>() + 1;
+    for (auto& [sibling, instance] : source.at("instances").items()) {
+        auto& changes = instance.at("overrides");
+        if (!changes.contains(id) || !changes.at(id).contains(path)) continue;
+        auto& change = changes.at(id).at(path);
+        if (sibling == instance_root || change.at("value") == source_value(placed(updated, instance, source_root), path)) {
+            clear_override(changes, id, path);
+        } else {
+            // Only an explicit promotion may keep a sibling's edit against a new source value.
+            change["base"] = value;
+            change["base_revision"] = next_revision;
+        }
+    }
+}
+
 void edit_override(const fs::path& root, Json& scene, const Json& settings, const Json& info, Json& source,
                    const std::string& entity, std::string_view action, const Json& value)
 {
@@ -303,14 +349,15 @@ void edit_override(const fs::path& root, Json& scene, const Json& settings, cons
     const auto& object = source.at("objects").at(id);
     auto& instance = source.at("instances").at(root_id);
     auto& overrides = instance.at("overrides");
-    if (action == "revert") {
-        if (value.is_null()) overrides.erase(id);
+    if (action == "revert" || action == "apply_override") {
+        if (action == "revert" && value.is_null()) overrides.erase(id);
         else {
             if (!value.is_string()) throw ValidationError("E_PREFAB_FIELD", entity, "Expected an overridden field name");
             const auto path = path_of(value.get_ref<const std::string&>());
-            if (!overrides.contains(id) || !overrides.at(id).erase(path))
+            if (!overrides.contains(id) || !overrides.at(id).contains(path))
                 throw ValidationError("E_PREFAB_FIELD", entity, "No override on this field");
-            if (overrides.at(id).empty()) overrides.erase(id);
+            if (action == "apply_override") apply_override(root, scene, settings, source, source_root, root_id, id, path);
+            else clear_override(overrides, id, path);
         }
         refresh(root, scene, settings, source_root, source);
         return;
@@ -318,10 +365,7 @@ void edit_override(const fs::path& root, Json& scene, const Json& settings, cons
     const auto path = path_of(action);
     scene = edit_scene(root, scene, settings, entity, action, value);
     if (source_value(placed(object, instance, source_root), path) == value) {
-        if (overrides.contains(id)) {
-            overrides.at(id).erase(path);
-            if (overrides.at(id).empty()) overrides.erase(id);
-        }
+        clear_override(overrides, id, path);
     } else {
         overrides[id][path] = {{"base_revision", source.at("revision")},
             {"base", source_value(object, path)}, {"value", value}};
@@ -383,7 +427,9 @@ std::string apply(const fs::path& root, Json& scene, Json& settings, const std::
             auto& instances = source.at("instances");
             if (action == "delete") {
                 if (value != true) throw ValidationError("E_ARGUMENT", "--value", "Expected true to delete the instance");
-                remove_instance(root, scene, external, instances.at(entity));
+                std::set<std::string> removed;
+                for (const auto& id : instances.at(entity).at("links")) removed.insert(id.get<std::string>());
+                remove_linked(root, scene, external, std::move(removed));
             } else if (!value.is_null()) {
                 throw ValidationError("E_ARGUMENT", "--value", "Detaching an instance takes no value");
             }
@@ -393,6 +439,8 @@ std::string apply(const fs::path& root, Json& scene, Json& settings, const std::
         edit_override(root, scene, external, info, source, entity, action, value);
         return entity;
     }
+    if (action == "apply_override" || action == "revert")
+        throw ValidationError("E_PREFAB_INSTANCE", entity, "Choose an instance with an override");
 
     std::string source_root = info.is_null() ? "" : info.at("source_root").get<std::string>();
     if (action == "parent") {
@@ -434,21 +482,40 @@ Json prefab_info(const Json& settings, std::string_view entity)
     for (const auto& [root, source] : sources->items()) {
         Json instances = Json::array();
         for (const auto& [id, instance] : source.at("instances").items()) instances.push_back(id);
-        const auto describe = [&](const std::string& owner_root, const std::string& id, Json overrides) {
+        const auto describe = [&](const std::string& owner_root, const std::string& id) {
             return Json{{"role", owner_root == root ? "source" : "instance"}, {"root", owner_root},
                 {"source", id}, {"source_root", root}, {"revision", source.at("revision")},
-                {"overrides", std::move(overrides)}, {"instances", instances}};
+                {"overrides", Json::array()}, {"instances", instances}};
         };
-        if (source.at("objects").contains(entity)) return describe(root, std::string(entity), Json::array());
+        if (source.at("objects").contains(entity)) {
+            auto info = describe(root, std::string(entity));
+            info["linked_overrides"] = Json::array();
+            for (const auto& [instance_id, instance] : source.at("instances").items()) {
+                for (const auto& [id, changes] : instance.at("overrides").items()) {
+                    if (entity != root && id != entity) continue;
+                    Json keys = Json::array();
+                    for (const auto& [path, change] : changes.items()) keys.push_back(field_of(path));
+                    info.at("linked_overrides").push_back({{"entity", instance.at("links").at(id)}, {"root", instance_id},
+                        {"source", id}, {"fields", std::move(keys)}});
+                }
+            }
+            return info;
+        }
         for (const auto& [instance_id, instance] : source.at("instances").items()) {
             for (const auto& [id, target] : instance.at("links").items()) {
                 if (target.get_ref<const std::string&>() != entity) continue;
-                Json overrides = Json::array();
+                auto info = describe(instance_id, id);
+                info["override_details"] = Json::array();
                 if (instance.at("overrides").contains(id)) {
-                    for (const auto& [path, change] : instance.at("overrides").at(id).items())
-                        overrides.push_back(field_of(path));
+                    const auto inherited = placed(source.at("objects").at(id), instance, root);
+                    for (const auto& [path, change] : instance.at("overrides").at(id).items()) {
+                        const auto field = field_of(path);
+                        info.at("overrides").push_back(field);
+                        info.at("override_details").push_back({{"field", field}, {"path", path}, {"base_revision", change.at("base_revision")},
+                            {"base", change.at("base")}, {"inherited", source_value(inherited, path)}, {"value", change.at("value")}});
+                    }
                 }
-                return describe(instance_id, id, std::move(overrides));
+                return info;
             }
         }
     }

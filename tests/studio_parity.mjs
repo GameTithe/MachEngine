@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { editor } from "../tools/studio-agent/client.ts";
@@ -28,6 +28,20 @@ function run(...args) {
 
 const inspect = path => run("project", "inspect", "--project", path).result;
 const entity = (snapshot, id) => snapshot.scene.entities.find(e => e.id === id);
+const scenePlan = ({ entity, field, value }) =>
+    ["scene", "plan", "--entity", entity, "--field", field, "--value", JSON.stringify(value)];
+
+function originalFiles(path) {
+    const files = ["project.maha.json", "primitive.scene.json", "modules.lock.json", ".maha/revision.json", ".maha/pending.json"];
+    const manifest = JSON.parse(readFileSync(join(path, files[0]), "utf8"));
+    const hash = manifest.settings.scene_snapshot?.sha256;
+    if (hash) files.push("scenes/" + hash + ".scene.json");
+    return Object.fromEntries(files.map(name => {
+        const file = join(path, name);
+        return [name, existsSync(file) ? readFileSync(file) : null];
+    }));
+}
+
 function commit(revision, ...args) {
     const plan = join(root, revision + ".plan.json");
     run(...args, "--project", reference, "--output-plan", plan);
@@ -52,6 +66,10 @@ delete older.settings.movement_speed;
 writeFileSync(manifest, JSON.stringify(older));
 checkSpeedParameter(inspect(legacy).parameters.movement_speed, 1);
 const seed = inspect(reference);
+const floor = "73000000-0000-4000-8000-000000000100";
+const rename = { op: "scene", entity: floor, field: "name", value: "이전 요청" };
+const stalePlan = join(root, "before-edits.plan.json");
+run(...scenePlan(rename), "--project", reference, "--output-plan", stalePlan);
 checkSpeedParameter(seed.parameters.movement_speed, 5);
 for (const raw of ["0.009", "32.01", "5m", "NaN", "Infinity", "1e999", ""]) {
     assert.throws(() => run("profile", "plan", "--project", reference, "--set", "movement_speed=" + raw),
@@ -111,6 +129,27 @@ function compareSaved(studio, disk) {
     }
 }
 
+async function rejectUnchanged(disk, action, code, { expected, cliArgs = scenePlan(action) } = {}) {
+    const before = await state();
+    compareDraft(before, disk);
+    const studioFiles = originalFiles(project), cliFiles = originalFiles(reference);
+    await assert.rejects(bridge({ op: "action", ...(expected ?? guard(before)), command: action }), { code });
+    if (cliArgs) {
+        assert.throws(() => run(...cliArgs, "--project", reference),
+            error => error.status === 1 && JSON.parse(error.stdout).diagnostics[0].code === code);
+    }
+    const after = await state();
+    for (const key of ["context", "revision", "edit_revision", "selected", "dirty", "history", "scene", "modules", "parameters"])
+        assert.deepEqual(after[key], before[key], code + " changed Studio " + key);
+    assert.deepEqual(originalFiles(project), studioFiles, code + " changed the Studio project");
+    assert.deepEqual(originalFiles(reference), cliFiles, code + " changed the CLI project");
+    const checked = inspect(reference);
+    for (const key of ["revision", "history", "settings", "scene", "lock"])
+        assert.deepEqual(checked[key], disk[key], code + " changed CLI " + key);
+    compareDraft(after, checked);
+    console.log(cliArgs ? "Matched rejection" : "Studio rejected", code, action.field, action.entity);
+}
+
 async function job(op) {
     const started = await command({ op });
     assert.equal(started.status, "accepted");
@@ -130,7 +169,6 @@ try {
     assert.equal(unchanged.edit_revision, initial.edit_revision);
     assert.equal(unchanged.dirty, false);
     compareDraft(unchanged, seed);
-    const floor = "73000000-0000-4000-8000-000000000100";
     const position = [1, 2, 0.5];
     let cube, parented, disk, revision = 0;
     for (const [field, value] of [
@@ -150,8 +188,7 @@ try {
         assert.equal(draft.revision, 0);
         const removed = field === "delete" || field === "redo";
         assert.equal(draft.dirty, !removed);
-        disk = commit(++revision, ...(history ? ["history", field] :
-            ["scene", "plan", "--entity", cube, "--field", field, "--value", JSON.stringify(value)]));
+        disk = commit(++revision, ...(history ? ["history", field] : scenePlan({ entity: cube, field, value })));
         compareDraft(draft, disk);
         const item = entity(disk, cube);
         if (field === "create") assert.deepEqual(item.components.transform.translation, value);
@@ -161,6 +198,15 @@ try {
             assert.equal(item.parent, floor);
             assert.deepEqual(draft.viewport.items.find(e => e.id === cube).position, position);
             parented = disk.scene;
+            await rejectUnchanged(disk, { op: "scene", entity: floor, field, value: cube }, "E_PARENT_CYCLE");
+            for (const entity of [floor, seed.settings.combat.actors[0].id])
+                await rejectUnchanged(disk, { op: "scene", entity, field: "delete", value: true }, "E_ENTITY_REFERENCED");
+            // The ramp's tilted parent and nonuniform mesh scale would require local shear.
+            const ramp = "73000000-0000-4000-8000-000000000123";
+            await rejectUnchanged(disk, { op: "scene", entity: cube, field, value: ramp }, "E_TRANSFORM");
+            // Only Studio has an unsaved editor context. Both revisions are still zero in Studio.
+            assert.notEqual(initial.context, draft.context);
+            await rejectUnchanged(disk, rename, "E_STALE_CONTEXT", { expected: guard(initial), cliArgs: null });
         }
         if (removed) assert.deepEqual(disk.scene, seed.scene);
         if (field === "undo") assert.deepEqual(disk.scene, parented);
@@ -178,6 +224,11 @@ try {
     compareSaved(await job("save"), disk);
     const saved = await job("refresh");
     compareSaved(saved, disk);
+    await rejectUnchanged(disk, rename, "E_STALE_REVISION", {
+        expected: { ...guard(saved), expected_revision: initial.revision },
+        cliArgs: ["change", "apply", "--plan", stalePlan, "--request-id", randomUUID(),
+            "--expected-revision", String(seed.revision)],
+    });
 
     // Preview all supported camera/style combinations from the same saved revision.
     for (const preset of disk.presets) {

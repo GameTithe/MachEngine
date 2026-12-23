@@ -196,6 +196,12 @@ void test(bool extension)
         check(renderer.validation_errors().empty(), "DX12 validation failed");
         return;
     }
+    click("asset.reimport.options");
+    check(!control("asset.source").at("value").get<std::string>().empty(), "Missing reimport source");
+    check(control("asset.target").at("value").is_string() && control("asset.apply").at("enabled") == true,
+          "Asset import controls are clipped");
+    frame("asset-settings.png");
+    click("asset.close");
     chord(ImGuiKey_N);
     check(control("project.create").at("enabled") == false, "Empty name accepted");
     io.AddInputCharactersUTF8("CON");

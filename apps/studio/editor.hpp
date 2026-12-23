@@ -86,6 +86,7 @@ private:
         std::string preset() const;
     } new_choices_;
     std::string name_edit_, editing_id_, drag_id_, new_error_, asset_id_;
+    Json asset_options_;
     std::array<float, 4> drag_value_{};
     std::string module_filter_;
     Json parameters_, new_overrides_ = Json::object(), field_edits_ = Json::object();
@@ -167,6 +168,7 @@ private:
     void inspector();
     void scene();
     void assets();
+    void asset_options(const Json& asset);
     void modules_panel();
     void console();
     void history();

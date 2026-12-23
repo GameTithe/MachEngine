@@ -410,6 +410,10 @@ Json reimport(const ReimportRequest& request, const CookValidator& validate)
             fail("E_STALE_ASSET", cache.record(id->str()), "The active asset changed since inspection");
         }
         const auto previous = describe(cache, *ready);
+        // A byte-identical rename keeps the cook key. Check the paths under the same lease as publication.
+        if ((request.expected_source && previous.at("source") != *request.expected_source) ||
+            (request.expected_variants && previous.at("variants") != *request.expected_variants))
+            fail("E_STALE_ASSET", cache.record(id->str()), "Asset paths changed since inspection");
         if (next.source.empty()) next.source = fs::u8path(previous.at("source").get<std::string>());
         next.style = previous.at("style").get<std::string>();
         next.target = previous.at("target").get<std::string>();

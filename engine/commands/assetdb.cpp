@@ -57,6 +57,10 @@ assets::ReimportRequest parse_request(const fs::path& project, const Json& reque
             result.variants = fs::path{};
             continue;
         }
+        if (key == "expected_variants" && value.is_string()) {
+            result.expected_variants = value.get<std::string>();
+            continue;
+        }
         if (!value.is_string() || value == "") throw ValidationError("E_ARGUMENT", key, "Expected a nonempty value");
         const auto& text = value.get_ref<const std::string&>();
         if (key == "asset_id") result.asset_id = text;
@@ -65,6 +69,7 @@ assets::ReimportRequest parse_request(const fs::path& project, const Json& reque
         else if (key == "style") result.style = text;
         else if (key == "target") result.target = text;
         else if (key == "expected_key") result.expected_key = text;
+        else if (key == "expected_source") result.expected_source = text;
         else throw ValidationError("E_ARGUMENT", key, "Unknown asset reimport option");
     }
     return result;

@@ -22,7 +22,7 @@ endfunction()
 
 function(cli name outcome)
     execute_process(COMMAND "${MAHA_CLI}" ${ARGN} --json
-        RESULT_VARIABLE code OUTPUT_VARIABLE response ERROR_VARIABLE diagnostic TIMEOUT 360)
+        RESULT_VARIABLE code OUTPUT_VARIABLE response ERROR_VARIABLE diagnostic ENCODING UTF-8 TIMEOUT 360)
     file(WRITE "${bundle}/${name}.json" "${response}")
     file(WRITE "${bundle}/${name}.log" "${diagnostic}")
     if(outcome STREQUAL "ok")

@@ -126,11 +126,7 @@ void edit(Json& entities, const world::AuthoringWorld& scene, const Json& settin
         if (entity->contains("name")) copy["name"] = entity->at("name");
         entities.push_back(std::move(copy));
     } else if (field == "delete" && value == true) {
-        if (references(settings, id) || std::ranges::any_of(entities, [&](const Json& other) {
-                return other.at("id") != id && references(other, id);
-            })) {
-            throw ValidationError("E_ENTITY_REFERENCED", id, "Remove child and gameplay references before deleting");
-        }
+        check_entity_removal(entities, settings, id);
         entities.erase(entity);
     } else if (field == "parent" && (value.is_string() || value.is_null())) {
         const auto world = scene.create_play_world();
@@ -147,6 +143,15 @@ void edit(Json& entities, const world::AuthoringWorld& scene, const Json& settin
     }
 }
 
+}
+
+void check_entity_removal(const Json& entities, const Json& settings, const std::string& id)
+{
+    if (references(settings, id) || std::ranges::any_of(entities, [&](const Json& other) {
+            return other.at("id") != id && references(other, id);
+        })) {
+        throw ValidationError("E_ENTITY_REFERENCED", id, "Remove child and gameplay references before deleting");
+    }
 }
 
 fs::path action_scene(const fs::path& root, const Json& project)

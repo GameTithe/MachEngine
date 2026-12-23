@@ -27,6 +27,8 @@ struct ReimportRequest {
     std::optional<std::string> style;
     std::optional<std::string> target;
     std::optional<std::string> expected_key;
+    std::optional<std::string> expected_source;
+    std::optional<std::string> expected_variants;
 };
 
 using CookValidator = std::function<void(const ReadyAsset&)>;

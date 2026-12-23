@@ -97,8 +97,19 @@ void run(const fs::path& project, const fs::path& source)
     check(override_entry.at("base_revision") == 1 && override_entry.at("base") == color(panel)
         && override_entry.at("value") == tint, "Missing stable override path or base revision");
     const auto old_scene = scene, old_settings = settings;
+    const auto changed = info(a).at("override_details").at(0);
+    check(changed.at("field") == "color" && changed.at("path") == "/components/mesh_renderer/color" &&
+        changed.at("base_revision") == 1 && changed.at("inherited") == color(panel) && changed.at("value") == tint,
+        "Inspector cannot compare the changed field to its inherited value");
+    check(info(panel).at("linked_overrides").at(0).at("entity") == a &&
+        info(divider).at("linked_overrides") == info(panel).at("linked_overrides"),
+        "Cannot navigate from source to affected child instance");
     rejects("E_PREFAB_CONFLICT", [&] { edit(panel, "color", {0, 1, 0, 1}); });
     rejects("E_PREFAB_DELETED", [&] { edit(panel, "delete", true); });
+    rejects("E_PREFAB_INSTANCE", [&] { edit(panel, "apply_override", "color"); });
+    rejects("E_PREFAB_FIELD", [&] { edit(a, "apply_override"); });
+    rejects("E_PREFAB_FIELD", [&] { edit(a, "apply_override", "name"); });
+    rejects("E_PREFAB_FIELD", [&] { edit(a, "revert", "scale"); });
     rejects("E_ENTITY_REFERENCED", [&] { edit(divider, "detach"); });
     rejects("E_PREFAB_STRUCTURE", [&] { edit(panel, "detach"); });
     check(scene == old_scene && settings == old_settings, "Rejected source edit discarded the override");
@@ -106,6 +117,47 @@ void run(const fs::path& project, const fs::path& source)
     invalid["editor"]["prefabs"]["sources"][divider]["instances"][first]["links"][panel] = b;
     rejects("E_PREFAB_CYCLE", [&] { validate_prefabs(scene, invalid); });
 
+    const auto third = edit(divider, "instantiate", {0, 5, 0});
+    const auto c = linked_child(third);
+    const Json blue{0.1, 0.3, 0.8, 1};
+    edit(a, "name", "First panel");
+    edit(b, "color", blue);
+    const auto revision = info(panel).at("revision").get<std::uint64_t>();
+    edit(a, "apply_override", "color");
+    check(color(panel) == tint && color(a) == tint && color(c) == tint && color(b) == blue,
+        "Selective source update lost an independent color or failed to propagate");
+    check(object(scene, a).at("name") == "First panel" && info(a).at("overrides") == Json{"name"} &&
+        info(panel).at("revision") == revision + 1, "Promotion affected an unrelated override or revision");
+    const auto sibling = info(b).at("override_details").at(0);
+    check(sibling.at("base") == tint && sibling.at("value") == blue && sibling.at("base_revision") == revision + 1,
+        "Sibling override was not based on the promoted value");
+    rejects("E_PREFAB_CONFLICT", [&] { edit(panel, "color", {1, 1, 0, 1}); });
+    edit(b, "revert", "color");
+    check(color(b) == tint, "Revert did not restore the promoted source value");
+    edit(first, "translation", {8, 2, 1});
+    edit(second, "translation", {3, 2, 1});
+    check(info(first).at("override_details").at(0).at("inherited")[0] == 3, "Inspector lost the placement offset");
+    edit(first, "apply_override", "translation");
+    check(position(divider) == Json{6, 2, 1} && position(first) == Json{8, 2, 1} &&
+        position(second) == Json{3, 2, 1} && position(third) == Json{6, 7, 1},
+        "Applying a root translation baked an instance placement into the source");
+    check(info(first).at("overrides").empty() && info(second).at("overrides").empty(),
+        "An override identical to the promoted value remained");
+    edit(first, "translation", {9, 2, 1});
+    object(scene, divider)["components"]["transform"]["translation"] = "changed type";
+    const auto broken_scene = scene, preserved_settings = settings;
+    rejects("E_PREFAB_TYPE", [&] { edit(divider, "reapply"); });
+    check(scene == broken_scene && settings == preserved_settings, "Reapply changed a draft with a type conflict");
+    scene = old_scene;
+    settings = old_settings;
+    const auto erase_entity = [&](const std::string& id) {
+        auto& entities = scene.at("entities");
+        entities.erase(std::ranges::find_if(entities, [&](const Json& item) { return item.at("id") == id; }));
+    };
+    erase_entity(panel);
+    rejects("E_PREFAB_DELETED", [&] { edit(divider, "reapply"); });
+    check(settings == old_settings && color(a) == tint, "Removing the last overridden visual discarded the override");
+    scene = old_scene;
     object(scene, panel)["components"]["mesh_renderer"]["color"] = 3;
     rejects("E_PREFAB_TYPE", [&] { edit(divider, "reapply"); });
     check(settings == old_settings && color(a) == tint, "Type conflict discarded the override");
@@ -123,7 +175,26 @@ void run(const fs::path& project, const fs::path& source)
     edit(panel, "duplicate", added);
     check(info(added).at("role") == "source" && scene.at("entities").size() == original.at("entities").size() + 7,
         "New source child failed to propagate");
-    edit(added, "delete", true);
+    const auto added_copy = settings.at("editor").at("prefabs").at("sources").at(divider)
+        .at("instances").at(first).at("links").at(added);
+    settings["external_reference"] = added_copy;
+    const auto referenced = scene;
+    rejects("E_ENTITY_REFERENCED", [&] { edit(added, "delete", true); });
+    check(scene == referenced && !info(added).is_null(), "Rejected removal of a referenced copy deleted its source");
+    settings.erase("external_reference");
+    const auto nested = maha::kernel::Uuid::generate().str();
+    edit(panel, "duplicate", nested);
+    edit(nested, "parent", added);
+    object(scene, nested)["parent"] = divider;
+    erase_entity(added);
+    settings["external_reference"] = added;
+    const auto removed = scene, linked_settings = settings;
+    rejects("E_ENTITY_REFERENCED", [&] { edit(divider, "reapply"); });
+    check(scene == removed && settings == linked_settings, "Reapply silently dropped an externally referenced source");
+    settings.erase("external_reference");
+    edit(divider, "reapply");
+    check(info(added).is_null() && !info(nested).is_null(), "Reapply deleted a surviving child with its parent");
+    edit(nested, "delete", true);
     check(scene.at("entities").size() == original.at("entities").size() + 4, "Deleted source child survived");
     settings["external_reference"] = a;
     rejects("E_ENTITY_REFERENCED", [&] { edit(first, "delete", true); });
