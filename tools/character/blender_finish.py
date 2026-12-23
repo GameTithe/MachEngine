@@ -8,7 +8,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-import bmesh
 import bpy
 import numpy as np
 from mathutils import Matrix, Vector
@@ -88,27 +87,6 @@ def neck_height(body):
     return float(min(slices)[1]) if slices else 1.4
 
 
-def replace_head(body, head, neck):
-    # Keep a small neck overlap and separate material slots for each part.
-    mesh = bmesh.new()
-    try:
-        mesh.from_mesh(body.data)
-        bmesh.ops.bisect_plane(
-            mesh, geom=list(mesh.verts) + list(mesh.edges) + list(mesh.faces),
-            plane_co=(0, 0, neck), plane_no=(0, 0, 1), clear_outer=True)
-        if not mesh.faces:
-            raise ValueError("No torso below neck")
-        mesh.to_mesh(body.data)
-    finally:
-        mesh.free()
-    body.data.update()
-    xyz = positions(body.data)
-    seam = xyz[np.abs(xyz[:, 2] - neck) < 0.003]
-    if not len(seam):
-        raise ValueError("Neck plane misses mesh")
-    align(head, 1.8 - neck + 0.04, neck - 0.04, np.median(seam[:, :2], axis=0))
-
-
 def reduce_mesh(obj, budget):
     select(obj)
     mesh = obj.data
@@ -125,12 +103,14 @@ def reduce_mesh(obj, budget):
     bpy.ops.mesh.delete_loose()
     bpy.ops.mesh.dissolve_degenerate(threshold=1e-7)
     bpy.ops.object.mode_set(mode="OBJECT")
+    mesh.validate()
+    mesh.update()
     if not mesh.polygons:
         raise ValueError("No valid faces")
     print(f"{obj.name}: {before} -> {len(mesh.loop_triangles)} triangles")
 
 
-def humanoid(objects, neck):
+def humanoid(objects, neck, waist=None):
     """Initial A-pose weights. Adjust to the character before production animation."""
     bpy.ops.object.armature_add(enter_editmode=True)
     arm = bpy.context.object
@@ -146,10 +126,11 @@ def humanoid(objects, neck):
             b.parent = bones[parent]
         segments[name] = (np.array(start), np.array(end))
 
-    hip = neck * 0.58
-    shoulder = neck * 0.93
-    bone("Hips", (0, 0, hip), (0, 0, hip * 1.13))
-    bone("Spine", (0, 0, hip * 1.13), (0, 0, shoulder), "Hips")
+    hip = waist if waist is not None else neck * 0.58
+    shoulder = max(neck * 0.93, hip + (neck - hip)*0.65)
+    spine = min(hip * 1.13, (hip + shoulder)*0.5)
+    bone("Hips", (0, 0, hip), (0, 0, spine))
+    bone("Spine", (0, 0, spine), (0, 0, shoulder), "Hips")
     bone("Neck", (0, 0, shoulder), (0, 0, neck), "Spine")
     bone("Head", (0, 0, neck), (0, 0, 1.8), "Neck")
     for suffix, sign in ((".L", 1), (".R", -1)):
@@ -171,7 +152,7 @@ def humanoid(objects, neck):
         obj.parent = arm
         obj.modifiers.new("Skin", "ARMATURE").object = arm
         verts = positions(obj.data)
-        if obj != objects[0]:
+        if obj.get("maha_part") in ("Head", "Hair"):
             obj.vertex_groups.new(name="Head").add(list(range(len(verts))), 1, "REPLACE")
             continue
         # Distance to each finite bone segment, with four normalized influences per vertex.
@@ -189,6 +170,23 @@ def humanoid(objects, neck):
         indices = np.argsort(dist, axis=1)[:, :4]
         weights = (np.take_along_axis(dist, indices, axis=1) + 0.002)**-2
         weights /= weights.sum(axis=1, keepdims=True)
+        # Follow the rigid head at the inside edge of the collar while keeping
+        # outer shoulder vertices on the arm rig.
+        if obj.get("maha_part") in ("Upper", "Body"):
+            blend = np.clip((verts[:, 2] - neck + 0.045) / 0.085, 0, 1)
+            blend *= np.clip((0.23 - np.abs(verts[:, 0])) / 0.10, 0, 1)
+            head_index = list(segments).index("Head")
+            rows = np.flatnonzero(blend > 0)
+            t = blend[rows]
+            t = t*t*(3-2*t)
+            # Reuse the head slot or replace the least influential bone.
+            matches = indices[rows] == head_index
+            slot = np.where(matches.any(axis=1), matches.argmax(axis=1), 3)
+            new = ~matches.any(axis=1)
+            indices[rows, slot] = head_index
+            weights[rows[new], 3] = 0
+            weights[rows] *= ((1-t)/weights[rows].sum(axis=1))[:, None]
+            weights[rows, slot] += t
         groups = [obj.vertex_groups.new(name=name) for name in segments]
         for i, (ids, amounts) in enumerate(zip(indices, weights)):
             for j, amount in zip(ids, amounts):
@@ -274,9 +272,16 @@ def main():
     parser.add_argument("--preview", type=Path)
     parser.add_argument("--triangles", type=int, default=60000)
     parser.add_argument("--rig", action="store_true")
-    parser.add_argument("--head", type=Path)
+    for key in ("head", "upper", "lower", "hands", "hair"):
+        parser.add_argument("--" + key, type=Path)
+    parser.add_argument("--cuts", nargs=2, type=float, metavar=("NECK", "WAIST"))
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
-    paths = [p.resolve() for p in (args.input, args.head, args.output, args.preview) if p]
+    pieces = (args.head, args.upper, args.lower, args.hands, args.hair)
+    paths = [p.resolve() for p in (args.input, *pieces, args.output, args.preview) if p]
+    if args.cuts:
+        n, w = args.cuts
+        if not (0.1 <= w <= n - 0.08 and n <= 0.94):
+            parser.error("Expected neck and waist as height fractions from the floor")
     if len(set(paths)) != len(paths):
         parser.error("Expected distinct input and output paths")
     if args.triangles < 64 or args.output.suffix.lower() != ".glb":
@@ -287,21 +292,30 @@ def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     body = read_mesh(args.input.resolve(), "Body")
     align(body, 1.8)
-    neck = neck_height(body) if args.rig or args.head else None
-    meshes = [body]
-    if args.head:
-        head = read_mesh(args.head.resolve(), "Head")
-        replace_head(body, head, neck)
-        meshes.append(head)
-        reduce_mesh(head, args.triangles // 3)
-    reduce_mesh(body, args.triangles - sum(len(m.data.loop_triangles) for m in meshes[1:]))
-    # Collapse decimation can move the sole below the ground plane.
-    floor = float(positions(body.data)[:, 2].min())
+    neck = args.cuts[0]*1.8 if args.cuts else neck_height(body)
+    waist = args.cuts[1]*1.8 if args.cuts else neck * 0.50
+    if any(pieces):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import assembly
+        parts, joints = assembly.assemble(body, args, neck, waist, read_mesh)
+        assembly.finish(parts, joints, args.triangles, reduce_mesh)
+        meshes = list(parts.values())
+    else:
+        meshes = [body]
+        reduce_mesh(body, args.triangles)
+    floor = min(float(positions(obj.data)[:, 2].min()) for obj in meshes)
     shift = Matrix.Translation((0, 0, -floor))
     for obj in meshes:
         obj.data.transform(shift)
+        label = obj.get("maha_part", "Body")
+        if label == "Head":
+            # Avoid faceted lighting across cheeks after decimation.
+            obj.data.polygons.foreach_set("use_smooth", np.ones(len(obj.data.polygons), dtype=bool))
+            obj.data.update()
+        obj.rename(label, mode="ALWAYS")
+        obj.data.rename(label, mode="ALWAYS")
     if args.rig:
-        humanoid(meshes, neck - floor)
+        humanoid(meshes, neck - floor, waist-floor if args.cuts else None)
 
     core_materials()
     core_textures()
