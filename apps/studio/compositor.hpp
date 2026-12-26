@@ -1,5 +1,6 @@
 #pragma once
 
+#include "model_preview.hpp"
 #include "engine/render/dx12_compositor.hpp"
 #include <imgui.h>
 #include "engine/render/dx12_renderer.hpp"
@@ -18,10 +19,13 @@ public:
     void record(ID3D12GraphicsCommandList*, ID3D12Resource*, ID3D12Resource*, unsigned) override;
     void resized();
     ImTextureID texture() const;
+    ModelPreview& preview() { return preview_; }
+    const ModelPreview& preview() const { return preview_; }
     bool capture_ui{};
 private:
     struct Data;
     std::unique_ptr<Data> data_;
+    ModelPreview preview_;
 };
 
 struct Region {

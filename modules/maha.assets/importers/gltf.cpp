@@ -23,10 +23,11 @@ bool within(const fs::path& root, const fs::path& candidate)
 
 } // namespace
 
-fs::path project_file(const fs::path& root, const fs::path& file)
+fs::path project_file(const fs::path& root, const fs::path& file, FileCheck check)
 {
     const auto requested = (file.is_absolute() ? file : root / file).lexically_normal();
     if (!within(root, requested)) detail::fail("E_ASSET_PATH", path_text(file), "Path is outside the project");
+    if (check) check(requested);
     std::error_code error;
     const auto canonical = fs::canonical(requested, error);
     if (error) detail::fail("E_ASSET_DEPENDENCY", path_text(file), "File is missing or cannot be resolved");
@@ -167,7 +168,7 @@ std::string_view Inputs::uri(std::string_view raw, std::string_view* mime)
         total_ += bytes.size();
         return embedded_.emplace_back(std::move(bytes));
     }
-    const auto file = project_file(root_, source_.parent_path() / fs::u8path(decode_path(raw)));
+    const auto file = project_file(root_, source_.parent_path() / fs::u8path(decode_path(raw)), check_);
     const auto known = files_.find(file);
     if (known != files_.end()) return known->second;
     if (file == source_) fail("E_ASSET_DEPENDENCY", path_text(file), "Asset references itself");
@@ -199,7 +200,7 @@ std::vector<float> values(const cgltf_accessor& accessor, std::string_view path)
 } // namespace detail
 
 ImportedAsset import_gltf(const fs::path& root, const fs::path& source, std::string_view bytes,
-    const modules::Json& variants, std::string_view style)
+    const modules::Json& variants, std::string_view style, FileCheck check)
 {
     using namespace detail;
     const auto label = path_text(source.lexically_relative(root));
@@ -212,7 +213,7 @@ ImportedAsset import_gltf(const fs::path& root, const fs::path& source, std::str
     if (cgltf_parse(&options, bytes.data(), bytes.size(), &parsed) != cgltf_result_success || !parsed) {
         fail("E_ASSET_FORMAT", label, "Invalid glTF or GLB envelope");
     }
-    Inputs inputs(root, source);
+    Inputs inputs(root, source, check);
     const std::unique_ptr<cgltf_data, decltype(&cgltf_free)> data(parsed, &cgltf_free);
     if (!data->asset.version || std::string_view(data->asset.version) != "2.0"
         || (data->asset.min_version && std::string_view(data->asset.min_version) != "2.0")) {

@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include "engine/render/dx12_scene.hpp"
+#include "engine/render/dx12_sampler.hpp"
 #include "engine/contracts/primitive_mesh.hpp"
 #include "engine/render/dx12_scene_shaders.hpp"
 #include "engine/render/toon_material.hpp"
@@ -583,30 +584,6 @@ bool min_filter_valid(std::uint32_t filter)
 }
 
 bool wrap_valid(std::uint32_t wrap) { return wrap == 10497 || wrap == 33648 || wrap == 33071; }
-
-D3D12_TEXTURE_ADDRESS_MODE sampler_wrap(std::uint32_t wrap)
-{
-    if (wrap == 33071) return D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    if (wrap == 33648) return D3D12_TEXTURE_ADDRESS_MODE_MIRROR;
-    return D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-}
-
-D3D12_SAMPLER_DESC sampler(const RenderTextureBinding& binding)
-{
-    const auto min = binding.min_filter;
-    const auto point_or_linear = [](bool point) { return point ? D3D12_FILTER_TYPE_POINT : D3D12_FILTER_TYPE_LINEAR; };
-    D3D12_SAMPLER_DESC desc{};
-    desc.Filter = D3D12_ENCODE_BASIC_FILTER(point_or_linear(min == 9728 || min == 9984 || min == 9986),
-        point_or_linear(binding.mag_filter == 9728), point_or_linear(min == 9984 || min == 9985),
-        D3D12_FILTER_REDUCTION_TYPE_STANDARD);
-    desc.AddressU = sampler_wrap(binding.wrap_s);
-    desc.AddressV = sampler_wrap(binding.wrap_t);
-    desc.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-    desc.MaxAnisotropy = 1;
-    desc.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-    desc.MaxLOD = min == 9728 || min == 9729 ? 0.0F : D3D12_FLOAT32_MAX;
-    return desc;
-}
 
 bool finite(std::span<const float> values)
 {
@@ -1201,7 +1178,7 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
                 else constants.material_flags[3] = binding.uv_set;
             }
             create_srv(device, gpu_texture, format, cpu_descriptor(device, work->srvs.Get(), i * srv_per_draw + slot));
-            const auto desc = sampler(maps[slot].value_or(RenderTextureBinding{}));
+            const auto desc = material_sampler(maps[slot].value_or(RenderTextureBinding{}));
             device->CreateSampler(&desc, cpu_descriptor(device, work->samplers.Get(), i * samplers_per_draw + slot));
         }
         create_srv(device, state_->targets->shadow.Get(), DXGI_FORMAT_R32_FLOAT,
@@ -1212,7 +1189,7 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
             create_srv(device, work->ibl ? work->ibl->maps[slot].resource.Get() : nullptr, format,
                 cpu_descriptor(device, work->srvs.Get(), i * srv_per_draw + slot + 6), cube);
         }
-        auto ibl_sampling = sampler(RenderTextureBinding{.wrap_s = 33071, .wrap_t = 33071});
+        auto ibl_sampling = material_sampler(RenderTextureBinding{.wrap_s = 33071, .wrap_t = 33071});
         ibl_sampling.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
         device->CreateSampler(&ibl_sampling, cpu_descriptor(device, work->samplers.Get(), i * samplers_per_draw + 5));
 

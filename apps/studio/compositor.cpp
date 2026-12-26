@@ -52,13 +52,15 @@ void Compositor::initialize(ID3D12Device* device, ID3D12CommandQueue* queue, uns
     data.device = device;
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
     heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    heap.NumDescriptors = 128;
+    constexpr UINT imgui_descriptors = 128;
+    heap.NumDescriptors = imgui_descriptors + ModelPreview::descriptor_count;
     heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     require(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&data.views)));
     data.srv_size = device->GetDescriptorHandleIncrementSize(heap.Type);
     // Slot zero is the editor's live scene, valid until a fence-drained resize.
-    data.free.reserve(heap.NumDescriptors);
-    for (auto slot = heap.NumDescriptors; slot > 1; --slot) data.free.push_back(slot - 1);
+    data.free.reserve(imgui_descriptors);
+    for (auto slot = imgui_descriptors; slot > 1; --slot) data.free.push_back(slot - 1);
+    preview_.initialize(device, data.views.Get(), imgui_descriptors, frame_count);
     heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     heap.NumDescriptors = frame_count;
     heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
@@ -96,6 +98,7 @@ void Compositor::record(ID3D12GraphicsCommandList* list, ID3D12Resource* scene,
                         ID3D12Resource* back, unsigned frame)
 {
     auto& data = *data_;
+    preview_.record(list, frame);
     if (!data.has_scene) {
         data.device->CreateShaderResourceView(scene, nullptr, data.views->GetCPUDescriptorHandleForHeapStart());
         data.has_scene = true;
