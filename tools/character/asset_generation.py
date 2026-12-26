@@ -123,7 +123,7 @@ class Attempt:
             report = inspect_image(source, self.category, turnaround=sheet,
                                    reference=reference if source != reference else None,
                                    visual=self.job["visual"], expected_prompt=self.job["prompt"], style=self.style)
-            self.state["reports"].append(report)
+            self.state["reports"].append(dict(report, artifact_image=self.state[key]))
             self.persist()
             record_artifact(self.job, self.state[key], key, report)
             self.notify(label)
@@ -200,7 +200,7 @@ class Attempt:
                 record_artifact(self.job, path, "detail")
                 self.notify("부위 상세도 검사")
                 report = inspect_image(reference, self.category, turnaround=True, visual=False)
-                self.state["reports"].append(report)
+                self.state["reports"].append(dict(report, artifact_image=path))
                 self.persist()
                 record_artifact(self.job, path, "detail", report)
                 self.notify("부위 상세도 검사")

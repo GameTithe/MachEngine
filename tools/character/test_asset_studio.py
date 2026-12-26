@@ -1,4 +1,5 @@
 """Queue and provenance faults. Native integration is tested by studio_asset_studio.mjs."""
+from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
 import sys
@@ -362,6 +363,7 @@ class AssetStudioTests(unittest.TestCase):
         self.assertEqual(len(observations), 4)
         for status, item, source in observations:
             self.assertEqual(status, "running")
+            self.assertRegex(item.pop("generated_at"), r"T[0-9:]{8}[.]\d{3}[+]00:00$")
             self.assertEqual(item, dict(image=source, score=-1, eligible=False, stage="concept"))
             self.assertTrue(self.lib.file(source).is_file())
         images = self.lib.read()["queue"][0]["artifacts"]
@@ -408,8 +410,52 @@ class AssetStudioTests(unittest.TestCase):
         self.ask("sync")
         restored = self.lib.read()["queue"][0]
         self.assertEqual(restored["status"], "pending")
+        created = datetime.fromtimestamp((folder / "concept-0.png").stat().st_mtime, timezone.utc)
         self.assertEqual(restored["artifacts"], [dict(stage="concept", score=-1, eligible=False,
+                         generated_at=created.isoformat(timespec="milliseconds"),
                          image=self.lib.relative(folder / "concept-0.png"))])
+
+    def test_interrupted_recheck_keeps_review_and_image_creation_time(self):
+        self.ask("enqueue", items=[dict(category="prop", prompt="maple")])
+        job = self.lib.read()["queue"][0]
+        fail = dict(stage="image", eligible=False, score=83,
+                    issues=[dict(severity="critical", problem="연결", action="review")])
+        passed = dict(stage="image", eligible=True, score=95, issues=[])
+        sheet = dict(stage="sheet", eligible=True, score=98, issues=[])
+        with patch("asset_generation.generate", return_value=self.reference.read_bytes()), \
+                patch("asset_generation.inspect_image", side_effect=[fail, passed, sheet]), \
+                patch.object(Attempt, "build", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.ask("run")["failed"], 1)
+            first = self.lib.read()["queue"][0]["artifacts"][0]
+            self.ask("retry", job=job["id"])
+            with self.assertRaises(KeyboardInterrupt):
+                self.ask("run")
+        row = self.lib.read()["queue"][0]
+        concept, views = row["artifacts"]
+        self.assertEqual(first["generated_at"], concept["generated_at"])
+        self.assertEqual(concept["score"], 95)
+        self.assertTrue(concept["eligible"])
+        checkpoint = self.lib.store("jobs/" + job["id"] + "/attempt.json")
+        audit = read_json(checkpoint)
+        self.assertEqual([r["artifact_image"] for r in audit["reports"]],
+                         [concept["image"], concept["image"], views["image"]])
+        # Recover both the old pathless format and a crash before the index was published.
+        for legacy in (True, False):
+            with self.subTest(legacy=legacy):
+                if legacy:
+                    save_json(checkpoint, dict(audit, reports=[fail, passed, sheet]))
+                else:
+                    save_json(checkpoint, audit)
+                with self.lib.edit() as state:
+                    state["running"] = True
+                    current = state["queue"][0]
+                    current["status"] = "running"
+                    if not legacy:
+                        current["artifacts"] = [first]
+                self.ask("sync")
+                restored = self.lib.read()["queue"][0]["artifacts"]
+                self.assertEqual(restored[0], concept)
+                self.assertEqual(restored[1]["score"], 98)
 
     def test_image_failure_never_reaches_modeling(self):
         self.ask("enqueue",items=[dict(image="original.png",category="character",visual=True)])
