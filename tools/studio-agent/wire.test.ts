@@ -9,6 +9,7 @@ import { guard } from "./commands.ts";
 
 const state = { revision: 12, context: "session-23", project: "모험", selected: null };
 const commands = { commands: [{ op: "save", description: "저장" }] };
+const library = { revision: 3, assets: [], queue: [], styles: [] };
 const screenshot = {
     mimeType: "image/png",
     data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Xzf0AAAAASUVORK5CYII=",
@@ -34,7 +35,7 @@ async function pipe(t: TestContext, custom?: (socket: Socket, request: Request) 
             const request = JSON.parse(line) as Request;
             requests.push(request);
             if (custom) return custom(socket, request);
-            const result = { state, commands, screenshot, job, action: accepted }[request.op];
+            const result = { state, commands, screenshot, job, action: accepted, asset_library: library }[request.op];
             const reply = request.op === "action" && request.expected_context !== state.context
                 ? { ok: false, error: stale } : { ok: true, result };
             socket.end(JSON.stringify(reply) + "\n");
@@ -136,6 +137,20 @@ test("CLI sends guarded quick save and load without accepting slot paths", async
     assert.deepEqual(requests, commands.map(command => ({ op: "action", ...guard(state), command })));
 });
 
+test("asset library read-only filters and guarded queue submission cross the native protocol", async t => {
+    const {id, requests} = await pipe(t);
+    const filter = {category:"prop", favorites:true, search:"상자", offset:0, limit:5};
+    const enqueue = {op:"asset_studio", action:"enqueue", start:false,
+        items:[{category:"prop",prompt:"작은 상자",count:3,style_id:"toon"}]};
+    const {rows} = await app("mcp.ts", id, [], init("2025-11-25")
+        + tool(2,"studio_asset_library",filter)
+        + tool(3,"studio_asset_library",{...filter,limit:10000})
+        + tool(4,"studio_action",{...guard(state),command:enqueue}));
+    assert.deepEqual(rows[1].result.structuredContent,library);
+    assert.equal(rows[2].result.isError,true);
+    assert.deepEqual(requests,[{op:"asset_library",...filter},{op:"action",...guard(state),command:enqueue}]);
+});
+
 test("MCP stdio handshake, discovery, state, catalogue, PNG and guarded action interoperate", async t => {
     const { id, requests } = await pipe(t);
     const { code, rows } = await app("mcp.ts", id, [], init("2025-11-25") + rpc(2, "tools/list")
@@ -145,7 +160,7 @@ test("MCP stdio handshake, discovery, state, catalogue, PNG and guarded action i
     assert.deepEqual(rows.map(row => row.id), [1, 2, 3, 4, 5, 6, 7]);
     assert.equal(rows[0].result.protocolVersion, "2025-11-25");
     assert.deepEqual(rows[1].result.tools.map((tool: { name: string }) => tool.name),
-        ["studio_state", "studio_commands", "studio_screenshot", "studio_action"]);
+        ["studio_state", "studio_commands", "studio_screenshot", "studio_action", "studio_asset_library"]);
     assert.equal(rows[1].result.tools[3].annotations.destructiveHint, true);
     assert.deepEqual(rows[2].result.structuredContent, state);
     assert.deepEqual(JSON.parse(rows[3].result.content[0].text), commands);
