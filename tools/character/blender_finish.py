@@ -1,4 +1,4 @@
-"""Headless Blender 5.3 finishing stage for upright, +Z-facing glTF characters.
+"""Headless Blender 5.3 finishing stage for glTF characters and static models.
 
 Run with --factory-startup --disable-autoexec --python-exit-code 1 -P thisfile
 followed by -- and CLI arguments. For trusted, unrigged generated assets only.
@@ -58,12 +58,14 @@ def read_mesh(path, label):
     return body
 
 
-def positions(mesh):
+def positions(mesh, *, require_height=True):
     xyz = np.empty(3 * len(mesh.vertices), dtype=np.float32)
     mesh.vertices.foreach_get("co", xyz)
     xyz = xyz.reshape(-1, 3)
-    if not np.isfinite(xyz).all() or np.ptp(xyz[:, 2]) < 1e-6:
-        raise ValueError("Mesh needs a finite nonzero height")
+    if not len(xyz) or not np.isfinite(xyz).all():
+        raise ValueError("Expected finite mesh positions")
+    if require_height and np.ptp(xyz[:, 2]) < 1e-6:
+        raise ValueError("Mesh needs a nonzero height")
     return xyz
 
 
@@ -194,7 +196,7 @@ def humanoid(objects, neck, waist=None):
                     groups[j].add([i], float(amount), 'REPLACE')
 
 
-def render_preview(objects, path):
+def render_preview(objects, path, static_size):
     scene = bpy.context.scene
     scene.render.engine = 'CYCLES'
     scene.cycles.device = 'CPU'
@@ -208,9 +210,14 @@ def render_preview(objects, path):
     scene.world.color = (0.42, 0.47, 0.55)
     scene.view_settings.view_transform = "AgX"
 
-    center = Vector((0, 0, 0.9))
-    bpy.ops.object.camera_add(location=(1.6, -6.0, 1.55))
+    bpy.context.view_layer.update()
+    scale = static_size / 1.8 if static_size else 1.0
+    center = Vector((0, 0, objects[0].dimensions.z / 2 if static_size else 0.9))
+    direction = Vector((2.6, -6.0, 2.6) if static_size else (1.6, -6.0, 0.65))
+    bpy.ops.object.camera_add(location=center + direction * scale)
     camera = scene.camera = bpy.context.object
+    camera.data.clip_start = 0.1 * scale
+    camera.data.clip_end = 100 * scale
     camera.rotation_euler = (center - camera.location).to_track_quat("-Z", "Y").to_euler()
     camera.data.type = "ORTHO"
     bpy.context.view_layer.update()
@@ -219,11 +226,12 @@ def render_preview(objects, path):
                  for obj in objects for corner in obj.bound_box)
     camera.data.ortho_scale = 2.2 * extent
     for pos, watts in [((-2.8, -3, 4), 270), ((3, -2, 2), 110), ((0, 2, 3), 240)]:
-        bpy.ops.object.light_add(type="AREA", location=pos)
+        offset = Vector(pos) - Vector((0, 0, 0.9))
+        bpy.ops.object.light_add(type="AREA", location=center + offset * scale)
         light = bpy.context.object
         light.rotation_euler = (center - light.location).to_track_quat("-Z", "Y").to_euler()
-        light.data.energy = watts
-        light.data.size = 3
+        light.data.energy = watts * scale**2
+        light.data.size = 3 * scale
     bpy.ops.render.render(write_still=True)
 
 
@@ -265,31 +273,25 @@ def core_textures():
             image.user_remap(converted)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--preview", type=Path)
-    parser.add_argument("--triangles", type=int, default=60000)
-    parser.add_argument("--rig", action="store_true")
-    for key in ("head", "upper", "lower", "hands", "hair"):
-        parser.add_argument("--" + key, type=Path)
-    parser.add_argument("--cuts", nargs=2, type=float, metavar=("NECK", "WAIST"))
-    args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
-    pieces = (args.head, args.upper, args.lower, args.hands, args.hair)
-    paths = [p.resolve() for p in (args.input, *pieces, args.output, args.preview) if p]
-    if args.cuts:
-        n, w = args.cuts
-        if not (0.1 <= w <= n - 0.08 and n <= 0.94):
-            parser.error("Expected neck and waist as height fractions from the floor")
-    if len(set(paths)) != len(paths):
-        parser.error("Expected distinct input and output paths")
-    if args.triangles < 64 or args.output.suffix.lower() != ".glb":
-        parser.error("Expected at least 64 triangles and a .glb output")
-    if args.preview and args.preview.suffix.lower() != ".png":
-        parser.error("Expected a .png preview")
+def static_object(args):
+    obj = read_mesh(args.input.resolve(), args.static_name)
+    reduce_mesh(obj, args.triangles)
+    # Use the final geometry for the pivot, since decimation can move its extrema.
+    xyz = positions(obj.data, require_height=False)
+    low, high = xyz.min(axis=0), xyz.max(axis=0)
+    span = float(max(high - low))
+    if span < 1e-6:
+        raise ValueError("Static model has no extent")
+    pivot = (high + low) / 2
+    pivot[2] = low[2]
+    obj.data.transform(Matrix.Scale(args.static_size / span, 4) @ Matrix.Translation(-Vector(pivot)))
+    obj.data.update()
+    obj.rename(args.static_name, mode="ALWAYS")
+    obj.data.rename(args.static_name, mode="ALWAYS")
+    return obj
 
-    bpy.ops.wm.read_factory_settings(use_empty=True)
+
+def character_meshes(args, pieces):
     body = read_mesh(args.input.resolve(), "Body")
     align(body, 1.8)
     neck = args.cuts[0]*1.8 if args.cuts else neck_height(body)
@@ -316,6 +318,42 @@ def main():
         obj.data.rename(label, mode="ALWAYS")
     if args.rig:
         humanoid(meshes, neck - floor, waist-floor if args.cuts else None)
+    return meshes
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--preview", type=Path)
+    parser.add_argument("--triangles", type=int, default=60000)
+    parser.add_argument("--rig", action="store_true")
+    parser.add_argument("--static-name", choices=("Creature", "Weapon", "Prop", "Environment", "Vehicle"))
+    parser.add_argument("--static-size", type=float, help="Longest dimension in meters")
+    for key in ("head", "upper", "lower", "hands", "hair"):
+        parser.add_argument("--" + key, type=Path)
+    parser.add_argument("--cuts", nargs=2, type=float, metavar=("NECK", "WAIST"))
+    args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
+    pieces = (args.head, args.upper, args.lower, args.hands, args.hair)
+    if args.static_name is not None or args.static_size is not None:
+        if not args.static_name or args.static_size is None or not 0 < args.static_size < float("inf"):
+            parser.error("Static models require a name and finite positive size")
+        if args.rig or args.cuts or any(pieces):
+            parser.error("Static models cannot use a humanoid rig, cuts or parts")
+    paths = [p.resolve() for p in (args.input, *pieces, args.output, args.preview) if p]
+    if args.cuts:
+        n, w = args.cuts
+        if not (0.1 <= w <= n - 0.08 and n <= 0.94):
+            parser.error("Expected neck and waist as height fractions from the floor")
+    if len(set(paths)) != len(paths):
+        parser.error("Expected distinct input and output paths")
+    if args.triangles < 64 or args.output.suffix.lower() != ".glb":
+        parser.error("Expected at least 64 triangles and a .glb output")
+    if args.preview and args.preview.suffix.lower() != ".png":
+        parser.error("Expected a .png preview")
+
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    meshes = [static_object(args)] if args.static_name else character_meshes(args, pieces)
 
     core_materials()
     core_textures()
@@ -331,7 +369,7 @@ def main():
             raise RuntimeError("GLB export failed")
         if args.preview:
             args.preview.parent.mkdir(parents=True, exist_ok=True)
-            render_preview(meshes, args.preview.resolve())
+            render_preview(meshes, args.preview.resolve(), args.static_size)
         candidate.replace(args.output)
 
 

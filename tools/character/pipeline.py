@@ -1,4 +1,4 @@
-"""MachEngine local character creation. GPU jobs belong to an external ComfyUI."""
+"""MachEngine local 3D asset creation. GPU jobs belong to an external ComfyUI."""
 import argparse
 import base64
 import hashlib
@@ -14,6 +14,7 @@ import time
 from PIL import Image, ImageFilter
 import requests
 
+from categories import CATEGORIES, PARTS, art_prompt
 from pixal import EXPORT, VIEWS, graph
 
 
@@ -75,10 +76,7 @@ def artwork(args):
         raise FileExistsError("Choose a new output to preserve the approved design")
     if args.provider == "codex":
         from codex_art import generate
-        prompt = args.prompt
-        if not args.reference:
-            prompt = "Single full-body character. " + prompt
-        return write(args.output, generate(prompt, args.reference))
+        return write(args.output, generate(args.prompt, args.reference))
     fields = dict(prompt=args.prompt, model=args.model, size="1536x1024",
                   background="transparent", output_format="png")
     url = "https://api.openai.com/v1/images/"
@@ -96,28 +94,25 @@ def artwork(args):
     write(args.output, data)
 
 
-def views(sheet):
+def views(sheet, *, allow_wide=False):
     with Image.open(sheet) as source:
         w, h = source.size
         if w < h or w < 256 or h < 64:
             raise ValueError("Expected a horizontal four-view sheet")
         rgba = source.convert("RGBA")
     opaque = rgba.getchannel("A").getextrema()[0] == 255
-    # A hand may cross a nominal quarter. Split at the closest transparent gap.
+    # Side views of a long asset can be much narrower than its front. Look for the
+    # actual gutter before slicing so a strip from one view cannot bleed into the next.
     edges = [0]
     mask = rgba.getchannel("A").point(lambda a: int(a >= 100))
+    occupied, _ = mask.getprojection()
+    radius = w//10 if allow_wide else w//32
     for idx in range(1, 4):
         center = w*idx//4
         gap = center
         if not opaque:
-            for dx in range(w//32+1):
-                for col in (center-dx, center+dx):
-                    if not mask.crop((col, 0, col+1, h)).getbbox():
-                        gap = col
-                        break
-                else:
-                    continue
-                break
+            gap = min((x for x in range(center-radius, center+radius+1) if not occupied[x]),
+                      key=lambda x: abs(x-center), default=center)
         edges.append(gap)
     edges.append(w)
     result = []
@@ -127,7 +122,9 @@ def views(sheet):
             # Ignore transparent halos before ComfyUI fits the subject to its camera.
             alpha = frame.getchannel("A").point(lambda a: a if a >= 100 else 0)
             box = alpha.filter(ImageFilter.MedianFilter(5)).getbbox()
-            if not box or box[3]-box[1] < h/4:
+            # A long vehicle side can legitimately occupy much less than 1/4 of a row's height.
+            wide = allow_wide and box and box[2]-box[0] >= frame.width/3 and box[3]-box[1] >= 8
+            if not box or (not wide and box[3]-box[1] < h/4):
                 raise ValueError(f"Empty or too small {name} view")
             frame.putalpha(alpha)
             frame = frame.crop(box)
@@ -152,7 +149,7 @@ def server_has_job(base, prompt_id):
 
 
 def create_mesh(args, sheet, directory):
-    frames, opaque = views(sheet)
+    frames, opaque = views(sheet, allow_wide=not CATEGORIES[args.category].humanoid)
     names = ["mach_" + hashlib.sha256(f).hexdigest()+".png" for f in frames]
     nodes = graph(names, args.seed, args.resolution, args.texture, remove_background=opaque)
     key = hashlib.sha256(json.dumps(nodes, sort_keys=True).encode()).hexdigest()
@@ -206,18 +203,13 @@ STAGES = {
     "ultra": ("head", "upper", "lower", "hands"),
 }
 
-PARTS = {
-    "head": "Only the head including face and headwear. Preserve every marking. End at the chin.",
-    "upper": "Only the upper body from neckline to belt including both arms and hands, outfit and pack.",
-    "lower": "Only the lower body from belt to soles including trousers and footwear.",
-    "hands": "One hand or glove only, wrist on top, fingertips pointing down, for mirroring.",
-    "hair": "Only the hairstyle as a removable hair piece fitting the head, no face or skin.",
-}
-
 
 def plan(args, job):
     from parts import split
 
+    if not CATEGORIES[getattr(args, "category", "character")].humanoid:
+        views(args.sheet, allow_wide=True)
+        return "fast", None, {}
     mode = args.quality or ("standard" if args.head_sheet else "fast")
     sheets = {key: getattr(args, key+"_sheet") for key in PARTS}
     expected = list(STAGES[mode])
@@ -282,12 +274,14 @@ def make(args):
         if getattr(args, "auto_runtime", False) and args.sheet.resolve() == job / "sheet.png":
             args.sheet.rename(job / f"rejected-{time.time_ns()}.png")
         raise
+    profile = CATEGORIES[args.category]
+    base = "body" if profile.humanoid else args.category
     pieces, seeds = {}, {}
-    for name, sheet in {"body": args.sheet, **sheets}.items():
+    for name, sheet in {base: args.sheet, **sheets}.items():
         print(f"Generating {name}", flush=True)
         pieces[name], seeds[name] = checked_piece(args, name, sheet, job)
         save(job/"progress.json", {k: str(v.relative_to(job)) for k, v in pieces.items()})
-    source = pieces.pop("body")
+    source = pieces.pop(base)
     head = pieces.get("head")
     with tempfile.TemporaryDirectory(dir=job) as td:
         candidate = Path(td)/"model.glb"
@@ -297,6 +291,8 @@ def make(args):
                Path(__file__).with_name("blender_finish.py"), "--",
                "--input", source, "--output", candidate, "--preview", preview,
                "--triangles", str(args.triangles)]
+        if not profile.humanoid:
+            cmd.extend(["--static-size", str(profile.static_size), "--static-name", args.category.title()])
         if args.rig:
             cmd.append("--rig")
         if cuts:
@@ -309,7 +305,7 @@ def make(args):
             pic.verify()
         preview.replace(job/"preview.png")
         candidate.replace(job/"model.glb")
-    save(job/"build.json", dict(source=str(source.relative_to(job)),
+    save(job/"build.json", dict(category=args.category, static_size=profile.static_size, source=str(source.relative_to(job)),
          head=str(head.relative_to(job)) if head else None, rig=args.rig,
          triangle_count=triangle_count, quality=mode, cuts=cuts, pieces={k: str(v.relative_to(job)) for k,v in pieces.items()},
          triangles=args.triangles, seed=args.seed, piece_seeds=seeds, texture=args.texture,
@@ -359,18 +355,19 @@ def main():
     sub = parser.add_subparsers(required=True)
     for mode in ("concept", "turnaround", "detail"):
         image = sub.add_parser(mode)
-        image.set_defaults(run=artwork)
+        image.set_defaults(run=artwork, stage=mode)
+        image.add_argument("--category", choices=CATEGORIES, default="character")
         image.add_argument("--provider", choices=("codex", "api"), default="codex")
         image.add_argument("--prompt", required=mode=="concept", default="")
         image.add_argument("--reference", type=Path, required=mode!="concept")
         image.add_argument("--output", type=Path, required=True)
         image.add_argument("--model", default="gpt-image-1.5")
         image.add_argument("--approve", action="store_true", required=mode!="concept")
-        image.set_defaults(turn=mode=="turnaround")
         if mode == "detail":
             image.add_argument("--part", required=True, choices=PARTS)
     build = sub.add_parser("build")
     build.set_defaults(run=make)
+    build.add_argument("--category", choices=CATEGORIES, default="character")
     build.add_argument("--auto-runtime", action="store_true")
     build.add_argument("--sheet", type=Path, required=True)
     for name in PARTS:
@@ -387,7 +384,7 @@ def main():
     build.add_argument("--port", type=int, default=8197)
     build.add_argument("--timeout", type=int, default=3600)
     build.add_argument("--blender", default=os.environ.get("BLENDER","blender"))
-    build.add_argument("--triangles", type=int, default=60000)
+    build.add_argument("--triangles", type=int)
     build.add_argument("--retry", action="store_true", help="Forget a stale prompt after a server reset")
     build.add_argument("--rig", action="store_true")
     cook = sub.add_parser("publish")
@@ -397,15 +394,19 @@ def main():
     cook.add_argument("--assetcook", default="assetcook")
     cook.add_argument("--approve", action="store_true", required=True)
     args = parser.parse_args()
-    if getattr(args,"turn",False):
-        args.prompt += " Create a production-ready 3D turnaround character sheet, landscape aspect ratio 2:1. EXACTLY four equally spaced, absolutely identical full body versions, one horizontal row, centered on x=12.5%,37.5%,62.5%,87.5%, respectively front view, strict side profile facing viewer left, back view, strict side profile facing viewer right. Identical size and aligned soles, each character fits entirely inside their own quarter with margins around all sides, identical relaxed A-pose, arms slightly apart. Flat neutral diffuse light, no floor, no shadows, clean colored vinyl toon sculpt, plain transparent background, no dividers, no lettering. "
-    if hasattr(args, "part"):
-        args.prompt += (" Using this approved character make an isolated detailed 3D reference. "
-                        + PARTS[args.part] + " Exactly four equal width panels on one transparent "
-                        "horizontal row, no frames or text. Front, profile facing left, back, "
-                        "profile facing right. Match the approved design, scale and pose, "
-                        "flat lighting, no shadows. Show only the requested part.")
+    if args.run is artwork:
+        if args.stage == "detail" and not CATEGORIES[args.category].humanoid:
+            parser.error("부위 상세 생성은 인간형 캐릭터만 지원합니다.")
+        args.prompt = art_prompt(args.category, args.stage, args.prompt, getattr(args, "part", None))
     if args.run is make:
+        profile = CATEGORIES[args.category]
+        if not profile.humanoid:
+            custom = any(getattr(args, key + suffix) is not None
+                         for key in PARTS for suffix in ("_sheet", "_seed"))
+            if args.rig or args.cuts or custom or args.quality not in (None, "fast"):
+                parser.error("정적 모델은 인체 분할·리깅 없이 단일 메시로 생성합니다.")
+        if args.triangles is None:
+            args.triangles = profile.triangles
         from contextlib import nullcontext
         from local_runtime import ensure_runtime, modeling_slot
         runtime = ensure_runtime() if args.auto_runtime else nullcontext(args.blender)

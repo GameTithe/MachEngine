@@ -146,7 +146,7 @@ void Draft::change(const fs::path& root, const modules::Catalog& catalog, const 
             !std::ranges::all_of(value.at("translation"), [](const Json& n) {
                 return n.is_number() && std::isfinite(n.get<double>());
             }))
-            throw ValidationError("E_ARGUMENT", "/value", "캐릭터 에셋과 위치를 확인하세요.");
+            throw ValidationError("E_ARGUMENT", "/value", "모델 에셋과 위치를 확인하세요.");
         const auto asset_id = value.at("asset_id").get<std::string>();
         const auto assets = commands::list_assets(root).at("assets");
         if (std::ranges::none_of(assets, [&](const Json& asset) { return asset.at("asset_id") == asset_id; }))
@@ -154,10 +154,10 @@ void Draft::change(const fs::path& root, const modules::Catalog& catalog, const 
         const auto id = kernel::Uuid::generate().str();
         const Json transform{{"translation", value.at("translation")}, {"rotation", {0,0,0,1}}, {"scale", {1,1,1}}};
         const Json mesh{{"asset_id", asset_id}, {"color", {1,1,1,1}}};
-        scene["entities"].push_back({{"id", id}, {"parent", nullptr}, {"name", "Character"},
+        scene["entities"].push_back({{"id", id}, {"parent", nullptr}, {"name", "Model"},
             {"components", {{"transform", transform}, {"mesh_renderer", mesh}}}});
         selected = id;
-        label = "캐릭터 배치";
+        label = "모델 배치";
         return;
     }
     const auto id = field == "create" ? kernel::Uuid::generate().str() : command.at("entity").get<std::string>();
