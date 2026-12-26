@@ -67,7 +67,7 @@ class RenderTests(unittest.TestCase):
             source = effect.example("sword_strike")
             review = effect.draft(work, source)
             key = review["revision"]
-            self.assertEqual(review["count"], 13)
+            self.assertEqual(review["count"], 31)
             self.assertGreater(review["coverage"], 0)
             self.assertEqual(len(list((work / key / "angles").glob("frame_*.png"))), 6)
             second = effect.edit(source, controls={"global_speed": 2, "hue": 130})

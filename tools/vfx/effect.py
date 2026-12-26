@@ -188,7 +188,7 @@ def render(folder, original=None, locked=()):
         baseline, = run_tools(original)
         if locked_data(loaded["effect"], locked) != locked_data(baseline["effect"], locked):
             raise ValueError("잠긴 레이어, 공용 노드 또는 시간 설정이 바뀌었습니다. 원본은 유지됩니다.")
-    fps = min(24, 72 / timeline["wall_duration"])
+    fps = min(60, 72 / timeline["wall_duration"])
     settings = {"ground_plane": False, "grid": False, "background": [0.018, 0.023, 0.033, 1]}
     _, preview = run_tools(folder, ("render_preview", {
         "fps": fps, "width": 480, "height": 300, "settings": settings, "out_dir": "preview"}))

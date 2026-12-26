@@ -58,7 +58,7 @@ class AuthorSession(AetherMCPServer):
                     args.update(path="frame.png", width=480, height=300)
             elif name == "render_preview":
                 timeline = self.client.call("get_timeline")
-                args = dict(fps=min(12, 24 / timeline["wall_duration"]), width=288, height=180,
+                args = dict(fps=min(60, 24 / timeline["wall_duration"]), width=288, height=180,
                             contact_sheet=True, out_dir="frames", video=False)
             elif name == "save_effect":
                 if self.reviewed != doc:
