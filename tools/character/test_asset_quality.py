@@ -184,6 +184,12 @@ class AssetQualityTests(unittest.TestCase):
             self.assertTrue(missing["critical"])
             self.assertEqual(missing["issues"][0]["code"], "seam")
             remote.assert_not_called()
+            # A repeated vertex index can vanish on import, leaving a plausible open surface.
+            metrics.update(seams={}, triangles=101)
+            lost = model()
+            self.assertEqual(lost["issues"][0]["code"], "triangle_mismatch")
+            self.assertFalse(lost["eligible"])
+            remote.assert_not_called()
             metrics.update(seams={}, triangles=220)
             mesh.update(detached=1, collapsed_uv=10, inconsistent_edges=12)
             issues = {i["code"] for i in model()["issues"]}

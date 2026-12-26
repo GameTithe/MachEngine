@@ -183,6 +183,11 @@ def _geometry(category, metrics, budget):
     if metrics["triangles"] > budget:
         _issue(report, "triangle_budget", f"삼각형 수를 {budget}개 이하로 줄이세요.", 25,
                critical=metrics["triangles"] > budget * 2)
+    # Blender can silently discard faces with repeated indices before BMesh sees them.
+    imported = sum(m["triangles"] for m in metrics["meshes"].values())
+    if imported != metrics["triangles"]:
+        _issue(report, "triangle_mismatch", "가져오면서 면 수가 달라졌습니다. 손상된 면을 다시 생성하세요.",
+               50, critical=True)
     for name in metrics["invalid_normal_meshes"]:
         _issue(report, "invalid_normals", "길이가 잘못된 노멀을 다시 계산하세요.", 40, part=_part(name), critical=True)
     if metrics["unreferenced_vertices"]:
@@ -242,6 +247,8 @@ def _audit(category, source, raw, budget, tmp, blender, repair):
 
 def _candidate(report, repairs, category, tmp, budget, blender, source):
     original = report["metrics"]
+    if any(i["code"] == "triangle_mismatch" for i in report["issues"]):
+        return None
     candidate = tmp / "candidate.glb"
     try:
         data = candidate.read_bytes()
