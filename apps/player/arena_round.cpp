@@ -148,13 +148,14 @@ std::vector<contracts::MoveIntent> ArenaRound::before_motor()
     return script_->movement_intents();
 }
 
-void ArenaRound::after_motor(const std::optional<contracts::AimIntent>& aim, bool restart)
+std::vector<combat::Event> ArenaRound::after_motor(const std::optional<contracts::AimIntent>& aim, bool restart)
 {
+    std::vector<combat::Event> events;
     if (state_ == arena::RoundState::playing) {
         if (combat_enabled_) {
             std::optional<combat::TargetAttack> intent;
             if (attacking_) intent = combat::TargetAttack{enemy_handle_, player_handle_, {enemy_, enemy_owner_, tick()}};
-            combat_.step(tick(), player_handle_, aim, intent);
+            events = combat_.step(tick(), player_handle_, aim, intent);
         } else {
             combat_.step_inactive(tick());
         }
@@ -163,6 +164,7 @@ void ArenaRound::after_motor(const std::optional<contracts::AimIntent>& aim, boo
     const auto next = require(script_->round_update(subscription_, frame(restart)));
     if (next != state_) transitions_.push_back({{"tick", tick()}, {"round", arena::name(next)}});
     state_ = next;
+    return events;
 }
 
 RetiredArena ArenaRound::retire()

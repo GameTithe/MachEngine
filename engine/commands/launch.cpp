@@ -6,6 +6,7 @@
 
 #include "engine/assets/ready.hpp"
 #include "engine/assets/render_asset.hpp"
+#include "engine/assets/vfx_catalog.hpp"
 #include "engine/kernel/kernel.hpp"
 #include "engine/modules/player_profile.hpp"
 #include "engine/modules/resolver.hpp"
@@ -40,6 +41,7 @@ using modules::Json;
 using modules::ValidationError;
 
 constexpr unsigned studio_player_version = 4;
+constexpr const char* vfx_files[] = {"libaetherfx.dll", "LICENSE-AetherFX.txt"};
 const fs::path source_root = fs::u8path(MAHA_SOURCE_ROOT);
 const fs::path cmake_exe = fs::u8path(MAHA_CMAKE_COMMAND);
 
@@ -394,6 +396,15 @@ VerifiedPlayer verify_player(Json receipt, const fs::path& receipt_path)
         || modules::sha256(lock.dump()) != receipt.at("lock_sha256").get<std::string>()) {
         throw ValidationError("E_BUILD_STALE", path_text(build_dir), "Build artifact or selected lock changed");
     }
+    if (receipt.contains("aetherfx")) {
+        for (auto file : vfx_files) {
+            const auto path = asset.parent_path() / file;
+            if (!assets::ordinary_path(path, false) ||
+                modules::sha256(read_all(path)) != receipt.at("aetherfx").at(file).get_ref<const std::string&>()) {
+                throw ValidationError("E_BUILD_STALE", path_text(path), "AetherFX runtime changed since build");
+            }
+        }
+    }
     return {std::move(receipt), std::move(lock), build_dir, asset, mode};
 }
 
@@ -550,6 +561,8 @@ std::string playback_digest(const fs::path& root, const Json& project, const fs:
 {
     try {
         Json inputs{{"scene", modules::sha256(read_all(scene))}};
+        const auto vfx = assets::read_vfx_catalog(root);
+        if (!vfx.documents.empty()) inputs["vfx"] = vfx.active_manifest();
         const auto& settings = project.at("settings");
         if (settings.contains("combat") && settings.at("combat").contains("animation")) {
             const auto id = settings.at("combat").at("animation").at("asset_id").get<std::string>();
@@ -706,7 +719,7 @@ struct NativeBuildDirectory {
 };
 
 NativeBuildDirectory action_compile_directory(const fs::path& artifact_directory, const Json& lock,
-    std::string_view toolchain_hash, std::string_view configuration)
+    std::string_view toolchain_hash, std::string_view configuration, bool use_vfx)
 {
     if (configuration != "development" ||
         !modules::is_action_profile(lock.at("project_profile").get_ref<const std::string&>())) {
@@ -720,7 +733,7 @@ NativeBuildDirectory action_compile_directory(const fs::path& artifact_directory
         }
     }
     const Json inputs{{"order", lock.at("activation_order")}, {"modules", lock.at("modules")},
-        {"configuration", configuration}, {"toolchain", toolchain_hash}};
+        {"configuration", configuration}, {"toolchain", toolchain_hash}, {"aetherfx", use_vfx}};
     const auto key = modules::sha256(inputs.dump());
     // MSBuild tracks resource and compiler paths below this directory using Win32-sized buffers.
     // A 24-character prefix can push the Release .lastbuildstate path to 260 characters
@@ -766,13 +779,15 @@ Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const
     fs::create_directories(build_dir);
     const auto selected_lock = build_dir / "selected.lock.json";
     modules::write_lock(selected_lock, lock);
-    const auto compiler = action_compile_directory(build_dir, lock, toolchain_hash, configuration);
+    const bool use_vfx = scene_profile && !assets::read_vfx_catalog(root).documents.empty();
+    const auto compiler = action_compile_directory(build_dir, lock, toolchain_hash, configuration, use_vfx);
 
     const auto suffix = configuration == "tests" ? "build-test" : configuration;
     const auto preset = fs::u8path("windows-" + std::string(suffix)).native();
     std::cerr << "Configuring and building Win32 Player\n";
     require_success(cmake_exe, {L"--preset", preset, L"-B", compiler.path.native(),
-        L"-DBUILD_TESTING=OFF", L"-DMAHA_PLAYER_LOCK=" + selected_lock.native()},
+        L"-DBUILD_TESTING=OFF", use_vfx ? L"-DMAHA_WITH_AETHERFX=ON" : L"-DMAHA_WITH_AETHERFX=OFF",
+        L"-DMAHA_PLAYER_LOCK=" + selected_lock.native()},
         source_root, build_dir / "configure.log");
     if (progress) progress(BuildStep::compile);
     require_success(cmake_exe, {L"--build", compiler.path.native(), L"--config", fs::path(mode).native(),
@@ -810,6 +825,13 @@ Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const
         {"build_lock", path_text(built_lock_file)}, {"built_lock_sha256", modules::sha256(read_all(built_lock_file))},
         {"toolchain_lock_hash", toolchain_hash}
     };
+    if (use_vfx) {
+        for (auto file : vfx_files) {
+            const auto destination = artifact.parent_path() / file;
+            if (compiler.lease) fs::copy_file(artifact_path(compiler.path, mode).parent_path() / file, destination);
+            receipt["aetherfx"][file] = modules::sha256(read_all(destination));
+        }
+    }
     if (configuration == "development" && modules::is_action_profile(profile))
         receipt["studio_player_version"] = studio_player_version;
     if (scene_profile) {
@@ -833,6 +855,8 @@ Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active,
     std::set<std::string> references;
     std::vector<std::wstring> arguments{(build_dir / "selected.lock.json").native()};
     if (modules::is_scene_profile(lock.at("project_profile").get_ref<const std::string&>())) {
+        if (receipt.contains("aetherfx") != !assets::read_vfx_catalog(root).documents.empty())
+            throw ValidationError("E_BUILD_STALE", "assets/vfx", "Rebuild the Player after enabling or disabling AetherFX");
         auto request = primitive_request(root, active, options);
         const auto& settings = active.document.at("settings");
         const auto& selected = lock.at("activation_order");
@@ -933,6 +957,8 @@ BuildInspection inspect_build(const fs::path& project, const ProjectSnapshot& ac
         if (!fs::is_regular_file(project / ".maha" / "build.json")) return result;
         const auto player = cached_player(project);
         if (!matches_build(player, active, lock)) return result;
+        if (modules::is_scene_profile(lock.at("project_profile").get_ref<const std::string&>()) &&
+            player.receipt.contains("aetherfx") != !assets::read_vfx_catalog(project).documents.empty()) return result;
         result.build = {{"build_id", player.receipt.at("build_id")}, {"engine_build_id", player.receipt.at("engine_build_id")},
                 {"configuration", player.receipt.at("configuration")}, {"cmake_config", player.cmake_config},
                 {"studio_ready", player.cmake_config == "Release" && player.receipt.contains("studio_player_version") &&
@@ -1129,6 +1155,18 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     fs::create_directories(destination.parent_path());
     PackageStage stage(destination.parent_path());
     std::set<std::string> referenced_assets;
+    const auto vfx = assets::read_vfx_catalog(root);
+    if (receipt.contains("aetherfx") != !vfx.documents.empty())
+        throw ValidationError("E_BUILD_STALE", "assets/vfx", "Rebuild the shipping Player after changing VFX support");
+    if (!vfx.documents.empty()) {
+        assets::stage_vfx(vfx, stage.directory);
+        for (auto file : vfx_files) {
+            const auto destination = stage.directory / file;
+            fs::copy_file(player.executable.parent_path() / file, destination);
+            if (modules::sha256(read_all(destination)) != receipt.at("aetherfx").at(file).get_ref<const std::string&>())
+                throw ValidationError("E_BUILD_STALE", file, "AetherFX runtime changed during packaging");
+        }
+    }
     if (action) {
         validate_scene(scene, root, &active.document, &referenced_assets);
         if (session.contains("combat") && session.at("combat").contains("animation")) {

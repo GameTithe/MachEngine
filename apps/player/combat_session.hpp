@@ -20,7 +20,7 @@ public:
         kernel::OwnerToken controller, std::span<const std::string> modules, const modules::Json& config,
         const std::filesystem::path& project, std::optional<Opponent> opponent = {});
 
-    void step(std::uint64_t tick, kernel::Handle actor, const std::optional<contracts::AimIntent>& aim,
+    std::vector<combat::Event> step(std::uint64_t tick, kernel::Handle actor, const std::optional<contracts::AimIntent>& aim,
         std::optional<combat::TargetAttack> targeted = {});
     void step_inactive(std::uint64_t tick);
     std::optional<contracts::ActorRenderPose> render_pose(std::uint64_t render_tick) const;
