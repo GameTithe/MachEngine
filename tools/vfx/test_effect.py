@@ -3,6 +3,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from PIL import Image
+
 import effect
 from registry import encoded, parse
 
@@ -16,6 +18,17 @@ class ProfileTests(unittest.TestCase):
                               {"id": "glow", "type": "material"},
                               {"id": "line", "type": "beam", "layer": "tail"}],
                     "controls": [{"id": "beam", "bindings": [{"node": "line", "parameter": "width"}]}]}
+
+    def test_frame_in_progress_not_counted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "frame_0001.png"
+            self.assertFalse(effect.complete_png(path))
+            path.touch()
+            self.assertFalse(effect.complete_png(path))
+            Image.new("RGB", (32, 32)).save(path)
+            self.assertTrue(effect.complete_png(path))
+            path.write_bytes(path.read_bytes()[:-1])
+            self.assertFalse(effect.complete_png(path))
 
     def test_resources_and_dependencies(self):
         effect.profile(self.doc)
@@ -65,14 +78,25 @@ class RenderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             work = Path(temp) / "테스트 작업"
             source = effect.example("sword_strike")
-            review = effect.draft(work, source)
+            events = []
+            report = lambda *args: events.append(args)
+            review = effect.draft(work, source, progress=report)
             key = review["revision"]
             self.assertEqual(review["count"], 31)
+            self.assertEqual(len(events[0]), 1)
+            values = [done for stage, done, total in events[1:]]
+            self.assertEqual({event[2] for event in events[1:]}, {38})
+            self.assertEqual(values, sorted(values))
+            self.assertEqual(values[0], 0)
+            self.assertIn(31, values)
+            self.assertEqual(values[-1], 38)
             self.assertGreater(review["coverage"], 0)
             self.assertEqual(len(list((work / key / "angles").glob("frame_*.png"))), 6)
             second = effect.edit(source, controls={"global_speed": 2, "hue": 130})
+            events.clear()
             with self.assertRaisesRegex(ValueError, "잠긴"):
-                effect.draft(work, second, parent=key, locked=["impact"])
+                effect.draft(work, second, parent=key, locked=["impact"], progress=report)
+            self.assertEqual([len(event) for event in events], [1])
             self.assertEqual(len(list(work.iterdir())), 1)
             updated = effect.draft(work, second, parent=key)
             self.assertEqual(updated["parent"], key)

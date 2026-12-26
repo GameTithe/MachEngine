@@ -1,4 +1,5 @@
 """MachEngine's self-contained AetherFX profile and immutable local reviews."""
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 import json
 import os
@@ -182,25 +183,68 @@ def luminance(path):
         return ImageStat.Stat(image.convert("L")).mean[0]
 
 
-def render(folder, original=None, locked=()):
+def complete_png(path):
+    # 병렬 렌더가 파일을 연 시점에는 아직 이미지가 완성되지 않았을 수 있다.
+    try:
+        with path.open("rb") as image:
+            image.seek(-12, os.SEEK_END)
+            return image.read() == b"\0\0\0\0IEND\xaeB`\x82"
+    except OSError:
+        return False
+
+
+def render_batch(folder, *calls, pattern, stage, offset, total, progress):
+    if progress is None:
+        return run_tools(folder, *calls)
+    progress(stage, offset, total)
+    completed = set()
+    # CLI의 배치 응답과 시간 제한은 그대로 두고, 완료된 프레임만 집계한다.
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        future = worker.submit(run_tools, folder, *calls)
+        while wait([future], timeout=0.1).not_done:
+            before = len(completed)
+            for path in folder.glob(pattern):
+                if path not in completed and complete_png(path):
+                    completed.add(path)
+            if len(completed) != before:
+                progress(stage, offset + len(completed), total)
+        return future.result()
+
+
+def render(folder, original=None, locked=(), *, progress=None):
+    if progress is not None:
+        progress("이펙트 검증 중")
     loaded, timeline = run_tools(folder, ("get_timeline", {}))
     if locked:
         baseline, = run_tools(original)
         if locked_data(loaded["effect"], locked) != locked_data(baseline["effect"], locked):
             raise ValueError("잠긴 레이어, 공용 노드 또는 시간 설정이 바뀌었습니다. 원본은 유지됩니다.")
     fps = min(60, 72 / timeline["wall_duration"])
+    # AetherFX render_sequence와 같은 방식으로 첫 프레임을 포함한다.
+    count = int(timeline["wall_duration"] * fps + 1e-9) + 1
+    angles = 6
+    total = count + angles + 1
     settings = {"ground_plane": False, "grid": False, "background": [0.018, 0.023, 0.033, 1]}
-    _, preview = run_tools(folder, ("render_preview", {
-        "fps": fps, "width": 480, "height": 300, "settings": settings, "out_dir": "preview"}))
+    _, preview = render_batch(folder, ("render_preview", {
+        "fps": fps, "width": 480, "height": 300, "settings": settings, "out_dir": "preview"}),
+        pattern="preview/frame_*.png", stage="시간별 미리보기 렌더 중", offset=0,
+        total=total, progress=progress)
     count = preview["statistics"]["frame_count"]
+    total = count + angles + 1
+    if progress is not None:
+        progress("대표 프레임 선택 중", count, total)
     peak = max(range(count), key=lambda i: luminance(folder / "preview" / f"frame_{i:04d}.png"))
     time = peak / fps * timeline["time_scale"]
-    _, orbit, hero = run_tools(folder,
+    _, orbit, hero = render_batch(folder,
         ("render_turntable", {"time": time, "width": 384, "height_px": 256,
-                              "frames": 6, "settings": settings}),
+                              "frames": angles, "settings": settings}),
         ("render_frame", {"time": time, "width": 720, "height": 450,
-                          "path": "peak.png", "settings": settings}))
+                          "path": "peak.png", "settings": settings}),
+        pattern="*_turntable/frame_*.png", stage="6방향과 대표 프레임 렌더 중", offset=count,
+        total=total, progress=progress)
     (folder / orbit["out_dir"]).rename(folder / "angles")
+    if progress is not None:
+        progress("미리보기 렌더 완료", total, total)
     return {"fps": fps, "count": count, "peak": peak, "wall_duration": timeline["wall_duration"],
             "diagnostics": loaded["diagnostics"], "render": preview["statistics"]["render"],
             "coverage": hero["image_stats"]["coverage"]}
@@ -220,7 +264,7 @@ def revision(work, key):
     return info, data
 
 
-def draft(work, data, *, parent=None, locked=(), notes="", reference=None):
+def draft(work, data, *, parent=None, locked=(), notes="", reference=None, progress=None):
     if len(data) > MAX_EFFECT:
         raise ValueError("이펙트 원본은 최대 4 MiB입니다.")
     doc = parse(data)
@@ -235,7 +279,7 @@ def draft(work, data, *, parent=None, locked=(), notes="", reference=None):
     with tempfile.TemporaryDirectory(dir=work) as temp:
         folder = Path(temp)
         (folder / "effect.json").write_bytes(data)
-        review = render(folder, work / parent if parent else None, locked)
+        review = render(folder, work / parent if parent else None, locked, progress=progress)
         review.update(revision=key, sha256=sha(data), name=doc["name"], parent=parent,
                       locked=list(locked), notes=notes)
         if reference:
