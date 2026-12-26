@@ -180,6 +180,18 @@ void Frame::update_index()
         for (std::size_t k=0; k<images.size(); ++k)
             if (!text(images[k],"image").empty()) index.images.emplace_back(i,k);
     }
+    // A retry generates new images in the original queue slot. Equal or missing
+    // timestamps keep the original order for older projects.
+    for (auto& entry : data.art) {
+        auto& index = entry.second;
+        if (index.images.empty()) continue;
+        std::ranges::stable_sort(index.images, {}, [&](const auto& location) -> const std::string& {
+            return text(list(queue[location.first],"artifacts")[location.second],"generated_at");
+        });
+        const auto& status = text(queue[index.job],"status");
+        if (status!="running" && status!="pending")
+            index.job = index.images.back().first;
+    }
     std::set<std::string> folders;
     const auto query = lower(trim(data.search));
     for (std::size_t i=0; i < assets.size(); ++i) {
