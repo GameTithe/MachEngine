@@ -107,13 +107,15 @@ def exclusive(path, timeout=0):
         yield
 
 
-def record_artifact(job, image, stage, report=None):
+def record_artifact(job, image, stage, report=None, *, generated_at=None):
     # A failed review must not hide the image or create an unverified model version.
     items = job.setdefault("artifacts", [])
     item = next((a for a in items if a["image"] == image), None)
     if item is None:
         item = dict(image=image, stage=stage, score=-1, eligible=False)
         items.append(item)
+    if not item.get("generated_at"):
+        item["generated_at"] = generated_at or timestamp()
     if report:
         score = report.get("score")
         item.update(score=score if type(score) is int and 0 <= score <= 100 else -1,
@@ -322,9 +324,11 @@ class Library:
 
     def restore_artifacts(self, job, *, interrupted=False):
         """Older checkpoints logged checks in order, without paths for rejected art."""
-        if job["kind"] != "generate" or ("artifacts" in job and not interrupted):
+        if job["kind"] != "generate":
             return
-        job.setdefault("artifacts", [])
+        if not interrupted and "artifacts" in job and all(a.get("generated_at") for a in job["artifacts"]):
+            return
+        existing = {a["image"]: a for a in job.setdefault("artifacts", [])}
         for run in dict.fromkeys((job["id"], job.get("run_id", job["id"]))):
             try:
                 path = self.store(f"jobs/{run}")
@@ -342,11 +346,15 @@ class Library:
                     stage = {"concept":"concept", "turnaround":"sheet"}.get(stem, "detail")
                     files.append((int(number), stage, self.relative(file)))
                 checks = {"image": [], "sheet": []}
+                latest = {}
                 try:
                     checkpoint = read_json(self.store(f"jobs/{run}/attempt.json"))
                     for report in checkpoint.get("reports", []):
                         if isinstance(report, dict) and report.get("stage") in checks:
-                            checks[report["stage"]].append(report)
+                            if "artifact_image" not in report:
+                                checks[report["stage"]].append(report)
+                            elif isinstance(report["artifact_image"], str):
+                                latest[report["stage"], report["artifact_image"]] = report
                 except (OSError, ValueError, TypeError, AttributeError):
                     pass  # An interrupted checkpoint may only have a PNG.
                 for number, stage, image in sorted(files):
@@ -357,8 +365,15 @@ class Library:
                         report = checks["sheet"].pop(0) if checks["sheet"] else None
                     source = self.file(image)
                     if source.is_relative_to(self.root) and source.suffix == ".png" and source.is_file():
-                        record_artifact(job, image, stage, report)
-            except (OSError, ValueError, TypeError, RuntimeError):
+                        # A retry can recheck the same PNG. Positional legacy records
+                        # must never overwrite an already published review.
+                        if existing.get(image, {}).get("score", -1) != -1:
+                            report = None
+                        key = ("image" if stage == "concept" else "sheet", image)
+                        created = datetime.fromtimestamp(source.stat().st_mtime, timezone.utc)
+                        record_artifact(job, image, stage, latest.get(key, report),
+                                        generated_at=created.isoformat(timespec="milliseconds"))
+            except (OSError, ValueError, TypeError, RuntimeError, OverflowError):
                 continue  # Missing legacy output must not block a catalog refresh.
 
     def sync(self):
