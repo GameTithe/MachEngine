@@ -4,6 +4,7 @@
 
 #include "engine/render/dx12_scene.hpp"
 #include "engine/render/dx12_draw.hpp"
+#include "engine/render/dx12_vfx.hpp"
 #include "engine/contracts/primitive_mesh.hpp"
 #include "engine/render/dx12_scene_shaders.hpp"
 #include "engine/render/toon_material.hpp"
@@ -654,6 +655,7 @@ void record_debug_overlay(ID3D12GraphicsCommandList* commands, D3D12_CPU_DESCRIP
 
 struct Dx12Scene::Work {
     std::shared_ptr<const Programs> programs;
+    std::shared_ptr<Dx12Vfx::Work> vfx;
     ComPtr<ID3D12DescriptorHeap> srvs, samplers;
     std::vector<GpuDraw> draws;
     unsigned descriptor_capacity{};
@@ -674,6 +676,7 @@ struct Dx12Scene::State {
     std::shared_ptr<const Programs> programs;
     std::shared_ptr<const IblUpload> cached_ibl;
     GeometryCache geometry;
+    Dx12Vfx effects;
     std::array<CachedStyle, 2> styles;
     std::map<std::string, std::shared_ptr<const RenderAsset>> builtins;
     std::uint64_t generation{};
@@ -1032,6 +1035,8 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
             result.palette.Reset();
         }
     }
+    state_->effects.prepare(device, linear_color, state_->targets->depth.Get(), snapshot, work->vfx,
+        state_->shader_compile_ms);
     // Bound the lookup to one frame. In-flight draws retain their own resource references.
     state_->geometry = std::move(frame_geometry);
     return work;
@@ -1048,8 +1053,14 @@ void Dx12Scene::record(const Work& work, ID3D12GraphicsCommandList* commands, ID
         if (pass.name == "upload") state_->record_uploads(work, commands);
         else if (pass.name == "skin") state_->record_skin(work, commands);
         else if (pass.name == "shadow") state_->record_geometry(work, commands, true);
-        else if (pass.name == "geometry") state_->record_geometry(work, commands, false);
-        else if (pass.name == "resolve") {
+        else if (pass.name == "geometry") {
+            state_->record_geometry(work, commands, false);
+            if (work.vfx) {
+                // Blend into HDR without touching the opaque normal or Toon mask targets.
+                state_->effects.record(*work.vfx, commands, cpu_descriptor(state_->device, state_->targets->rtvs.Get(), 0));
+                commands->SetDescriptorHeaps(2, heaps);
+            }
+        } else if (pass.name == "resolve") {
             state_->record_resolve(work, commands, sdr_view);
 #ifdef MAHA_DEVELOPMENT_OVERLAY
             if (overlay) record_debug_overlay(commands, sdr_view, state_->targets->width, state_->targets->height, *overlay);
