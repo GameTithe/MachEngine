@@ -17,6 +17,8 @@ namespace {
     throw modules::ValidationError("E_ASSET_CACHE", path_text(path), std::move(message));
 }
 
+}
+
 bool ordinary_path(const fs::path& path, bool directory)
 {
     const auto attributes = GetFileAttributesW(path.c_str());
@@ -37,8 +39,6 @@ bool digest_text(std::string_view value)
     return value.size() == 64 && std::ranges::all_of(value, [](char c) {
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
     });
-}
-
 }
 
 std::string path_text(const fs::path& path)

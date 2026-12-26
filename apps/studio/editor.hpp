@@ -69,7 +69,7 @@ private:
     std::uint64_t serial_{}, edit_revision_{};
     bool done_{}, close_requested_{}, closing_{}, reset_layout_{}, reveal_{}, pending_new_{};
     bool modifying_{}, invalid_preview_{}, dirty_{}, play_after_job_{}, close_after_job_{};
-    std::array<Panel, 10> panels_{{
+    std::array<Panel, 11> panels_{{
         {"hierarchy", "계층 구조###hierarchy", "계층 구조"},
         {"scene", "장면###scene", "장면"},
         {"inspector", "인스펙터###inspector", "인스펙터"},
@@ -79,6 +79,7 @@ private:
         {"history", "히스토리###history", "히스토리"},
         {"script", "Luau###script", "Luau"},
         {"character", "3D 모델###character", "3D 모델 생성"},
+        {"vfx", "이펙트###vfx", "이펙트 제작"},
         {"assistant", "AI 어시스턴트###assistant", "AI 어시스턴트"},
     }};
     std::string focus_panel_, current_panel_, filter_, new_name_, open_path_, open_error_;
@@ -89,6 +90,8 @@ private:
     } new_choices_;
     std::string name_edit_, editing_id_, drag_id_, new_error_, asset_id_, character_asset_id_;
     void* character_process_{};
+    void* vfx_process_{};
+    std::string vfx_status_;
     std::string character_status_;
     float character_position_[3]{0, 0, 0.5f};
     Json asset_options_;
@@ -176,6 +179,7 @@ private:
     void scene();
     void assets();
     void character_panel();
+    void vfx_panel();
     void asset_options(const Json& asset);
     void modules_panel();
     void console();

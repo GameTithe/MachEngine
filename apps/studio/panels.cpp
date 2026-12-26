@@ -748,6 +748,82 @@ void Editor::assets()
     if (split) ImGui::EndChild();
 }
 
+void Editor::vfx_panel()
+{
+    strong(theme_, "AetherFX  ·  실시간 이펙트");
+    ImGui::TextWrapped("예제나 참고 자료로 시안을 만들고 미리보기에서 확인한 버전을 등록하세요. 등록 후 목록을 새로고침하고 F5로 게임에서 확인할 수 있습니다.");
+    if (vfx_process_ && WaitForSingleObject(static_cast<HANDLE>(vfx_process_), 0) != WAIT_TIMEOUT) {
+        DWORD code{};
+        GetExitCodeProcess(static_cast<HANDLE>(vfx_process_), &code);
+        CloseHandle(static_cast<HANDLE>(vfx_process_));
+        vfx_process_ = nullptr;
+        vfx_status_ = code ? std::format("이펙트 작업창 종료 · 코드 {}. tools/vfx/install.ps1 설치 상태를 확인하세요.", code)
+                           : "작업창을 닫았습니다. 등록한 효과는 목록 새로고침으로 확인하세요.";
+    }
+    if (button("vfx.open", vfx_process_ ? "작업창 실행 중" : "이펙트 작업창 열기",
+               Glyph::sparkle, !vfx_process_ && can_edit(), {}, true)) {
+        const auto source = fs::u8path(MAHA_SOURCE_ROOT);
+        auto root = fs::path(environment(L"MAHA_AETHERFX_ROOT"));
+        if (root.empty()) root = fs::path(environment(L"USERPROFILE")) / L"MachAI/AetherFX";
+        const auto python = root / L".venv/Scripts/python.exe";
+        const auto script = source / L"tools/vfx/studio.py";
+        std::error_code ec;
+        if (!root.is_absolute() || !fs::is_regular_file(python, ec) || !fs::is_regular_file(script, ec)) {
+            vfx_status_ = "작업창을 찾을 수 없습니다. 저장소에서 pwsh -File tools/vfx/install.ps1 을 실행하세요.";
+        } else {
+            auto line = quote_argument(python.native()) + L" -E -s -X utf8 " + quote_argument(script.native()) +
+                        L" --project " + quote_argument(document_.root.native());
+            STARTUPINFOW startup{sizeof(startup)};
+            PROCESS_INFORMATION process{};
+            if (CreateProcessW(python.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                               source.c_str(), &startup, &process)) {
+                CloseHandle(process.hThread);
+                vfx_process_ = process.hProcess;
+                vfx_status_ = "작업창에서 예제를 골라 시작하세요. Codex 생성은 계정 사용량을 소모합니다.";
+            } else {
+                vfx_status_ = std::format("작업창 실행 실패 · Win32 {}", GetLastError());
+            }
+        }
+    }
+    if (available() > 340) ImGui::SameLine();
+    button("vfx.refresh", "목록 새로고침", Glyph::reload, can_edit() && !dirty_, {{"op", "refresh"}});
+    if (dirty_) tint(amber, "변경된 장면을 저장하면 목록을 새로고침할 수 있습니다.");
+    if (!vfx_status_.empty()) ImGui::TextWrapped("%s", vfx_status_.c_str());
+    if (document_.saved.contains("vfx_error")) {
+        const auto& error = document_.saved.at("vfx_error");
+        tint(amber, "이펙트 등록 파일을 확인하세요.");
+        ImGui::TextWrapped("%s", error.at("message").get_ref<const std::string&>().c_str());
+        return;
+    }
+    const auto& bindings = document_.saved.at("vfx");
+    ImGui::SeparatorText("프로젝트 이펙트");
+    record("vfx.bindings", "등록된 이펙트", true, {}, bindings, "status");
+    if (bindings.empty()) {
+        tint(muted, "등록된 이펙트가 없습니다.");
+        return;
+    }
+    if (ImGui::BeginTable("##fxTable", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable)) {
+        for (auto title : {"이름", "발동", "위치 (m)", "크기"}) ImGui::TableSetupColumn(title);
+        ImGui::TableHeadersRow();
+        for (const auto& item : bindings) {
+            const auto& trigger = item.at("trigger");
+            const auto& offset = item.at("offset");
+            const char* label = trigger == "startup" ? (item.at("loop").get<bool>() ? "시작 · 반복" : "시작") :
+                trigger == "attack_started" ? "공격" : trigger == "hit" ? "명중" : "사망";
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(item.at("id").get_ref<const std::string&>().c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(item.at("enabled").get<bool>() ? label : "꺼짐");
+            ImGui::TableNextColumn();
+            ImGui::Text("%.2f, %.2f, %.2f", offset[0].get<double>(), offset[1].get<double>(), offset[2].get<double>());
+            ImGui::TableNextColumn();
+            ImGui::Text("%.2f", item.at("scale").get<double>());
+        }
+        ImGui::EndTable();
+    }
+}
+
 void Editor::character_panel()
 {
     const auto source = fs::u8path(MAHA_SOURCE_ROOT);

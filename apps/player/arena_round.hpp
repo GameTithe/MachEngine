@@ -36,7 +36,7 @@ public:
         const std::filesystem::path& project);
 
     std::vector<contracts::MoveIntent> before_motor();
-    void after_motor(const std::optional<contracts::AimIntent>& aim, bool restart);
+    std::vector<combat::Event> after_motor(const std::optional<contracts::AimIntent>& aim, bool restart);
     modules::Json reject_retired(const RetiredArena& previous);
     RetiredArena retire();
     modules::Json baseline() const;

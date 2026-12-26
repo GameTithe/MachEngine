@@ -5,6 +5,7 @@
 #define NOMINMAX
 #endif
 #include "editor.hpp"
+#include "engine/assets/vfx_catalog.hpp"
 
 #include "engine/commands/launch.hpp"
 #include "engine/modules/parameters.hpp"
@@ -247,6 +248,7 @@ Editor::~Editor()
     if (gate_) gate_->release("Studio closing");
     play_.stop();
     if (character_process_) CloseHandle(static_cast<HANDLE>(character_process_));
+    if (vfx_process_) CloseHandle(static_cast<HANDLE>(vfx_process_));
 }
 
 void Editor::scan_projects()
@@ -336,6 +338,9 @@ void Editor::install(Document next)
     const bool dirty = next.dirty();
     load_view(next, next.current);
     if (document_.root != next.root) {
+        if (vfx_process_) CloseHandle(static_cast<HANDLE>(vfx_process_));
+        vfx_process_ = nullptr;
+        vfx_status_.clear();
         filter_.clear();
         module_filter_.clear();
         prompt_.clear();
@@ -622,7 +627,8 @@ void Editor::apply(const Json& command)
             if (op == "save" && !dirty_) return;
             const auto& build = document_.saved.at("build");
             if (op == "play" && !dirty_ && !build.is_null() && build.at("configuration") == "development" &&
-                build.at("cmake_config") == "Release" && build.at("studio_ready") == true) start_play();
+                build.at("cmake_config") == "Release" && build.at("studio_ready") == true &&
+                assets::read_vfx_catalog(document_.root).effects == document_.saved.at("vfx")) start_play();
             else start_work(op);
         } else {
             Draft next;
@@ -735,7 +741,8 @@ Json Editor::state() const
         {"modules", {{"bindings", project.at("bindings")}, {"roots", project.at("modules")},
             {"presets", document_.saved.at("presets")}, {"installed", document_.saved.at("installed")},
             {"activation_order", draft().activation_order}, {"unavailable", document_.saved.at("unavailable")}}},
-        {"assets",document_.saved.at("assets")}, {"verification", verification()}, {"build",document_.saved.at("build")},
+        {"assets",document_.saved.at("assets")}, {"vfx",document_.saved.at("vfx")},
+        {"verification", verification()}, {"build",document_.saved.at("build")},
         {"script",document_.saved.at("script")},{"script_draft",script_changed_ ? Json(script_text_) : Json(nullptr)},
         {"mode", runtime_.at("mode")}, {"runtime", std::move(runtime)}, {"history", std::move(history)},
         {"busy", busy() || modifying_}, {"dirty", unsaved()},

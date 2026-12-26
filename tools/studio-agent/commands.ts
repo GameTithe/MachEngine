@@ -85,7 +85,7 @@ const source = nullable({
 });
 const scene = literals("scene");
 const profile = literals("profile");
-const panel = literals("hierarchy", "inspector", "assets", "console", "history", "modules", "assistant", "scene", "script");
+const panel = literals("hierarchy", "inspector", "assets", "console", "history", "modules", "assistant", "scene", "script", "vfx");
 const commands = [
     shape({ field: literals("create"), op: scene, value: vector(3) }),
     shape({ field: literals("duplicate"), op: scene, entity }),
