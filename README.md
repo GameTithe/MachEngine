@@ -14,6 +14,15 @@ Windows x64, Visual Studio C++ 데스크톱 개발 도구, CMake와 Windows SDK�
 
 [AI 명령과 MCP 연결](tools/studio-agent/README.md) · [실행 상태 이전과 저장](apps/studio/PLAY_MODE.md) · [기존 웹 편집기](apps/editor/README.md)
 
+### AetherFX 이펙트 제작
+
+1. Windows x64에서 PowerShell 7.4 이상으로 `pwsh -File tools/vfx/install.ps1`을 실행합니다. [설치와 Codex MCP 연결](tools/vfx/install.md)에 필요한 도구와 재설치 방법이 있습니다. 이펙트를 쓰지 않는 프로젝트는 설치를 건너뛰어도 됩니다.
+2. MachStudio에서 프로젝트를 열고 **창 → 이펙트 제작 → 이펙트 작업창 열기**를 선택합니다. **로컬 예제**에서 `lightning_strike`를 렌더하거나 연출 설명과 참고 자료를 입력해 Codex로 시안을 만듭니다. 로컬 예제에는 계정이 필요 없습니다. AI 생성에는 로그인한 ChatGPT 계정 사용량이 적용됩니다.
+3. **게임에 연결**에서 **시작 · 월드 원점**과 **시작 시 반복**을 선택해 시안을 승인하고 등록합니다. **이펙트** 탭의 **목록 새로고침** 후 F5로 재생합니다. 전투 효과는 공격 시작, 명중, 사망 중 하나로 연결합니다.
+4. 처음 활성화하거나 마지막 효과를 끄면 Player 빌드 구성이 바뀝니다. CLI에서는 `maha build --project <경로>`를 다시 실행하세요. 편집기에서 실행 중인 게임에는 정지 후 다시 플레이할 때 반영됩니다.
+
+[시안 생성·비교·수정과 CLI](tools/vfx/WORKBENCH.md) · [실시간 재생과 Windows 패키지 검사](engine/vfx/README.md)
+
 ### 새 프로젝트와 설정
 
 - **Ctrl+O**로 다른 프로젝트를 엽니다. 플레이를 정지하고 변경을 저장한 뒤 전환하세요. `.\MachStudio.cmd -Project "D:\Games\MyArena"`로 바로 열 수 있습니다. 외부 프로젝트는 원래 위치에서 편집합니다. 옮기거나 백업할 때는 숨김 폴더 `.maha`까지 포함한 전체 폴더를 복사하세요.
