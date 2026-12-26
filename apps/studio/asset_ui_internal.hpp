@@ -6,6 +6,7 @@
 #include <imgui_stdlib.h>
 #include <algorithm>
 #include <array>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -42,8 +43,12 @@ struct Generate {
     std::string asset, version, origin;
     bool local_image{};
 };
+struct MetadataField {
+    std::string original, value;
+    bool editing{};
+};
 struct Metadata {
-    std::string id, name, folder, tags;
+    MetadataField name, folder, tags;
 };
 struct QueueIndex {
     Json revision;
@@ -75,13 +80,13 @@ struct UiState {
     QueueIndex jobs;
     bool review_visual{true}, review_repair{true};
     std::string compare_source{"concept"};
-    Metadata metadata;
+    std::map<std::string, Metadata> metadata;
     Generate generate;
     StyleDraft style;
     Json controls = Json::array();
     Json awaiting;
     std::size_t previous_count{};
-    double requested{};
+    double requested{}, next_sync{};
     std::string zoom_path;
     bool show_image{};
 };

@@ -115,8 +115,7 @@ void Frame::select(const Json& asset, const Json& version)
 
 void Frame::favorite(const Json& asset)
 {
-    send({{"action","edit"},{"asset",text(asset,"id")},{"name",text(asset,"name")},
-          {"folder",text(asset,"folder")},{"tags",list(asset,"tags")},{"favorite",!flag(asset,"favorite")}});
+    send({{"action","edit"},{"asset",text(asset,"id")},{"favorite",!flag(asset,"favorite")}});
 }
 
 void Frame::drag(const Json& asset, const Json& version)
@@ -352,8 +351,10 @@ void Frame::inspector(const Json& asset, const Json& version)
     const auto& name = text(asset,"name");
     const auto& source = text(version,"model");
     const bool is_current = !version.is_null() && text(asset,"current") == text(version,"id");
-    const bool can_activate = !is_current && !critical(version) && !flag(version, "stale") &&
-                              (flag(version,"eligible") || registered(version));
+    // Reimport detaches the old ID but retains the audited GLB in the version cache.
+    const bool detached = text(version,"asset_id").empty();
+    const bool can_activate = !is_current && !critical(version) &&
+                              (registered(version) || (detached && flag(version,"eligible")));
     ImGui::PushID(text(asset,"id").c_str());
     const auto pos = ImGui::GetCursorScreenPos();
     const auto h = ImGui::GetFrameHeight();
@@ -447,25 +448,73 @@ void Frame::inspector(const Json& asset, const Json& version)
 
 void Frame::metadata(const Json& asset, const Json& version)
 {
-    auto& draft = data.metadata;
-    if (draft.id != data.selected)
-        draft = {data.selected,text(asset,"name"),text(asset,"folder"),tags_of(asset)};
+    auto& draft = data.metadata[data.selected];
+    const auto edit = [&](MetadataField& field, const std::string& current,
+                          const char* id, const char* label, const char* hint) {
+        // InputText owns a buffer while focused. Preserve it and the baseline
+        // until the field is idle, or the worker acknowledges exactly this value.
+        if ((!field.editing && field.original == field.value) || field.value == current)
+            field.original = field.value = current;
+        tint(muted,label);
+        entry(id,label,field.value,hint);
+        field.editing = ImGui::IsItemActive();
+    };
     const auto& name = text(asset,"name");
-    tint(muted,"이름");
-    entry("name","에셋 이름",draft.name,"에셋 이름");
-    tint(muted,"폴더");
-    entry("edit_folder","에셋 폴더",draft.folder,"마을/상점");
-    tint(muted,"태그");
-    entry("tags","태그",draft.tags,"태그를 쉼표로 구분해 주세요");
-    const auto tags = tags_from(draft.tags);
-    const bool dirty = trim(draft.name) != name || trim(draft.folder) != text(asset,"folder") || tags != list(asset,"tags");
-    if (button("save","저장",ready() && dirty && !trim(draft.name).empty(),true,false,0,Glyph::save))
-        send({{"action","edit"},{"asset",data.selected},{"name",trim(draft.name)},{"folder",trim(draft.folder)},
-              {"tags",tags},{"favorite",flag(asset,"favorite")}});
+    const auto& folder = text(asset,"folder");
+    const auto tags = tags_of(asset);
+    edit(draft.name,name,"name","이름","에셋 이름");
+    edit(draft.folder,folder,"edit_folder","폴더","마을/상점");
+    edit(draft.tags,tags,"tags","태그","태그를 쉼표로 구분해 주세요");
+
+    Json patch = Json::object();
+    if (draft.name.value != draft.name.original && trim(draft.name.value) != name)
+        patch["name"] = trim(draft.name.value);
+    if (draft.folder.value != draft.folder.original) {
+        auto normalized = trim(draft.folder.value);
+        std::ranges::replace(normalized,'\\','/');
+        const auto first = normalized.find_first_not_of('/');
+        normalized = first == normalized.npos ? "" : normalized.substr(first,normalized.find_last_not_of('/')-first+1);
+        if (normalized != folder) patch["folder"] = normalized;
+    }
+    if (draft.tags.value != draft.tags.original) {
+        const auto changed = tags_from(draft.tags.value);
+        if (changed != list(asset,"tags")) patch["tags"] = changed;
+    }
+
+    std::vector<std::pair<MetadataField*, std::string>> conflicts;
+    const auto check_field = [&](MetadataField& field, const char* key, const char* label, const std::string& current) {
+        if (patch.contains(key) && field.original != current) {
+            conflicts.emplace_back(&field,current);
+            wrap(std::string("외부에서 바뀐 ") + label + "  ·  " + (current.empty() ? "(비어 있음)" : current),amber);
+        }
+    };
+    check_field(draft.name,"name","이름",name);
+    check_field(draft.folder,"folder","폴더",folder);
+    check_field(draft.tags,"tags","태그",tags);
+    if (!conflicts.empty()) {
+        const bool keep = button("edit.keep","내 입력 유지",!pending);
+        next(145*s);
+        const bool use_latest = button("edit.latest","외부 변경 사용",!pending);
+        if (keep || use_latest) {
+            for (auto& [field, current] : conflicts) {
+                field->original = current;
+                if (use_latest) field->value = current;
+            }
+        }
+    }
+    const bool dirty = !patch.empty();
+    const bool can_save = ready() && dirty && conflicts.empty() && !trim(draft.name.value).empty();
+    if (button("save","저장",can_save,true,false,0,Glyph::save)) {
+        if (patch.contains("name")) draft.name.value = text(patch,"name");
+        if (patch.contains("folder")) draft.folder.value = text(patch,"folder");
+        if (patch.contains("tags")) draft.tags.value = tags_of(patch);
+        patch.update({{"action","edit"},{"asset",data.selected}});
+        send(std::move(patch));
+    }
     next(107*s);
     if (button("favorite","즐겨찾기",ready(),false,flag(asset,"favorite"))) favorite(asset);
     next(87*s);
-    if (button("cancel_edit","되돌리기",dirty)) draft.id.clear();
+    if (button("cancel_edit","되돌리기",dirty)) data.metadata.erase(data.selected);
 
     ImGui::SeparatorText("장면 배치 위치");
     ImGui::SetNextItemWidth(-1);
@@ -618,7 +667,8 @@ void Frame::quality(const Json& asset, const Json& version)
     next(129*s);
     check("review.repair","자동 복구",data.review_repair);
     if (data.review_visual) wrap("검사 시작 시 원화와 여러 방향의 모델 이미지를 ChatGPT에 보냅니다.",muted);
-    if (data.review_repair) wrap("개선된 결과는 새 버전으로 저장되며 기존 모델은 보존됩니다.",muted);
+    if (data.review_repair) wrap("로컬에서 원본을 보존하고 안전하게 고칠 수 있는 문제만 보정합니다.",muted);
+    wrap("검사 결과는 새 버전으로 저장합니다. 대기열에서 결과를 연 뒤 ‘등록 · 적용’을 눌러야 현재 버전이 바뀝니다.",muted);
     if (button("validate","검사 시작",ready() && !running(),true))
         send({{"action","validate"},{"asset",text(asset,"id")},{"version",text(version,"id")},
               {"visual",data.review_visual},{"repair",data.review_repair}});

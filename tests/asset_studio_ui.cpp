@@ -41,6 +41,7 @@ struct TestUi {
     Json snapshot = library();
     Json command;
     bool can_edit{true}, pending{}, legacy{};
+    bool request_dialog{}, dialog_present{}, dismiss_dialog{};
     ImVec2 size{1280,900};
     fs::path project = fs::path(MAHA_SOURCE_ROOT) / "tests/fixtures/assets";
 
@@ -63,10 +64,20 @@ struct TestUi {
         ImGui::SetNextWindowSize(size);
         ImGui::Begin("##ui_test",nullptr,ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
         if (legacy) ImGui::SmallButton("기존 작업창 · 툰 조명");
+        if (request_dialog) {
+            ImGui::OpenPopup("##editor_confirmation");
+            request_dialog = false;
+        }
         ui.draw(theme,nullptr,project,snapshot,can_edit,pending,[&](Json request) {
             require(command.is_null(),"duplicate submission");
             command = std::move(request);
         },preview);
+        dialog_present = ImGui::IsPopupOpen("##editor_confirmation");
+        if (ImGui::BeginPopupModal("##editor_confirmation")) {
+            ImGui::TextUnformatted("Confirm exit");
+            if (dismiss_dialog) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
         ImGui::End();
         ImGui::Render();
     }
@@ -116,6 +127,23 @@ struct TestUi {
         io.AddMouseButtonEvent(0,false);
         draw();
         require(matched,"drag source does not identify registered model");
+    }
+
+    void replace_text(const std::string& id, const char* input)
+    {
+        click(id);
+        auto& io = ImGui::GetIO();
+        for (bool down : {true, false}) {
+            io.AddKeyEvent(ImGuiMod_Ctrl, down);
+            io.AddKeyEvent(ImGuiKey_A, down);
+            draw();
+        }
+        for (bool down : {true, false}) {
+            io.AddKeyEvent(ImGuiKey_Backspace, down);
+            draw();
+        }
+        if (*input) io.AddInputCharactersUTF8(input);
+        draw();
     }
 };
 
@@ -268,6 +296,115 @@ void boundaries(TestUi& app)
     app.click("variation");
     require(app.ui.state()["tab"]=="library","untrusted project image reached a generation form");
 }
+
+void metadata_edits(TestUi& app)
+{
+    app.ui.reset();
+    app.snapshot = library();
+    app.snapshot["revision"] = 10u;
+    auto& fox = app.snapshot["assets"][1];
+    app.ui.apply({{"asset","fox"},{"detail","info"}});
+    app.replace_text("tags","local, blue");
+    fox["name"] = "Renamed by MCP";
+    fox["folder"] = "shared";
+    app.snapshot["revision"] = 11u;
+    app.click("favorite");
+    require(app.command == Json{{"op","asset_studio"},{"action","edit"},{"asset","fox"},{"revision",11u},
+                                {"favorite",false}},"favorite overwrote unrelated metadata");
+    fox["favorite"] = false;
+    app.snapshot["revision"] = 12u;
+    app.click("save");
+    require(app.command == Json{{"op","asset_studio"},{"action","edit"},{"asset","fox"},{"revision",12u},
+                                {"tags",{"local","blue"}}},"remote fields leaked into local patch");
+    fox["tags"] = {"local","blue"};
+    app.snapshot["revision"] = 13u;
+    app.draw();
+    require(!app.control("save").at("enabled").get<bool>(),"saved tags still marked dirty");
+
+    app.replace_text("name","Local name");
+    app.replace_text("edit_folder","local/fox");
+    fox["name"] = "MCP name";
+    app.snapshot["revision"] = 14u;
+    app.draw();
+    require(app.control("save").at("enabled")==false && !app.control("edit.latest").is_null(),
+            "same-field change was silently overwritten");
+    app.ui.apply({{"asset","stone"}});
+    app.draw();
+    app.ui.apply({{"asset","fox"}});
+    app.click("edit.latest");
+    app.click("save");
+    require(app.command.at("folder")=="local/fox" && !app.command.contains("name"),
+            "conflict resolution discarded independent changes");
+    fox["folder"] = "local/fox";
+    app.snapshot["revision"] = 15u;
+    app.draw();
+    app.replace_text("name","Keep my name");
+    fox["name"] = "Another change";
+    app.snapshot["revision"] = 16u;
+    app.click("edit.keep");
+    app.click("save");
+    require(app.command.at("name")=="Keep my name" && app.command.at("revision")==16u,
+            "local conflict resolution lost the user's text");
+}
+
+void version_actions(TestUi& app)
+{
+    app.ui.reset();
+    app.snapshot = library();
+    auto& older = app.snapshot["assets"][1]["versions"][0];
+    older.update({{"asset_id",""},{"stale",true}});
+    app.ui.apply({{"asset","fox"},{"version","older"},{"detail","info"}});
+    app.click("activate");
+    require(app.command.at("version")=="older" && app.control("place").at("enabled")==false,
+            "detached verified version cannot be registered again");
+    older["asset_id"] = "stale-uuid";
+    app.draw();
+    require(app.control("activate").at("enabled")==false,"stale binding reactivated");
+    older.update({{"asset_id",""},{"critical",true}});
+    app.draw();
+    require(app.control("activate").at("enabled")==false,"critical detached version reactivated");
+    older.update({{"critical",false},{"eligible",false}});
+    app.draw();
+    require(app.control("activate").at("enabled")==false,"failed candidate reactivated");
+
+    app.snapshot["queue"].push_back({{"id","review"},{"kind","validate"},{"status","done"},
+                                      {"asset","fox"},{"version","older"}});
+    app.ui.apply({{"tab","queue"}});
+    app.click("job.review");
+    require(app.ui.state()["version"]=="older" && app.ui.state()["detail"]=="quality",
+            "completed validation did not open its report");
+    app.click("variation");
+    app.replace_text("form.prompt","");
+    app.click("form.submit");
+    const auto& item = app.command.at("items").at(0);
+    require(item.at("prompt")=="" && item.at("version")=="older" && item.at("image")=="material.png",
+            "image-only variation restored a removed prompt");
+}
+
+void refresh_and_dialog(TestUi& app)
+{
+    app.ui.reset();
+    app.snapshot = library();
+    app.snapshot["running"] = true;
+    app.can_edit = false;
+    app.pending = true;
+    app.click("sync");
+    require(app.command.is_null(),"sync bypassed an outstanding request");
+    app.pending = false;
+    app.click("sync");
+    require(app.command.at("action")=="sync","running worker prevented status refresh");
+    app.click("sync");
+    require(app.command.is_null(),"rapid refresh launched another worker");
+    app.can_edit = true;
+    app.ui.apply({{"expanded",true}});
+    app.draw();
+    app.request_dialog = true;
+    app.draw();
+    app.draw();
+    require(app.dialog_present,"asset popup replaced the editor's close confirmation");
+    app.dismiss_dialog = true;
+    app.draw();
+}
 } // namespace
 
 int main()
@@ -282,6 +419,9 @@ int main()
         generation(app);
         styles(app);
         boundaries(app);
+        metadata_edits(app);
+        version_actions(app);
+        refresh_and_dialog(app);
         std::cout << "Asset library, version, placement, validation, generation, queue, style and layout checks passed\n";
         return 0;
     } catch (const std::exception& error) {

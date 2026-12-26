@@ -178,6 +178,9 @@ void Frame::send(Json message)
 {
     if (sent || pending) return;
     if (!message.contains("op")) message["op"] = "asset_studio";
+    // A second editor or MCP can change the same fields after the last snapshot.
+    if (text(message,"action") == "edit" && field(snapshot,"revision").is_number_unsigned())
+        message["revision"] = field(snapshot,"revision");
     sent = true;
     data.notice.clear();
     submit(std::move(message));
@@ -391,9 +394,12 @@ void Frame::navigation()
     }
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.f,right-ImGui::GetCursorScreenPos().x-tools));
     if (refresh) {
-        if (button("sync", "", !pending && !sent && !running(), false, false, 34*s, Glyph::reload))
+        const auto now = ImGui::GetTime();
+        if (button("sync", "", !pending && !sent && now >= data.next_sync, false, false, 34*s, Glyph::reload)) {
+            data.next_sync = now + 1;
             send({{"action","sync"}});
-        tip("라이브러리 새로고침");
+        }
+        tip(running() ? "생성 중에는 작업 상태만 새로고침합니다." : "라이브러리 새로고침");
         ImGui::SameLine();
     }
     if (button("expand", compact ? "" : popup ? "패널 보기" : "크게 보기", true, false, false,
@@ -456,7 +462,7 @@ void Frame::base()
     if (status) footer();
 
     if (data.show_image) {
-        ImGui::OpenPopup("이미지 보기###asset_image");
+        ImGui::OpenPopup("이미지 보기###asset_image", ImGuiPopupFlags_NoOpenOverExistingPopup);
         data.show_image = false;
     }
     if (ImGui::IsPopupOpen("이미지 보기###asset_image")) {
@@ -481,7 +487,9 @@ void Frame::render()
     ImGui::PushID("asset_studio");
     const bool short_dock = ImGui::GetContentRegionAvail().y < short_panel_height*s;
     constexpr auto title = "AI Asset Studio###asset_inspect";
-    if (data.expanded && !ImGui::IsPopupOpen(title)) ImGui::OpenPopup(title);
+    // The editor may have replaced this popup with its unsaved-work confirmation.
+    if (data.expanded && !ImGui::IsPopupOpen(title))
+        ImGui::OpenPopup(title, ImGuiPopupFlags_NoOpenOverExistingPopup);
     if (ImGui::IsPopupOpen(title)) {
         const auto* viewport = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Always, {.5f,.5f});

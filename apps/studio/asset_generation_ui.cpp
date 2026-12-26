@@ -194,9 +194,10 @@ void Frame::generation_form()
     tip(text(by_id(categories,form.category),"hint").c_str());
     if (width >= 300*s) ImGui::SameLine();
     Options presets;
-    const auto& base = form.version.empty() ? by_id(styles,text(snapshot,"active_style")) :
-        field(current_version(by_id(list(snapshot,"assets"),form.asset),form.version),"style");
-    presets.emplace_back("",std::string(form.version.empty() ? "프로젝트  ·  " : "원본  ·  ") + style_label(base));
+    const auto& original = field(current_version(by_id(list(snapshot,"assets"),form.asset),form.version),"style");
+    const bool inherit = !form.version.empty() && !original.empty();
+    const auto& base = inherit ? original : by_id(styles,text(snapshot,"active_style"));
+    presets.emplace_back("",std::string(inherit ? "원본  ·  " : "프로젝트  ·  ") + style_label(base));
     for (const auto& style : styles) presets.emplace_back(text(style,"id"),style_label(style));
     combo("form.style","스타일",form.style,presets);
     tip("선택한 스타일의 설정과 이미지가 각 시도에 함께 저장됩니다.");
@@ -333,6 +334,7 @@ void Frame::history_queue(bool side)
             const auto& version = match==versions.end() ? current_version(asset) : *match;
             const bool inspect = !version.is_null() && (done || (failed && match!=versions.end()));
             const bool style = text(job,"kind")=="style";
+            const bool validation = text(job,"kind")=="validate";
             const auto pos = ImGui::GetCursorScreenPos();
             const auto size = ImVec2(std::max(1.f,ImGui::GetContentRegionAvail().x),height);
             const auto right = pos.x+size.x;
@@ -352,6 +354,7 @@ void Frame::history_queue(bool side)
             const auto label = text(asset,"name").empty() ? job_title(job) : text(asset,"name");
             const auto info = category_label(snapshot,text(job,"category")) + "  ·  " + style_label(field(job,"style"));
             std::string state = job_state(status);
+            if (validation) state = "품질 검사  ·  " + state;
             if (number(job,"count",1) > 1)
                 state += std::format("   ·   시도 {}/{}",number(job,"attempt",1),number(job,"count"));
             const auto& stage = text(job,failed ? "error" : "stage");
@@ -372,7 +375,7 @@ void Frame::history_queue(bool side)
                     select(asset,version);
                     data.tab = "library";
                     data.inspect = true;
-                    data.detail = failed ? "quality" : "model";
+                    data.detail = failed || validation ? "quality" : "model";
                     data.search.clear();
                     data.category.clear();
                     data.folder.clear();
