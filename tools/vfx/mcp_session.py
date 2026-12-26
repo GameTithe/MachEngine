@@ -4,14 +4,14 @@ import sys
 
 from aetherfx import Client
 from aetherfx.jsonrpc import AetherError, TransportError
-from aetherfx.mcp_server import AetherMCPServer, MCP_TOOLS
+from aetherfx.mcp_server import AetherMCPServer
 import anyio
 from mcp import types
 
+from author_tools import TOOLS
 from effect import locked_data, profile
 from registry import MAX_EFFECT, encoded, number, parse, read
 
-TOOLS = set(MCP_TOOLS) - {"compare_reference", "export_effect"}
 COMPILE = {"inspect_graph", "inspect_node", "inspect_statistics", "evaluate_effect",
            "simulate", "render_preview", "render_frame", "save_effect"}
 
@@ -72,6 +72,9 @@ class AuthorSession(AetherMCPServer):
                     raise ValueError("A locked layer or a shared resource changed. Use undo, then review again.")
                 args = {"path": "candidate.json"}
             result = await super().call_tool(name, args)
+            if name in ("render_frame", "render_preview"):
+                # Codex prefers structured output over image content when both are present.
+                result.structured_content = None
             if name == "load_effect" and not result.is_error and self.locks:
                 self.pinned = locked_data(self.client.call("get_effect_json"), self.locks)
             if name == "render_preview" and not result.is_error and any(c.type == "image" for c in result.content):

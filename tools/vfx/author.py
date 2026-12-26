@@ -11,6 +11,7 @@ from uuid import uuid4
 from PIL import Image, ImageOps
 
 import effect
+from author_tools import TOOLS
 from registry import atomic_write, parse, read
 
 MCP = Path(__file__).resolve().with_name("mcp_session.py")
@@ -128,6 +129,9 @@ def config(folder):
         "startup_timeout_sec": 45,
         "tool_timeout_sec": 180,
         "required": True,
+        # exec cannot display approval prompts. Only permit this temporary server's curated tools.
+        "enabled_tools": TOOLS,
+        "default_tools_approval_mode": "approve",
     }
     for key, value in values.items():
         flags.extend(["-c", f"mcp_servers.aetherfx.{key}=" + json.dumps(value, ensure_ascii=False)])
@@ -154,6 +158,7 @@ def generate(work, direction, reference=None, data=None, *, parent=None, locked=
             raise RuntimeError("codex login으로 ChatGPT에 로그인하세요.")
         cmd = [*cli, "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
                "--json", "--sandbox", "read-only", "--disable", "shell_tool", "--disable", "image_generation",
+               "--disable", "view_image", "--disable", "multi_agent", "--disable", "apps", "--disable", "plugins",
                "-c", "forced_login_method='chatgpt'", "-c", "web_search='disabled'", *config(folder)]
         if reference:
             (folder / "reference.png").write_bytes(reference)

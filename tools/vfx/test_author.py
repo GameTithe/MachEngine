@@ -31,7 +31,10 @@ class AuthorTests(unittest.TestCase):
             self.assertNotIn(direction, " ".join(map(str, cmd)))
             self.assertIn("--ignore-user-config", cmd)
             self.assertIn("read-only", cmd)
-            self.assertIn("shell_tool", cmd)
+            for feature in ("shell_tool", "view_image", "multi_agent", "apps", "plugins", "image_generation"):
+                self.assertEqual(cmd[cmd.index(feature) - 1], "--disable")
+            self.assertIn('mcp_servers.aetherfx.default_tools_approval_mode="approve"', cmd)
+            self.assertIn("mcp_servers.aetherfx.enabled_tools=" + json.dumps(author.TOOLS), cmd)
             self.assertIn("forced_login_method='chatgpt'", cmd)
             self.assertIn("mcp_servers.aetherfx.command", " ".join(map(str, cmd)))
             return subprocess.CompletedProcess(cmd, 0, b"", b"")
@@ -112,6 +115,7 @@ class IntegrationTests(unittest.TestCase):
             async with stdio_client(server) as streams, ClientSession(*streams) as session:
                 await session.initialize()
                 tools = {tool.name for tool in (await session.list_tools()).tools}
+                self.assertEqual(tools, set(author.TOOLS))
                 self.assertFalse({"export_effect", "analyze_reference", "compare_reference"} & tools)
 
                 async def call(name, expect_error=False, **args):
@@ -123,6 +127,7 @@ class IntegrationTests(unittest.TestCase):
                 await call("save_effect", True)
                 await call("set_control", id="hue", value=-110)
                 preview = await call("render_preview", out_dir="../other", video=True)
+                self.assertIsNone(preview.structured_content)
                 received = next(x for x in preview.content if x.type == "image")
                 self.assertEqual(base64.b64decode(received.data), (folder / "frames/contact_sheet.png").read_bytes())
                 if locked:
