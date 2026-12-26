@@ -533,7 +533,7 @@ void AssetUi::draw(Theme& theme, void* window, const fs::path& project, const Js
     asset_ui::Frame{*impl_, theme, window, project, snapshot, can_edit, pending, submit, preview, theme.scale, saved}.render();
 }
 
-Json AssetUi::state() const
+Json AssetUi::state(bool visible) const
 {
     const auto& d = *impl_;
     return {{"tab",d.tab}, {"asset",d.selected}, {"version",d.version}, {"detail",d.detail},
@@ -543,7 +543,7 @@ Json AssetUi::state() const
                      {"name",d.generate.name},{"prompt",d.generate.prompt},{"has_image",!d.generate.image.empty()},
                      {"source_asset",d.generate.asset},{"source_version",d.generate.version},{"variation",d.generate.variation},
                      {"visual",d.generate.visual},{"repair",d.generate.repair},{"style_id",d.generate.style}}},
-            {"style_id",d.style.id}, {"controls",d.controls}};
+            {"style_id",d.style.id}, {"controls",visible ? d.controls : Json::array()}};
 }
 
 void AssetUi::apply(const Json& args)

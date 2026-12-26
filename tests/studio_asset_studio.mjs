@@ -146,7 +146,16 @@ async function test(api) {
     assert.notEqual(rebound.versions[0].key,record.key);
     assert(!rebound.versions[0].stale);
     assert.deepEqual(readFileSync(join(project,"project.maha.json")),manifest);
-    assert.equal((await state()).renderer.errors,0);
+    const visible = await until(s=>s.asset_studio.ui.controls.some(c=>c.id==="asset_studio.place"));
+    assert(visible.panels.character.visible);
+    await navigate({tab:"library",expanded:false});
+    await until(s=>!s.busy);
+    await act({op:"panel",panel:"character",visible:false});
+    const hidden = await until(s=>!s.panels.character.visible);
+    assert.deepEqual(hidden.asset_studio.ui.controls,[]);
+    assert(!hidden.controls.some(c=>c.id.startsWith("asset_studio.")));
+    assert.equal(hidden.asset_studio.ui.asset,first.id);
+    assert.equal(hidden.renderer.errors,0);
     console.log("Asset Studio native workflow passed",workspace);
 }
 

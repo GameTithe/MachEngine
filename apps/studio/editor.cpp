@@ -743,6 +743,7 @@ Json Editor::state() const
         panels[p.id] = {{"label", p.label}, {"open", p.open}, {"visible", p.visible && p.open},
                         {"focused", p.focused}, {"bounds", {p.pos.x, p.pos.y, p.size.x, p.size.y}}};
     }
+    const bool asset_ui_visible = !advanced_assets_ && panels.at("character").at("visible").get<bool>();
     auto scene = draft().scene;
     for (auto& e : scene.at("entities")) {
         e["name"] = entity_name(e);
@@ -762,7 +763,7 @@ Json Editor::state() const
         {"preset", project.at("preset").at("id")}, {"revision", revision()}, {"edit_revision", edit_revision_},
         {"context", context()}, {"selected", selected().empty() ? Json(nullptr) : Json(selected())},
         {"panels", panels}, {"controls", controls_}, {"scene", std::move(scene)},
-        {"asset_studio", {{"library",asset_client_.state()},{"ui",asset_ui_.state()},
+        {"asset_studio", {{"library",asset_client_.state()},{"ui",asset_ui_.state(asset_ui_visible)},
                           {"preview",compositor_.preview().state()},{"advanced",advanced_assets_},
                           {"refreshing",asset_refresh_.valid()}}},
         {"viewport", viewport_.state(true)}, {"camera", view_state_.at("camera")}, {"tool", tool_},
