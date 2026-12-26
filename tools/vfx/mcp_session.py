@@ -16,6 +16,9 @@ COMPILE = {"inspect_graph", "inspect_node", "inspect_statistics", "evaluate_effe
            "simulate", "render_preview", "render_frame", "save_effect"}
 
 
+PREVIEW = {"ground_plane": False, "grid": False, "background": [0, 0, 0, 1]}
+
+
 class AuthorSession(AetherMCPServer):
     reviewed = None
 
@@ -41,6 +44,11 @@ class AuthorSession(AetherMCPServer):
         try:
             if name not in TOOLS:
                 raise ValueError("Use only the listed AetherFX authoring tools.")
+            # Report only allowlisted tool names, never prompts or tool arguments.
+            try:
+                Path("activity.txt").write_text(name, encoding="ascii")
+            except OSError:
+                pass
             args.pop("effect_id", None)
             args.pop("fixed_dt", None)
             if name == "create_effect":
@@ -60,11 +68,11 @@ class AuthorSession(AetherMCPServer):
                     raise ValueError("Use a time in [0, 120].")
                 args = {k: args[k] for k in ("time", "camera") if k in args}
                 if name == "render_frame":
-                    args.update(path="frame.png", width=480, height=300)
+                    args.update(path="frame.png", width=480, height=300, settings=PREVIEW)
             elif name == "render_preview":
                 timeline = self.client.call("get_timeline")
                 args = dict(fps=min(60, 24 / timeline["wall_duration"]), width=288, height=180,
-                            contact_sheet=True, out_dir="frames", video=False)
+                            contact_sheet=True, out_dir="frames", video=False, settings=PREVIEW)
             elif name == "save_effect":
                 if self.reviewed != doc:
                     raise ValueError("Run render_preview and check the current graph before saving.")
