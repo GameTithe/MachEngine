@@ -437,6 +437,18 @@ void generated_art(TestUi& app)
     app.click("art.previous");
     app.click("art.retry");
     require(app.command.at("job")=="blade","shared input image retried an unrelated job");
+    queue[1]["artifacts"][1]["generated_at"]="2026-12-26T02:00:00.001+00:00";
+    queue[0]["artifacts"].push_back({{"image","material.png"},{"stage","concept"},{"score",86},
+                                      {"generated_at","2026-12-26T02:00:00.002+00:00"}});
+    app.snapshot["revision"]=51;
+    app.draw();
+    app.click("art.latest");
+    require(app.ui.state()["displayed_art"]=="material.png","new retry hidden by older queue entry");
+    app.click("art.retry");
+    require(app.command.at("job")=="blade","reordered artwork lost retry owner");
+    app.click("art.previous");
+    require(app.ui.state()["displayed_art"]=="material-alternate.png","earlier bulk artwork hidden");
+    queue[0]["artifacts"].erase(2);
     queue[0]["asset"]="fox";
     app.snapshot["revision"]=6;
     app.ui.apply({{"asset","fox"},{"detail","model"}});
