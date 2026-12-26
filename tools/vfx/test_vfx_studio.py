@@ -1,6 +1,7 @@
 from pathlib import Path
 import sys
 import tempfile
+from threading import Event
 import time
 import tkinter as tk
 import unittest
@@ -68,6 +69,23 @@ class WorkbenchTests(unittest.TestCase):
         self.assertIn("새 요청", progress.label["text"])
         self.assertNotIn("%", progress.label["text"])
         progress.finish(True)
+
+    def test_missing_revision_does_not_stop_a_running_job(self):
+        ui = self.ui
+        release = Event()
+        results = []
+        ui.start("렌더", lambda report: release.wait(5), results.append)
+        try:
+            with patch.object(ui, "error") as error:
+                ui.select("20261227-120000-deadbeef")
+                error.assert_called_once()
+            ui.progress.refresh()
+            self.assertIn("렌더", ui.progress.label["text"])
+        finally:
+            release.set()
+        self.settle()
+        self.assertEqual(results, [True])
+        self.assertIn("완료", ui.progress.label["text"])
 
     def test_storyboard_preview_and_reopen(self):
         ui = self.ui
