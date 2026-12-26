@@ -35,6 +35,8 @@ export function modelContext(state: RecordValue, includeSource = false): RecordV
     const panels = object(state.panels) ? state.panels : {};
     const runtime = object(state.runtime) ? state.runtime : {};
     const history = object(state.history) ? state.history : {};
+    const studio = object(state.asset_studio) ? state.asset_studio : {};
+    const assetUI = object(studio.ui) ? studio.ui : {};
     const summary = entities.filter(item => item !== selection).map(item => {
         const parts = object(item.components) ? item.components : {};
         const mesh = object(parts.mesh_renderer) ? parts.mesh_renderer : {};
@@ -62,6 +64,14 @@ export function modelContext(state: RecordValue, includeSource = false): RecordV
             roots: rows(modules.roots).map(root => root.id), presets: rows(modules.presets).map(preset => preset.id),
         },
         assets: rows(state.assets).map(asset => pick(asset, ["asset_id", "key", "source", "stale", "reason", "style"])),
+        asset_studio: {
+            library: pick(studio.library, ["revision","running","paused","active_style","jobs","assets","pending"]),
+            ui: {
+                ...pick(assetUI, ["tab","detail","asset","version","compare_version","category","expanded"]),
+                form: pick(assetUI.form, ["category","count","bulk","has_image","style_id","repair","visual"]),
+            },
+            preview: pick(studio.preview, ["mode","style","loaded","loading","triangles","joints","zoom","autorotate"]),
+        },
         script_draft_changed: typeof state.script_draft === "string",
         script_draft: includeSource && typeof state.script_draft === "string" ? state.script_draft : undefined,
         script: includeSource ? pick(state.script, ["id", "origin", "callback", "types", "rules", "max_bytes", "source"])

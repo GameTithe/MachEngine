@@ -2,7 +2,7 @@ import { parseArgs } from "node:util";
 import { AgentError } from "../agent/protocol.ts";
 import { ask, failure } from "./assistant.ts";
 import { editor, utf8 } from "./client.ts";
-import { checkedAction, guard } from "./commands.ts";
+import { checkedAction, checkedLibrary, guard } from "./commands.ts";
 
 async function stdin() {
     let bytes = 0;
@@ -21,7 +21,7 @@ async function stdin() {
 
 function options() {
     const usage = new AgentError("E_ARGUMENT",
-        "Expected --pipe ID state|commands|screenshot|action|ask [--revision N --context ID]");
+        "Expected --pipe ID state|commands|asset_library|screenshot|action|ask [--revision N --context ID]");
     try {
         const { values, positionals } = parseArgs({
             options: { pipe: { type: "string" }, revision: { type: "string" }, context: { type: "string" } },
@@ -47,15 +47,16 @@ async function run() {
     if (op === "ask") {
         return ask(studio, { prompt: (await stdin()).trim(), expected, signal: stop.signal });
     }
-    if (op === "action") {
-        const input = await stdin();
+    if (op === "action" || op === "asset_library") {
+        const input = op === "asset_library" && process.stdin.isTTY ? "{}" : await stdin();
         let data: unknown;
         try {
-            data = JSON.parse(input);
+            data = op === "asset_library" && !input.trim() ? {} : JSON.parse(input);
         } catch {
             throw new AgentError("E_ARGUMENT", "Expected a JSON action on stdin");
         }
-        const result = await studio({ op, ...checkedAction(data) }, stop.signal);
+        const result = op === "asset_library" ? await studio({ ...checkedLibrary(data), op }, stop.signal)
+            : await studio({ op, ...checkedAction(data) }, stop.signal);
         return { ok: true, result };
     }
     if (op === "state" || op === "commands" || op === "screenshot") {

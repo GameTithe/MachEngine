@@ -10,7 +10,7 @@ from uuid import UUID
 from PIL import Image
 
 
-def generate(prompt, reference, *, storyboard=False):
+def generate(prompt, reference, *, style_images=(), storyboard=False):
     # Exclude the open project and relative PATH entries from executable lookup.
     paths = [Path(item) for item in os.get_exec_path() if Path(item).is_absolute()]
     names = ("codex.exe", "codex.cmd") if os.name == "nt" else ("codex",)
@@ -36,7 +36,12 @@ def generate(prompt, reference, *, storyboard=False):
         if reference:
             source = Path(tmp) / "reference.png"
             shutil.copyfile(reference, source)
-            cmd += ["--image", "reference.png"]
+            # The CLI accepts relative attachments but the image tool requires absolute paths.
+            cmd += ["--image", str(source.resolve())]
+        for index, image in enumerate(style_images):
+            name = f"style-{index}.png"
+            shutil.copyfile(image, Path(tmp) / name)
+            cmd += ["--image", str((Path(tmp) / name).resolve())]
         subject = ("a single PNG storyboard against a consistent dark background, no text" if storyboard
                    else "a PNG game asset reference, isolated on transparent background, no text")
         instruction = (f"Use the built-in image generation tool exactly once. Generate {subject}. "

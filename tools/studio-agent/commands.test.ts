@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkedAction, checkedProposal, guard, proposalSchema, scriptProposalSchema } from "./commands.ts";
+import { checkedAction, checkedLibrary, checkedProposal, guard, proposalSchema, scriptProposalSchema } from "./commands.ts";
 
 const entity = "00000000-0000-0000-0000-000000000110";
 const other = "00000000-0000-0000-0000-000000000111";
@@ -10,6 +10,46 @@ const state = {
 };
 const action = (command: unknown) => ({ ...guard(state), command });
 const scene = (field: string, value: unknown) => ({ op: "scene", entity, field, value });
+
+test("asset actions allow project inputs and keep provider calls out of chat proposals", () => {
+    const item = {category:"prop",image:"assets/참조.png",count:2};
+    const enqueue = {op:"asset_studio",action:"enqueue",items:[item],start:false};
+    assert.deepEqual(checkedAction(action(enqueue)), action(enqueue));
+    for (const data of [{count:0},{count:1.5},{count:100},{image:"../x.png"},{image:"D:/a.png"},
+        {image:"https://example.com/a.png"},{image:"//host/a.jpg"},{provider:"api"}]) {
+        assert.throws(()=>checkedAction(action({...enqueue,items:[{...item,...data}]})),{code:"E_ARGUMENT"});
+    }
+    for (const command of [enqueue,{op:"asset_studio",action:"run"},
+        {op:"asset_studio",action:"preview_style",category:"prop",prompt:"사과"}]) {
+        assert.throws(()=>checkedProposal({command},state),{code:"E_PROTOCOL"});
+    }
+    for (const command of [{op:"asset_studio",action:"navigate",tab:"library"},
+        {op:"asset_studio",action:"preview",options:{mode:"uv"}}]) {
+        assert.deepEqual(checkedProposal({command},state),command);
+    }
+    const command = {op:"scene",field:"create_asset",value:{asset_id:entity,translation:[0,0,0]}};
+    assert.deepEqual(checkedProposal({command},{...state,assets:[{asset_id:entity,stale:false}]}),command);
+    assert.throws(()=>checkedProposal({command},{...state,assets:[{asset_id:entity,stale:true}]}),{code:"E_ARGUMENT"});
+});
+
+test("library navigation clears filters and validates preview controls before dispatch", () => {
+    const filters = { search: "", category: "", folder: "", favorites: false };
+    assert.deepEqual(checkedLibrary(filters), filters);
+    const navigate = { op: "asset_studio", action: "navigate", ...filters };
+    assert.deepEqual(checkedAction(action(navigate)), action(navigate));
+    assert.throws(() => checkedLibrary({ category: "unsupported" }), { code: "E_ARGUMENT" });
+    assert.throws(() => checkedAction(action({ op: "asset_studio", action: "activate", asset: "", version: "" })),
+        { code: "E_ARGUMENT" });
+    const preview = (options: unknown) => action({ op: "asset_studio", action: "preview", options });
+    for (const options of [
+        { yaw: 360, pitch: -90, light: -360, pan: [-2, 2], zoom: .2, exposure: 0 },
+        { yaw: -360, pitch: 90, light: 360, pan: [2, -2], zoom: 8, exposure: 3 },
+    ]) assert.deepEqual(checkedAction(preview(options)), preview(options));
+    for (const options of [
+        { yaw: 361 }, { pitch: -90.1 }, { light: -361 }, { zoom: .19 }, { exposure: 3.01 },
+        { pan: [2.1, 0] }, { pan: [0, -2.1] }, { pan: [0] }, { yaw: NaN }, { light: Infinity },
+    ]) assert.throws(() => checkedAction(preview(options)), { code: "E_ARGUMENT" });
+});
 
 test("the command allowlist covers authoring, selection, viewport, modules and session controls", () => {
     const valid = [

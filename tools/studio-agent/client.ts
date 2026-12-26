@@ -4,7 +4,8 @@ import { guard, type Action } from "./commands.ts";
 
 const maxRequest = 64 * 1024;
 const maxReply = 32 * 1024 * 1024;
-export type Request = { op: "state" | "commands" | "screenshot" } | { op: "job"; id: string } | ({ op: "action" } & Action);
+export type Request = { op: "state" | "commands" | "screenshot" } | { op: "job"; id: string }
+    | ({ op: "asset_library" } & RecordValue) | ({ op: "action" } & Action);
 export type Studio = (request: Request, signal?: AbortSignal) => Promise<RecordValue>;
 
 export function pipeName(id: string | undefined): string {
@@ -37,6 +38,8 @@ function reply(bytes: Buffer, request: Request): RecordValue {
     if (op === "state" || op === "action") guard(result);
     if (op === "action" && result.status !== "accepted" && result.status !== "succeeded") throw invalid;
     if (op === "commands" && !Array.isArray(result.commands)) throw invalid;
+    if (op === "asset_library" && (!Array.isArray(result.assets) || !Array.isArray(result.queue)
+        || !Array.isArray(result.styles) || !Number.isSafeInteger(result.revision))) throw invalid;
     if (op === "job" && (result.id !== request.id || typeof result.status !== "string" ||
         !["running", "cancelling", "cancelled", "failed", "succeeded"].includes(result.status) ||
         typeof result.cancellable !== "boolean" || (result.status !== "running" && result.cancellable))) throw invalid;

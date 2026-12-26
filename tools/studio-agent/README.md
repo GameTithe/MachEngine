@@ -19,9 +19,9 @@ $state = (node $cli state | ConvertFrom-Json).result
 } | ConvertTo-Json -Compress | node $cli action
 ```
 
-편집 명령에는 프로젝트 revision과 해당 세션의 선택·도구·초안 등이 반영된 context가 모두 필요하다. 장면과 프로필 편집은 메모리 초안을 바꾼다. `save`로 저장하며 `play`도 저장 후 시작한다. `refresh`는 수정하지 않은 프로젝트에서 사용한다. 보낸 뒤 연결이 끊기면 실행 여부가 불확실하므로 새 `state`를 확인한다. `accepted` 응답은 `state.job`에서 완료 여부를 확인한다.
+편집 명령에는 프로젝트 revision과 해당 세션의 선택·도구·초안 등이 반영된 context가 모두 필요하다. 장면과 프로필 편집은 메모리 초안을 바꾼다. `save`로 저장하며 `play`도 저장 후 시작한다. `refresh`는 수정하지 않은 프로젝트에서 사용한다. 보낸 뒤 연결이 끊기면 실행 여부가 불확실하므로 새 `state`를 확인한다. `accepted` 응답에 `job`이 있으면 `state.job`에서, `asset_request`가 있으면 `state.asset_studio.library.request`와 `asset_library`에서 진행 상황을 확인한다.
 
-`state`, `commands`, `screenshot`, `action`은 모델 호출 없이 동작한다. `screenshot`은 `result.mimeType`과 `result.data`에 PNG와 base64 데이터를 반환한다. 저장 경로를 받지 않는다. 각 명령은 로컬 Windows 파이프에 UTF-8 JSON 한 줄을 보내고 응답 한 줄을 읽는다. 요청은 64 KiB, 응답은 32 MiB까지 처리한다. 실패는 종료 코드 1과 `{"ok":false,"error":{"code":"...","message":"..."}}`로 돌려준다.
+`state`, `commands`, `asset_library`, `screenshot`은 모델을 호출하지 않는다. `action`으로 생성 작업 실행, 스타일 시안 생성, 시각 검증을 요청하면 로그인된 ChatGPT 계정의 사용량을 소모하며 프롬프트·참조 이미지 또는 검사 이미지가 전송될 수 있다. `screenshot`은 `result.mimeType`과 `result.data`에 PNG와 base64 데이터를 반환한다. 저장 경로를 받지 않는다. 각 명령은 로컬 Windows 파이프에 UTF-8 JSON 한 줄을 보내고 응답 한 줄을 읽는다. 요청은 64 KiB, 응답은 32 MiB까지 처리한다. 실패는 종료 코드 1과 `{"ok":false,"error":{"code":"...","message":"..."}}`로 돌려준다.
 
 재생 중이거나 일시 정지한 게임에서 `quick_save`로 현재 진행 상태를 저장하고 `quick_load`로 불러온다. 경로와 슬롯 인자는 받지 않는다. `state.runtime.save`에 작업 단계, 진행 여부, 형식과 저장 시점의 틱, 마이그레이션 및 백업 사용 여부, 오류가 표시된다. 슬롯 작업 중에는 다음 요청을 보내기 전에 `busy`가 해제되고 `phase`가 바뀌었는지 확인한다. 장면과 프로필은 `save`로 저장한다.
 
@@ -38,6 +38,34 @@ $state = (node $cli state | ConvertFrom-Json).result
 한 번에 한 가지 편집 또는 질문을 요청한다. 요청문은 표준 입력으로 받는다. 버전 인자를 둘 다 주면 모델을 호출하기 전에도 현재 상태와 비교한다. 모델에는 질문과 장면·패널·컨트롤·모듈·진단 등 선택한 상태 항목을 전송한다. 프로젝트에 민감한 내용이 있는지 먼저 확인한다. 스크린샷과 파이프 ID는 전송하지 않는다. 입력은 최대 4,096자, 모델에 보내는 상태는 256 KiB까지다.
 
 질문은 `answered`와 `answer`를 반환한다. 명령은 구조와 대상 ID를 검사하고 첫 조회의 버전으로 편집기에 보낸다. 기존 장면 객체를 수정하는 자연어 요청은 선택된 한 객체에만 적용할 수 있다. 사용량은 `result.provider.usage`로 확인한다. 모델 호출 뒤 실패한 경우 확인된 사용량은 `provider`에 남긴다.
+
+## AI 에셋 스튜디오
+
+네이티브 패널 ID는 `character`다. `state.asset_studio`에서 현재 탭, 선택 모델과 버전, 생성 입력, 검사 상태, 미리보기와 요청 상태를 읽는다. 최초 등록 모델 검색은 패널을 열거나 `asset_studio.sync`를 실행할 때 시작한다. 파일 목록은 `asset_library`로 따로 읽는다.
+
+```powershell
+$state = (node $cli state | ConvertFrom-Json).result
+@{
+    expected_revision = $state.revision
+    expected_context = $state.context
+    command = @{ op = 'asset_studio'; action = 'navigate'; tab = 'library'; expanded = $true }
+} | ConvertTo-Json -Compress | node $cli action
+'{"category":"prop","limit":10,"offset":0}' | node $cli asset_library
+```
+
+| 작업 | `asset_studio`의 `action` |
+| --- | --- |
+| 라이브러리 | `sync`, `edit`, `activate`, `validate` |
+| 화면 | `navigate`로 탭·검색·선택·상세 화면 설정, `preview`의 `options`로 시점·모드·조명 변경 |
+| 대기열 | `enqueue`, `run`, `pause`, `remove`, `retry` |
+| 스타일 | `select_style`, `save_style`, `preview_style` |
+
+- 버전의 `stale`이 참이면 배치할 수 없다. `reimport`가 참이면 장면 저장 후 `asset_reimport`에 기존 `asset_id`와 `expected_key`를 보낸다. 비동기 결과의 `job`이 끝난 뒤 `asset_library`에서 버전을 다시 읽는다. 확대 패널은 다른 편집을 차단하므로 이때는 `state.busy` 대신 해당 작업의 `status`로 완료를 판단한다.
+- `asset_library`는 `asset`, `job`, `search`, `category`, `folder`, `favorites`, `offset`, `limit`을 받는다. 한 페이지에 최대 100개씩 에셋과 큐를 반환한다. 프로젝트 라이브러리 ID와 버전 ID는 32자리 문자열이고, 장면에 배치할 `asset_id`는 등록된 AssetDB UUID다.
+- `enqueue`는 `items`에 카테고리와 프롬프트 또는 프로젝트 상대 이미지 경로, 시도 횟수 `count` 등을 지정한다. `start:false`로 넣으면 대기 상태로 저장한다. 실행 시에는 이미지 생성과 GPT 시각 검증에 ChatGPT 사용량이 발생한다. 외부 전송에 대한 사용자의 지시를 확인한 뒤 실행한다. 기존 GLB의 `validate`에 `visual:false`를 주면 로컬 검사만 수행한다. 검사는 버전을 추가하고 기본 버전을 유지한다. 사용자가 결과를 선택할 때 `activate`로 기본 버전을 바꾼다.
+- 작업 접수(`request.status=accepted`) 직후 프로세스가 종료되면 `failed`와 함께 복구 상태가 표시된다. `pending=false`와 `running=false`를 확인한 뒤 `asset_library`에서 원래 작업 ID를 조회한다. `paused=true`로 복구된 대기열은 새 요청을 만들지 말고 `run`으로 재개한다. 정상 종료(`finished`)에서도 `result.failed`와 후보별 품질을 확인한다.
+- 긴 작업은 요청을 접수한 뒤 추가 편집을 허용한다. `library.pending`은 요청 접수 중, `library.running`은 백그라운드 실행 중을 의미한다. `asset_request`는 요청 ID이며 개별 작업은 `request.result.jobs`로 얻는다. 상태 변경이 잦은 대기열은 최신 라이브러리 `revision`을 명령에 추가해 이전 목록 기준의 변경을 거부할 수 있다.
+- 장면 배치는 `{"op":"scene","field":"create_asset","value":{"asset_id":"<등록 UUID>","translation":[0,0,0]}}`을 사용한다. 장면 초안에서 실행 취소할 수 있다.
 
 ## 프리팹과 에셋
 
@@ -85,9 +113,10 @@ if ($LASTEXITCODE -eq 0) {
 | `studio_state` | 장면, 선택, UI와 작업 상태 조회 |
 | `studio_commands` | 네이티브 명령 목록 조회 |
 | `studio_screenshot` | 편집기 PNG를 이미지 블록으로 반환 |
+| `studio_asset_library` | 후보와 품질 기록, 스타일, 작업 큐 검색 |
 | `studio_action` | `action`과 동일한 버전 두 개와 명령 한 개를 검사하고 전송 |
 
-명령 구조는 `tools/list`에 포함된다. MCP 연결은 자체적으로 모델을 호출하지 않는다. 연결한 클라이언트가 프로젝트 데이터와 편집 화면을 읽고 편집 명령을 실행할 수 있으므로 신뢰하는 클라이언트만 연결한다.
+명령 구조는 `tools/list`에 포함된다. MCP 조회에는 모델 호출이 없다. 생성과 시각 검증을 지시하는 명령은 CLI와 같은 계정과 참조 자료를 사용한다. 연결한 클라이언트가 프로젝트 데이터와 편집 화면을 읽고 편집 명령을 실행할 수 있으므로 신뢰하는 클라이언트만 연결한다.
 
 ## 검증
 

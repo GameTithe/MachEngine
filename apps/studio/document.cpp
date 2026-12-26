@@ -149,8 +149,10 @@ void Draft::change(const fs::path& root, const modules::Catalog& catalog, const 
             throw ValidationError("E_ARGUMENT", "/value", "모델 에셋과 위치를 확인하세요.");
         const auto asset_id = value.at("asset_id").get<std::string>();
         const auto assets = commands::list_assets(root).at("assets");
-        if (std::ranges::none_of(assets, [&](const Json& asset) { return asset.at("asset_id") == asset_id; }))
-            throw ValidationError("E_ASSET_STALE", "/value/asset_id", "프로젝트에 등록된 에셋이 아닙니다.");
+        if (std::ranges::none_of(assets, [&](const Json& asset) {
+                return asset.at("asset_id") == asset_id && !asset.value("stale", false);
+            }))
+            throw ValidationError("E_ASSET_STALE", "/value/asset_id", "등록 상태를 확인하고 에셋을 다시 가져오세요.");
         const auto id = kernel::Uuid::generate().str();
         const Json transform{{"translation", value.at("translation")}, {"rotation", {0,0,0,1}}, {"scale", {1,1,1}}};
         const Json mesh{{"asset_id", asset_id}, {"color", {1,1,1,1}}};

@@ -456,7 +456,9 @@ void Editor::statusbar()
         ImGui::Dummy({11*s,16*s});
         ImGui::SameLine();
         std::string status;
-        if (busy()) {
+        if (asset_refresh_.valid()) {
+            status = "에셋 목록 갱신 중";
+        } else if (busy()) {
             const auto sec = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started_).count();
             status = std::format("{}   ·   {}   {}초", job_.at("op").get<std::string>(), job_.at("detail").get<std::string>(), sec);
         } else if (error) status = events_.back().at("code").get<std::string>() + "  " + events_.back().at("message").get<std::string>();
@@ -615,7 +617,7 @@ void Editor::draw()
         startup();
         dialog();
         if (local_) {
-            try { apply(*local_); }
+            try { apply(*local_, true); }
             catch (const std::exception& e) { fail(e); }
             local_.reset();
         }
@@ -663,13 +665,21 @@ void Editor::draw()
     dialog();
     if (popup()) game_ = {};
     if (local_) {
-        try { apply(*local_); }
+        try { apply(*local_, true); }
         catch (const std::exception& e) { fail(e); }
         local_.reset();
     }
     viewport_.sync(selected(), tool_, can_edit() && !popup(), edit_view_visible_);
     view_state_ = viewport_.state();
-    modifying_ = modifying_ || !view_state_.at("drag_axis").is_null() || !view_state_.at("preview").is_null() || popup();
+    modifying_ = modifying_ || !view_state_.at("drag_axis").is_null() || !view_state_.at("preview").is_null();
+    // An expanded asset browser is a persistent workspace. Its own guarded
+    // commands remain usable, while modal dialogs and text edits keep priority.
+    const auto& popups = ImGui::GetCurrentContext()->OpenPopupStack;
+    const auto* modal = popups.empty() ? nullptr : popups.back().Window;
+    asset_popup_idle_ = !modifying_ && !ImGui::IsAnyItemActive() && !ImGui::GetIO().WantTextInput && modal &&
+        (std::string_view(modal->Name) == "AI Asset Studio###asset_inspect" ||
+         std::string_view(modal->Name) == "##asset_preview");
+    modifying_ = modifying_ || popup();
     auto signature = view_state_.at("camera").dump() + view_state_.at("bounds").dump() + filter_ +
         (modifying_ ? "1" : "0");
     for (const auto& p : panels_) signature += std::format("{}{}{}{}{}{}{}", p.open,p.visible,p.focused,p.pos.x,p.pos.y,p.size.x,p.size.y);

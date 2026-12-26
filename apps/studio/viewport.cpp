@@ -605,6 +605,20 @@ Json Viewport::state(bool inspect_picks) const
         {"drag_axis", drag ? Json(names[drag->axis]) : Json(nullptr)}, {"preview", std::move(preview)}};
 }
 
+std::optional<Json> Viewport::ground_position(ImVec2 cursor) const
+{
+    const auto& view = impl_->view;
+    if (!view.inside(cursor)) return std::nullopt;
+    const auto pixel = cursor - view.origin;
+    const auto ray = camera::view_ray(view.camera.sample, {pixel.x, pixel.y});
+    if (!ray || std::abs(ray->unit_direction.z) < 1e-6) return std::nullopt;
+    const auto t = -ray->origin_m.z / ray->unit_direction.z;
+    if (t < near_m || t > far_m) return std::nullopt;
+    const auto p = ray->origin_m + ray->unit_direction * t;
+    const auto grid_value = [this](double x) { return snap ? std::round(x * 2.0) / 2.0 : x; };
+    return Json::array({grid_value(p.x), grid_value(p.y), 0.0});
+}
+
 ViewportEvent Viewport::draw(ImTextureID texture, ImVec2 size, std::string_view selected,
                              std::string_view tool, bool editable)
 {

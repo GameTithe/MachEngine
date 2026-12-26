@@ -5,7 +5,7 @@
 #define NOMINMAX
 #endif
 #include "style.hpp"
-#include "character_python.hpp"
+#include "asset_process.hpp"
 #include "engine/commands/prefab.hpp"
 #include <imgui_stdlib.h>
 #include <algorithm>
@@ -92,38 +92,6 @@ std::string lower(std::string str)
     return str;
 }
 
-std::wstring environment(const wchar_t* name)
-{
-    const auto size = GetEnvironmentVariableW(name, nullptr, 0);
-    if (!size) return {};
-    std::wstring value(size, L'\0');
-    const auto length = GetEnvironmentVariableW(name, value.data(), size);
-    if (length >= size) return {};
-    value.resize(length);
-    return value;
-}
-
-std::wstring quote_argument(std::wstring_view value)
-{
-    std::wstring result{L"\""};
-    std::size_t slashes{};
-    for (const auto ch : value) {
-        if (ch == L'\\') {
-            ++slashes;
-        } else if (ch == L'"') {
-            result.append(slashes * 2 + 1, L'\\');
-            result += ch;
-            slashes = 0;
-        } else {
-            result.append(slashes, L'\\');
-            result += ch;
-            slashes = 0;
-        }
-    }
-    result.append(slashes * 2, L'\\');
-    result += L'"';
-    return result;
-}
 }
 
 void Editor::scene()
@@ -202,6 +170,17 @@ void Editor::scene()
     if (size.x < 8 || size.y < 8) return;
     auto p = ImGui::GetCursorScreenPos();
     const auto result = viewport_.draw(compositor_.texture(),size,selected(),tool_,can_edit() && !popup());
+    if (can_edit() && ImGui::BeginDragDropTarget()) {
+        if (const auto* drop = ImGui::AcceptDragDropPayload(AssetUi::drag_type, ImGuiDragDropFlags_AcceptBeforeDelivery)) {
+            const auto pos = viewport_.ground_position(ImGui::GetMousePos());
+            if (!pos) ImGui::SetTooltip("바닥이 보이는 위치로 옮겨 주세요.");
+            if (pos && drop->IsDelivery() && drop->DataSize == 37) {
+                const std::string uuid(static_cast<const char*>(drop->Data), 36);
+                submit({{"op","scene"},{"field","create_asset"},{"value",{{"asset_id",uuid},{"translation",*pos}}}});
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
     // A queued Play action can change the session after ImGui has already requested this frame's edit image.
     edit_view_visible_ = true;
     record("scene.viewport","장면 뷰포트",true,{},tool_,"viewport");
@@ -826,6 +805,16 @@ void Editor::vfx_panel()
 
 void Editor::character_panel()
 {
+    asset_client_.open();
+    if (ImGui::SmallButton(advanced_assets_ ? "AI 에셋 스튜디오로 돌아가기" : "기존 작업창 · 툰 조명"))
+        advanced_assets_ = !advanced_assets_;
+    record("character.advanced", "기존 작업창 · 툰 조명", true, {}, advanced_assets_, "toggle");
+    if (!advanced_assets_) {
+        asset_ui_.draw(theme_, window_, document_.root, asset_client_.snapshot(), can_edit(), asset_client_.pending(),
+            [this](Json action) { submit(std::move(action)); }, compositor_.preview(), !dirty_);
+        for (const auto& control : asset_ui_.controls()) controls_.push_back(control);
+        return;
+    }
     const auto source = fs::u8path(MAHA_SOURCE_ROOT);
     const auto job = source / "out" / "character-jobs" /
         fs::u8path(document_.saved.at("project_id").get<std::string>());

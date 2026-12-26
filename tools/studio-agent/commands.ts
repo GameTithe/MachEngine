@@ -85,8 +85,15 @@ const source = nullable({
 });
 const scene = literals("scene");
 const profile = literals("profile");
-const panel = literals("hierarchy", "inspector", "assets", "console", "history", "modules", "assistant", "scene", "script", "vfx");
+const panel = literals("hierarchy", "inspector", "assets", "console", "history", "modules", "assistant", "scene", "script", "character", "vfx");
+const assetStudio = literals("asset_studio");
+const assetTab = literals("library", "generate", "queue", "styles");
+const assetMode = literals("lit", "wireframe", "normal", "texture", "uv", "skeleton");
+const assetView = literals("front", "back", "left", "right", "top", "bottom", "reset");
 const commands = [
+    shape({ action: literals("navigate"), op: assetStudio, tab: assetTab }),
+    shape({ action: literals("preview"), op: assetStudio, options: oneOf(shape({ mode: assetMode }), shape({ view: assetView })) }),
+    shape({ field: literals("create_asset"), op: scene, value: shape({asset_id: entity, translation: vector(3)}) }),
     shape({ field: literals("create"), op: scene, value: vector(3) }),
     shape({ field: literals("duplicate"), op: scene, entity }),
     shape({ field: literals("delete"), op: scene, entity, value: {
@@ -119,9 +126,81 @@ const context: Field = {
     accepts: value => typeof value === "string" && /^[!-~]{1,256}$/.test(value),
 };
 
+// Only direct, guarded MCP/CLI requests can schedule generation and send reference
+// art. The chat proposal schema below contains navigation and placement only.
+function options(required: Record<string, Field>, extra: Record<string, Field>): Field {
+    const all = { ...required, ...extra };
+    const schema = shape(all).schema;
+    const keys = Object.keys(required);
+    return {
+        schema: { ...schema, required: keys },
+        accepts: value => object(value) && keys.every(k => Object.hasOwn(value, k))
+            && Object.entries(value).every(([k, v]) => Object.hasOwn(all, k) && all[k].accepts(v)),
+    };
+}
+function arrayOf(item: Field, minItems: number, maxItems: number): Field {
+    return {
+        schema: { type: "array", minItems, maxItems, items: item.schema },
+        accepts: value => Array.isArray(value) && value.length >= minItems && value.length <= maxItems
+            && value.every(item.accepts),
+    };
+}
+function integer(minimum: number, maximum: number): Field {
+    return { schema: { type: "integer", minimum, maximum },
+        accepts: v => revision(v) && v >= minimum && v <= maximum };
+}
+const assetId: Field = { schema: { type: "string", pattern: "^[0-9a-f]{32}$" },
+    accepts: v => typeof v === "string" && /^[0-9a-f]{32}$/.test(v) };
+const category = literals("character", "creature", "prop", "vehicle", "weapon", "environment");
+const image: Field = {
+    schema: { ...text(2048).schema, description: "Project-relative PNG, JPEG or WebP file using forward slashes." },
+    accepts: v => typeof v === "string" && text(2048).accepts(v) && !v.startsWith("/")
+        && !/[\\:]/.test(v) && !v.split("/").includes("..") && /\.(png|jpe?g|webp)$/i.test(v),
+};
+const style = options({ id: text(64) }, {
+    name: text(160), version: integer(1, 1e9), art: text(160), proportions: text(160), material: text(160),
+    palette: text(160), detail: text(160), description: text(1600), images: arrayOf(image,0,3),
+});
+const item = options({ category }, {
+    prompt: text(4000), image, count: integer(1,99), name: text(120), asset: assetId, version: assetId,
+    style_id: text(64), variation: flag, visual: flag, repair: flag,
+});
+const clearable = (field: Field) => oneOf(literals(""), field);
+const filters = {
+    category: clearable(category), search: clearable(text(1024)), folder: clearable(text(180)), favorites: flag,
+};
+const libraryQuery = options({}, {
+    asset: assetId, job: assetId, ...filters,
+    offset: integer(0,1e9), limit: integer(1,100),
+});
+export const librarySchema = libraryQuery.schema;
+export function checkedLibrary(input: unknown): RecordValue {
+    if (!libraryQuery.accepts(input)) throw new AgentError("E_ARGUMENT", "Invalid asset_library filters");
+    return input as RecordValue;
+}
+const asset = (name: string, required: Record<string, Field> = {}, optional: Record<string, Field> = {}) =>
+    options({ op: assetStudio, action: literals(name), ...required }, { revision: integer(0,1e9), ...optional });
+const assetActions = [
+    asset("sync"), asset("pause"), asset("run"),
+    asset("navigate", {}, {tab: assetTab, asset: assetId, version: assetId,
+        compare_version: assetId, detail: literals("model","compare","history","quality","info"),
+        expanded: flag, ...filters, sort: literals("newest","name","score")}),
+    asset("preview", {options: shape({mode: assetMode, view: assetView, zoom: range(.2,8), yaw: range(-360,360),
+        pitch: range(-90,90), pan: vector(2,range(-2,2)), autorotate: flag, exposure: range(0,3),
+        light: range(-360,360), fullscreen: flag,
+        background: literals("dark","light","blue"), style: literals("toon","pbr")}, true)}),
+    asset("edit", {asset: assetId}, {name: text(120), favorite: flag, folder: oneOf(literals(""),text(180)),
+        tags: arrayOf(text(48),0,32)}),
+    asset("enqueue", {items: arrayOf(item,1,100)}, {start: flag}),
+    asset("remove", {job: assetId}), asset("retry", {job: assetId}, {start: flag}),
+    asset("activate", {asset: assetId, version: assetId}),
+    asset("validate", {asset: assetId, version: assetId}, {visual: flag, repair: flag}),
+    asset("select_style", {style_id: text(64)}), asset("save_style", {style}, {duplicate: flag, activate: flag}),
+    asset("preview_style", {prompt: text(4000), category}, {style}),
+];
 const action = shape({
     expected_revision: { schema: { type: "integer", minimum: 0 }, accepts: revision },
-    expected_context: context, command: oneOf(...commands, camera(true),
+    expected_context: context, command: oneOf(...commands, ...assetActions, camera(true),
         shape({ op: script, expected_sha256: digest, source }),
         shape({ op: profile, damage }), shape({ op: profile, preset }), shape({ op: profile, preset, damage })),
 });
@@ -185,7 +264,11 @@ export function checkedProposal(value: unknown, state: RecordValue, allowScript 
     }
     if (command.op === "answer" || command.op === "reject") return command;
     checkedAction({ ...guard(state), command });
-    if ((command.op === "prefab" || (command.op === "scene" && command.field !== "create"))
+    if (command.op === "scene" && command.field === "create_asset" && (!Array.isArray(state.assets)
+        || !state.assets.some(a => object(a) && object(command.value) && a.asset_id === command.value.asset_id && !a.stale))) {
+        throw new AgentError("E_ARGUMENT", "Select a registered model in this project");
+    }
+    if ((command.op === "prefab" || (command.op === "scene" && !["create","create_asset"].includes(String(command.field))))
         && (!state.selected || command.entity !== state.selected)) {
         throw new AgentError("E_SELECTION", "Select the object to edit first");
     }

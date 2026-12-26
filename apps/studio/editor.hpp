@@ -1,6 +1,8 @@
 #pragma once
 
 #include "bridge.hpp"
+#include "asset_client.hpp"
+#include "asset_ui.hpp"
 #include "compositor.hpp"
 #include "document.hpp"
 #include "play_session.hpp"
@@ -78,7 +80,7 @@ private:
         {"console", "콘솔###console", "콘솔"},
         {"history", "히스토리###history", "히스토리"},
         {"script", "Luau###script", "Luau"},
-        {"character", "3D 모델###character", "3D 모델 생성"},
+        {"character", "AI 에셋###character", "AI 에셋 스튜디오"},
         {"vfx", "이펙트###vfx", "이펙트 제작"},
         {"assistant", "AI 어시스턴트###assistant", "AI 어시스턴트"},
     }};
@@ -89,6 +91,11 @@ private:
         std::string preset() const;
     } new_choices_;
     std::string name_edit_, editing_id_, drag_id_, new_error_, asset_id_, character_asset_id_;
+    AssetClient asset_client_;
+    AssetUi asset_ui_;
+    bool advanced_assets_{}, sync_assets_{}, asset_popup_idle_{};
+    std::future<Json> asset_refresh_;
+    fs::path refresh_root_;
     void* character_process_{};
     void* vfx_process_{};
     std::string vfx_status_;
@@ -126,7 +133,7 @@ private:
     void touch() { ++serial_; }
     std::string context() const;
     std::uint64_t revision() const { return document_.base.revision; }
-    bool busy() const { return work_.valid() || play_.persisting(); }
+    bool busy() const { return work_.valid() || play_.persisting() || asset_refresh_.valid(); }
     bool can_edit() const { return !busy() && !play_.active() && !closing_ && !script_changed_; }
     bool can_configure() const;
     bool unsaved() const { return dirty_ || script_changed_; }
@@ -151,7 +158,7 @@ private:
     void poll_assistant();
     void start_play();
     void scan_projects();
-    void apply(const Json& command);
+    void apply(const Json& command, bool local = false);
     void submit(Json command);
     void submit_edit(std::string field, Json value);
     Json dispatch(const Json& message);

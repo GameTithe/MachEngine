@@ -314,20 +314,35 @@ def make(args):
 
 
 def publish(args):
-    data = (args.job/"model.glb").read_bytes()
+    return publish_model(args.job/"model.glb", args.project, args.assetcook)
+
+
+def publish_model(source, project, assetcook, *, receipt=False):
+    data = source.read_bytes()
     document = check_glb(data)
-    project = args.project.resolve(strict=True)
+    project = project.resolve(strict=True)
     settings = json.loads((project/"project.maha.json").read_text(encoding="utf-8-sig"))
     # Immutable source names keep the prior successful import usable on failure.
-    dest = project/"assets"/"generated"/(hashlib.sha256(data).hexdigest()+".glb")
-    if not dest.resolve().is_relative_to(project):
-        raise ValueError("Invalid project asset path")
+    key = hashlib.sha256(data).hexdigest()
+    for attempt in range(1000):
+        suffix = f"-restored-{attempt}" if attempt else ""
+        dest = project/"assets"/"generated"/(key+suffix+".glb")
+        if not dest.resolve().is_relative_to(project):
+            raise ValueError("Invalid project asset path")
+        if not dest.exists() or (dest.is_file() and dest.stat().st_size == len(data) and dest.read_bytes() == data):
+            break
+        # A user may have reimported an edited source under its original UUID.
+        # Restoring a cached version must not overwrite the edited file.
+        if not receipt:
+            raise ValueError("Asset content differs")
+    else:
+        raise ValueError("No available restoration path")
     dest.parent.mkdir(parents=True, exist_ok=True)
     if not dest.exists():
         write(dest, data)
     if dest.read_bytes() != data:
         raise ValueError("Asset content differs")
-    cmd = [args.assetcook, "cook", "--project", project,
+    cmd = [assetcook, "cook", "--project", project,
            "--source", dest.relative_to(project).as_posix()]
     # Windows cache records use slash-separated paths even for native sources.
     # Preserve the registered UUID when cooking a previously published GLB.
@@ -347,6 +362,12 @@ def publish(args):
         if not variants.exists():
             save(variants, toon_settings(document))
         cmd.extend(["--style", "toon", "--variants", variants.relative_to(project).as_posix()])
+    if receipt:
+        result = subprocess.run(cmd, capture_output=True, timeout=180,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if result.returncode:
+            raise RuntimeError("assetcook 등록 실패 · " + (result.stderr or result.stdout).decode("utf8", "replace")[-350:])
+        return json.loads(result.stdout)["result"]
     subprocess.run(cmd, check=True)
 
 

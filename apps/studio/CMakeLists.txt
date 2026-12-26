@@ -21,15 +21,19 @@ add_subdirectory("${PROJECT_SOURCE_DIR}/engine/save" "${CMAKE_CURRENT_BINARY_DIR
 add_library(studio_play STATIC play_session.cpp)
 target_link_libraries(studio_play PUBLIC maha_commands maha_save_slot user32)
 
-add_library(studio_compositor STATIC compositor.cpp)
+add_library(studio_compositor STATIC compositor.cpp model_preview.cpp preview_assets.cpp preview_dx12.cpp)
+FetchContent_GetProperties(maha_cgltf SOURCE_DIR preview_cgltf)
+target_include_directories(studio_compositor SYSTEM PRIVATE "${preview_cgltf}")
+target_compile_options(studio_compositor PRIVATE /utf-8)
 target_compile_definitions(studio_compositor PRIVATE MAHA_DEVELOPMENT_OVERLAY)
 target_link_libraries(studio_compositor PUBLIC studio_imgui MahaModule_maha_drender_ddx12
-    PRIVATE windowscodecs ole32 crypt32)
+    PRIVATE windowscodecs ole32 crypt32 d3dcompiler nlohmann_json::nlohmann_json maha_asset_import)
 
-add_library(studio_editor STATIC document.cpp project_sections.cpp bridge.cpp editor.cpp ui.cpp panels.cpp setup.cpp)
+add_library(studio_editor STATIC document.cpp project_sections.cpp bridge.cpp editor.cpp ui.cpp panels.cpp setup.cpp
+    asset_ui.cpp asset_library_ui.cpp asset_generation_ui.cpp asset_client.cpp)
 target_compile_options(studio_editor PRIVATE /utf-8)
 target_compile_definitions(studio_editor PUBLIC "MAHA_SOURCE_ROOT=\"${PROJECT_SOURCE_DIR}\"")
-target_link_libraries(studio_editor PUBLIC studio_viewport studio_play studio_compositor advapi32)
+target_link_libraries(studio_editor PUBLIC studio_viewport studio_play studio_compositor advapi32 comdlg32)
 
 add_executable(MachStudio WIN32 main.cpp)
 target_compile_options(MachStudio PRIVATE /utf-8)
@@ -44,6 +48,15 @@ if(TARGET assetcook)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(asset_studio_ui_tests "${PROJECT_SOURCE_DIR}/tests/asset_studio_ui.cpp")
+    target_compile_options(asset_studio_ui_tests PRIVATE /utf-8)
+    target_link_libraries(asset_studio_ui_tests PRIVATE studio_editor shell32 dwmapi)
+    add_test(NAME studio_asset_studio_ui COMMAND asset_studio_ui_tests)
+    add_executable(model_preview_tests "${PROJECT_SOURCE_DIR}/tests/model_preview.cpp")
+    target_link_libraries(model_preview_tests PRIVATE studio_compositor nlohmann_json::nlohmann_json)
+    target_compile_definitions(model_preview_tests PRIVATE MAHA_DEVELOPMENT_OVERLAY)
+    add_test(NAME studio_model_preview_dx12 COMMAND model_preview_tests "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(studio_model_preview_dx12 PROPERTIES RUN_SERIAL TRUE TIMEOUT 180)
     add_executable(studio_save_tests "${PROJECT_SOURCE_DIR}/tests/studio_save.cpp")
     target_link_libraries(studio_save_tests PRIVATE maha_save_slot)
     add_test(NAME studio_save COMMAND studio_save_tests)
@@ -56,6 +69,19 @@ if(BUILD_TESTING)
     set_tests_properties(studio_setup studio_contributed_settings PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/out")
     if(MAHA_NODE_COMMAND)
+        # The development-only worker uses the user's MachAI virtual environment.
+        set(asset_python "$ENV{MAHA_CHARACTER_PYTHON}")
+        if(NOT asset_python)
+            set(asset_python "$ENV{USERPROFILE}/MachAI/.venv/Scripts/python.exe")
+        endif()
+        if(EXISTS "${asset_python}")
+            add_test(NAME studio_asset_studio COMMAND "${MAHA_NODE_COMMAND}" "${PROJECT_SOURCE_DIR}/tests/studio_asset_studio.mjs"
+                "$<TARGET_FILE:MachStudio>" "$<TARGET_FILE:maha>")
+            add_test(NAME studio_asset_worker COMMAND "${asset_python}" -X utf8 -m unittest discover
+                -s "${PROJECT_SOURCE_DIR}/tools/character" -p "test_asset*.py")
+            set_tests_properties(studio_asset_studio studio_asset_worker PROPERTIES RUN_SERIAL TRUE
+                TIMEOUT 420 WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/out")
+        endif()
         add_test(NAME studio_native COMMAND "${MAHA_NODE_COMMAND}" "${PROJECT_SOURCE_DIR}/tests/studio_native.mjs"
             "$<TARGET_FILE:MachStudio>" "$<TARGET_FILE:maha>")
         add_test(NAME studio_parity COMMAND "${MAHA_NODE_COMMAND}" "${PROJECT_SOURCE_DIR}/tests/studio_parity.mjs"

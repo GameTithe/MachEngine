@@ -84,7 +84,8 @@ Json command_list()
     Json list = Json::array();
     for (const auto& [op, detail] : std::initializer_list<std::pair<const char*, const char*>>{
         {"select", "Select entity UUID or null"}, {"focus", "Frame an entity UUID in the Scene view"},
-        {"scene", "Edit an entity field. translation/scale XYZ, rotation XYZW, color RGBA, name, parent UUID or null, delete true. create takes XYZ only. duplicate copies a visual mesh."},
+        {"scene", "Edit an entity field. translation/scale XYZ, rotation XYZW, color RGBA, name, parent UUID or null, delete true. create takes XYZ. create_asset takes {asset_id,translation}. duplicate copies a visual mesh."},
+        {"asset_studio", "Navigate the character panel, preview a model, sync, edit, enqueue, run, pause, remove, retry, validate, activate, save_style, select_style or preview_style. Read asset_library for state, queue and versions."},
         {"script", "Validate and replace the active combat Luau source on a clean stopped project. Supply expected_sha256 and source or null to reset."},
         {"asset_settings", "Show or hide import settings by asset_id and visible"},
         {"asset_reimport", "Reimport asset_id with expected_key. Optional project-relative source and variants, style and target"},
@@ -106,7 +107,7 @@ Json command_list()
         {"build", "Build and verify the current configuration"}, {"refresh", "Read the saved project when clean"}})
         list.push_back({{"op", op}, {"description", detail}});
     return {{"commands", list}, {"guards", {"expected_context", "expected_revision"}},
-            {"queries", {"state", "commands", "job", "screenshot"}}};
+            {"queries", {"state", "commands", "job", "screenshot", "asset_library"}}};
 }
 
 void validate_shape(const Json& command)
@@ -146,6 +147,8 @@ void validate_shape(const Json& command)
     } else if (op == "asset_settings") {
         exact({"asset_id","visible"});
         require(command.at("visible").is_boolean());
+    } else if (op == "asset_studio") {
+        AssetClient::validate(command);
     } else if (op == "asset_reimport") {
         require(command.at("asset_id").is_string() && command.at("expected_key").is_string());
         for (const auto& [key, value] : command.items()) {
@@ -337,7 +340,10 @@ void Editor::install(Document next)
     auto parameters = modules::module_parameters(catalog_, next.current.project, next.current.activation_order);
     const bool dirty = next.dirty();
     load_view(next, next.current);
-    if (document_.root != next.root) {
+    if (document_.root != next.root || document_.saved.at("project_id") != next.saved.at("project_id")) {
+        asset_client_.reset(next.root, next.saved.at("project_id").get<std::string>());
+        asset_ui_.reset();
+        advanced_assets_ = sync_assets_ = false;
         if (vfx_process_) CloseHandle(static_cast<HANDLE>(vfx_process_));
         vfx_process_ = nullptr;
         vfx_status_.clear();
@@ -349,8 +355,11 @@ void Editor::install(Document next)
         answer_.clear();
         provider_ = nullptr;
         assistant_error_.clear();
+    } else if (document_.saved.at("assets") != next.saved.at("assets")) {
+        asset_client_.invalidate();
     }
     document_ = std::move(next);
+    asset_client_.reconcile(document_.saved.at("assets"));
     asset_options_ = nullptr;
     dirty_ = dirty;
     script_text_ = std::move(script);
@@ -522,7 +531,7 @@ void Editor::request_close()
     play_.stop();
 }
 
-void Editor::apply(const Json& command)
+void Editor::apply(const Json& command, bool local)
 {
     validate_shape(command);
     const auto op = command.at("op").get<std::string>();
@@ -533,7 +542,22 @@ void Editor::apply(const Json& command)
     } else if (document_.root.empty() && op != "cancel_job") {
         reject("E_PROJECT", "Create or open a project first");
     }
-    if (op == "cancel_job") {
+    if (op == "asset_studio") {
+        const auto action = command.at("action").get<std::string>();
+        if (action == "navigate" || action == "preview") {
+            if (action == "navigate") asset_ui_.apply(command);
+            else compositor_.preview().apply(command.at("options"));
+            advanced_assets_ = false;
+            panel("character").open = true;
+            focus_panel_ = "character";
+            asset_client_.open();
+        } else {
+            if (action != "pause" && action != "sync" && !can_edit())
+                reject("E_BUSY", "게임을 멈추고 편집 작업을 마친 후 시도하세요.");
+            asset_client_.request(command, local);
+            if (action == "sync") sync_assets_ = true;
+        }
+    } else if (op == "cancel_job") {
         if (job_.value("id", "") != command.at("id").get_ref<const std::string&>() || !work_control_ || !work_control_->cancel())
             reject("E_JOB_NOT_CANCELLABLE", "이미 반영 중이거나 취소할 수 없는 작업입니다.");
         if (gate_) {
@@ -736,6 +760,9 @@ Json Editor::state() const
         {"preset", project.at("preset").at("id")}, {"revision", revision()}, {"edit_revision", edit_revision_},
         {"context", context()}, {"selected", selected().empty() ? Json(nullptr) : Json(selected())},
         {"panels", panels}, {"controls", controls_}, {"scene", std::move(scene)},
+        {"asset_studio", {{"library",asset_client_.state()},{"ui",asset_ui_.state()},
+                          {"preview",compositor_.preview().state()},{"advanced",advanced_assets_},
+                          {"refreshing",asset_refresh_.valid()}}},
         {"viewport", viewport_.state(true)}, {"camera", view_state_.at("camera")}, {"tool", tool_},
         {"grid", viewport_.grid}, {"snap", viewport_.snap}, {"parameters", parameters_},
         {"modules", {{"bindings", project.at("bindings")}, {"roots", project.at("modules")},
@@ -755,6 +782,10 @@ Json Editor::dispatch(const Json& message)
     const auto op = message.at("op").get<std::string>();
     if (op == "state" && message.size() == 1) return state();
     if (op == "commands" && message.size() == 1) return command_list();
+    if (op == "asset_library") {
+        if (document_.root.empty()) reject("E_PROJECT", "Create or open a project first");
+        return asset_client_.query(message);
+    }
     if (op == "job" && message.size() == 2) {
         auto job = find_job(message.at("id").get<std::string>());
         if (job.is_null()) reject("E_JOB_NOT_FOUND", "No such job in this session");
@@ -775,7 +806,13 @@ Json Editor::dispatch(const Json& message)
     }
     if (message.at("expected_revision") != revision()) reject("E_STALE_REVISION", "Project revision changed");
     if (message.at("expected_context") != context()) reject("E_STALE_CONTEXT", "Editor state changed");
-    if (modifying_ || close_requested_ || closing_) reject("E_BUSY", "Finish the current interaction first");
+    const bool in_assets = asset_popup_idle_ && command.is_object() &&
+        (command.value("op","") == "asset_studio" ||
+         (command.value("op","") == "asset_reimport" && command.size() == 3) ||
+         (command.value("op","") == "scene" &&
+          command.value("field","") == "create_asset"));
+    if ((modifying_ && !in_assets) || close_requested_ || closing_)
+        reject("E_BUSY", "Finish the current interaction first");
     const auto was_busy = busy();
     apply(message.at("command"));
     const auto accepted = busy() && !was_busy;
@@ -783,6 +820,10 @@ Json Editor::dispatch(const Json& message)
                 {"edit_revision", edit_revision_}, {"dirty", dirty_},
                 {"selected", selected().empty() ? Json(nullptr) : Json(selected())}};
     if (accepted) result["job"] = job_.at("id");
+    if (command.at("op") == "asset_studio" && command.at("action") != "navigate" && command.at("action") != "preview") {
+        result["status"] = "accepted";
+        result["asset_request"] = asset_client_.state().at("request").at("id");
+    }
     return result;
 }
 
@@ -827,6 +868,31 @@ void Editor::poll_assistant()
 void Editor::update(bool minimized)
 {
     poll_work();
+    if (asset_client_.poll()) {
+        // Listing cooked files takes an exclusive project lease. Only rescan
+        // for changed bindings and keep it serialized with document operations.
+        const bool changed = asset_client_.reconcile(document_.saved.at("assets"));
+        if (changed && !asset_client_.snapshot().at("running").get<bool>()) sync_assets_ = true;
+        touch();
+    }
+    if (asset_refresh_.valid() && asset_refresh_.wait_for(0s) == std::future_status::ready) {
+        try {
+            auto assets = asset_refresh_.get();
+            if (refresh_root_ == document_.root && !busy() && document_.saved.at("assets") != assets) {
+                document_.saved["assets"] = std::move(assets);
+                asset_client_.reconcile(document_.saved.at("assets"));
+                touch();
+            } else if (busy()) sync_assets_ = true;
+        } catch (const std::exception& e) { if (refresh_root_ == document_.root) fail(e); }
+    }
+    if (sync_assets_ && !busy() && !play_.active() && !document_.root.empty() &&
+        !asset_client_.pending() && !asset_client_.snapshot().at("running").get<bool>()) {
+        sync_assets_ = false;
+        refresh_root_ = document_.root;
+        asset_refresh_ = std::async(std::launch::async, [root = refresh_root_] {
+            return commands::list_assets(root).at("assets");
+        });
+    }
     poll_assistant();
     play_.update(game_.x, game_.y, minimized ? 0 : game_.width, minimized ? 0 : game_.height);
     poll_reload();
