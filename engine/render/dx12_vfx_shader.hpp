@@ -5,10 +5,21 @@
 namespace maha::render {
 
 inline constexpr std::string_view vfx_shader = R"hlsl(
+struct LocalLight {
+    float3 position;
+    float radius;
+    float3 radiance;
+    float pad;
+    float3 direction;
+    float cone_cos;
+};
 cbuffer Camera : register(b0) {
     row_major float4x4 world_to_clip;
     row_major float4x4 clip_to_world;
     float3 eye;
+    uint light_count;
+    float4 sun;
+    LocalLight lights[8];
 };
 cbuffer Material : register(b1) {
     uint blend_mode;
@@ -21,6 +32,7 @@ cbuffer Material : register(b1) {
     float erosion;
     float3 rim;
     float fresnel_power;
+    uint lit;
 };
 Texture2D<float4> sprite : register(t0);
 Texture2D<float4> noise_tex : register(t1);
@@ -66,14 +78,75 @@ float value_noise(float2 uv) {
                 lerp(hash(p + float2(0, 1)), hash(p + 1), f.x), f.y);
 }
 
+float3 surface_position(float2 pixel, float depth) {
+    uint w, h;
+    opaque_depth.GetDimensions(w, h);
+    float2 ndc = (pixel / float2(w, h)) * float2(2, -2) + float2(-1, 1);
+    float4 surface = mul(float4(ndc, depth, 1), clip_to_world);
+    return surface.xyz / max(abs(surface.w), 1e-8);
+}
+
 float surface_fade(Fragment p) {
     float d = opaque_depth.Load(int3(int2(p.clip.xy), 0));
     if (d >= 1) return 1;
-    uint w, h;
-    opaque_depth.GetDimensions(w, h);
-    float2 ndc = (p.clip.xy / float2(w, h)) * float2(2, -2) + float2(-1, 1);
-    float4 surface = mul(float4(ndc, d, 1), clip_to_world);
-    return saturate(length(surface.xyz / max(abs(surface.w), 1e-8) - p.world) / fade_distance);
+    return saturate(length(surface_position(p.clip.xy, d) - p.world) / fade_distance);
+}
+
+float3 unit(float3 value) {
+    return value * rsqrt(max(1e-16, dot(value, value)));
+}
+
+float diffuse(float ndl, bool puff) {
+    return puff ? saturate((ndl + 0.35) / 1.35) + 0.35 * saturate(-ndl) : saturate(ndl);
+}
+
+float3 local_lighting(float3 world, float3 normal, bool puff) {
+    float3 result = 0;
+    [loop] for (uint i = 0; i < light_count; ++i) {
+        LocalLight light = lights[i];
+        float3 to_light = light.position - world;
+        float d2 = dot(to_light, to_light);
+        float r2 = light.radius * light.radius;
+        if (d2 >= r2) continue;
+        float3 l = unit(to_light);
+        float falloff = radial((d2 / r2) * (d2 / r2)) / (1 + d2);
+        if (light.cone_cos > -1) {
+            float inner = max(light.cone_cos + 1e-5, lerp(light.cone_cos, 1, 0.35));
+            falloff *= smoothstep(light.cone_cos, inner, dot(-l, unit(light.direction)));
+        }
+        result += light.radiance * (falloff * diffuse(dot(normal, l), puff));
+    }
+    return max(result, 0);
+}
+
+float4 screen_vertex(uint index : SV_VertexID) : SV_Position {
+    return float4(index == 2 ? 3 : -1, index == 1 ? -3 : 1, 0, 1);
+}
+
+// Depth reconstruction also works on primitive frames that have no normal buffer.
+float4 light_pixel(float4 clip : SV_Position) : SV_Target {
+    float d = opaque_depth.Load(int3(int2(clip.xy), 0));
+    float3 world = surface_position(clip.xy, d);
+    float3 normal = unit(cross(ddx(world), ddy(world)));
+    if (d >= 1) return 0;
+    if (dot(normal, eye - world) < 0) normal = -normal;
+    float3 irradiance = local_lighting(world, normal, false);
+    return float4(0.65 * irradiance / (8 + irradiance), 0);
+}
+
+float3 shade_particle(Fragment p, float2 disc, float3 rgb) {
+    float3 normal = unit(p.normal);
+    bool puff = dot(p.normal, p.normal) < 1e-8;
+    if (puff) {
+        float3 right = unit(float3(world_to_clip[0][0], world_to_clip[1][0], world_to_clip[2][0]));
+        float3 up = unit(float3(world_to_clip[0][1], world_to_clip[1][1], world_to_clip[2][1]));
+        float z = sqrt(saturate(1 - dot(disc, disc)));
+        normal = unit(right * disc.x - up * disc.y - cross(right, up) * z);
+    }
+    float3 shade = (puff ? 0.25 : 0.15) + local_lighting(p.world, normal, puff);
+    shade += sun.w * diffuse(dot(normal, unit(sun.xyz)), puff);
+    // Preserve highlights above the diffuse range in precombined emissive vertex colours.
+    return rgb + min(rgb, 1) * (shade - 1);
 }
 
 float4 vfx_pixel(Fragment p) : SV_Target {
@@ -82,6 +155,7 @@ float4 vfx_pixel(Fragment p) : SV_Target {
     float alpha = p.color.a;
     float mask = texel.a;
     float2 disc = 2 * p.uv - 1;
+    if (lit != 0) rgb = shade_particle(p, disc, rgb);
     if (shape == 1) mask *= radial(dot(disc, disc));
     if (shape == 2) {
         float d2 = disc.y * disc.y;

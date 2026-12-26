@@ -157,6 +157,36 @@ void check_depth(Dx12Renderer& renderer, bool mesh)
     scene.vfx.clear();
     checked(renderer.draw(scene, false));
     expect_rgb(pixel(renderer, prefix + "-reset"), covered, "stale VFX remained in the frame");
+    scene.vfx_lights.push_back({{0, 0, 0.2F}, 0.4F, {20, 0, 0}});
+    checked(renderer.draw(scene, false));
+    const auto lit = pixel(renderer, prefix + "-point");
+    require(lit[0] > covered[0] + 50 && lit[1] == covered[1], "point light did not illuminate the opaque surface");
+    auto& light = scene.vfx_lights.front();
+    light.radius = 0.2F;
+    checked(renderer.draw(scene, false));
+    expect_rgb(pixel(renderer, prefix + "-falloff"), covered, "point light outside its range changed the scene");
+    light.radius = 0.5F;
+    light.direction = {0, 0, -1};
+    light.cone_cos = 0.7F;
+    checked(renderer.draw(scene, false));
+    expect_rgb(pixel(renderer, prefix + "-spot"), covered, "spot facing away from the surface was visible");
+}
+
+void check_particle_lighting(Dx12Renderer& renderer)
+{
+    RenderSnapshot scene;
+    scene.vfx = {quad(0.5F, {1, 1, 1, 1})};
+    scene.vfx[0].lit = true;
+    scene.lighting.light_lux = 0;
+    checked(renderer.draw(scene, false));
+    expect_rgb(pixel(renderer, "ambient"), {64, 64, 64}, "missing billboard ambient");
+    scene.vfx_lights.push_back({{0, 0, 0.2F}, 1, {0, 0, 0.5F}});
+    checked(renderer.draw(scene, false));
+    const auto lit = pixel(renderer, "billboard");
+    require(lit[2] > 165 && lit[0] < 70, "lit billboard ignored nearby blue light");
+    scene.vfx[0].lit = false;
+    checked(renderer.draw(scene, false));
+    expect_rgb(pixel(renderer, "unlit"), {255, 255, 255}, "unlit sprite changed with lighting");
 }
 
 void check_rejection(Dx12Renderer& renderer)
@@ -185,6 +215,9 @@ void check_rejection(Dx12Renderer& renderer)
     bad = batch;
     bad.soft_distance = -1;
     rejected(bad);
+    scene.vfx_lights.resize(max_vfx_lights + 1);
+    rejected(batch);
+    scene.vfx_lights.clear();
     checked(renderer.resize(160, 144));
     scene.vfx = {batch};
     checked(renderer.draw(scene, false));
@@ -201,6 +234,7 @@ try {
     check_material(renderer);
     check_depth(renderer, false);
     check_depth(renderer, true);
+    check_particle_lighting(renderer);
     check_rejection(renderer);
     checked(renderer.wait_idle());
     const auto errors = renderer.validation_errors();

@@ -21,9 +21,21 @@ constexpr std::size_t max_texture_bytes = 512 * 1024 * 1024;
 constexpr auto depth_read = D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 constexpr auto rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
 
+struct Light {
+    std::array<float, 3> position;
+    float radius;
+    std::array<float, 3> radiance;
+    float pad{};
+    std::array<float, 3> direction;
+    float cone_cos;
+};
+
 struct Camera {
     std::array<float, 16> world_to_clip, clip_to_world;
-    std::array<float, 4> eye;
+    std::array<float, 3> eye;
+    unsigned light_count{};
+    std::array<float, 4> sun;
+    std::array<Light, max_vfx_lights> lights{};
 };
 
 struct Material {
@@ -31,9 +43,11 @@ struct Material {
     float fade_distance, beam_core, dissolve, erosion;
     std::array<float, 3> rim;
     float fresnel_power;
+    unsigned lit;
+    std::array<unsigned, 3> pad{};
 };
 
-static_assert(sizeof(Camera) == 36 * 4 && sizeof(Material) == 12 * 4);
+static_assert(sizeof(Camera) == (40 + 8 * 12) * 4 && sizeof(Material) == 16 * 4);
 static_assert(sizeof(RenderVfxVertex) == 56);
 
 struct Draw {
@@ -94,7 +108,20 @@ Plan plan_frame(const RenderSnapshot& snapshot)
     const auto& batches = snapshot.vfx;
     if (batches.size() > max_batches) fail("E_RENDER_VFX", "Too many effect batches in one frame");
     const auto& eye = snapshot.lighting.eye_m;
-    plan.camera.eye = {static_cast<float>(eye.x), static_cast<float>(eye.y), static_cast<float>(eye.z), 1};
+    plan.camera.eye = {static_cast<float>(eye.x), static_cast<float>(eye.y), static_cast<float>(eye.z)};
+    const auto& direction = snapshot.lighting.light_direction;
+    plan.camera.sun = {static_cast<float>(direction.x), static_cast<float>(direction.y),
+        static_cast<float>(direction.z), snapshot.lighting.light_lux};
+    if (!finite(plan.camera.sun) || snapshot.vfx_lights.size() > max_vfx_lights)
+        fail("E_RENDER_VFX", "Invalid effect lighting or too many local lights");
+    for (const auto& light : snapshot.vfx_lights) {
+        if (!finite(light.position) || !finite(light.radiance) || !finite(light.direction) ||
+            !std::isfinite(light.radius) || light.radius <= 0 ||
+            !std::isfinite(light.cone_cos) || light.cone_cos < -1 || light.cone_cos > 1)
+            fail("E_RENDER_VFX", "Invalid local effect light");
+        plan.camera.lights[plan.camera.light_count++] = {
+            light.position, light.radius, light.radiance, 0, light.direction, light.cone_cos};
+    }
     plan.camera.world_to_clip = float_matrix(snapshot.view_projection, "E_RENDER_VFX");
     const auto inverse = kernel::inverse(snapshot.view_projection);
     if (!inverse || !finite(plan.camera.eye)) fail("E_RENDER_VFX", "Effect camera is not invertible or finite");
@@ -124,7 +151,7 @@ Plan plan_frame(const RenderSnapshot& snapshot)
         const auto noise = plan.slot(batch.noise);
         materials.push_back({0, 0, sprite, noise,
             {static_cast<unsigned>(batch.blend), static_cast<unsigned>(batch.shape), sprite, noise,
-             batch.soft_distance, batch.beam_core, batch.dissolve, batch.erosion, batch.rim, batch.fresnel_power}});
+             batch.soft_distance, batch.beam_core, batch.dissolve, batch.erosion, batch.rim, batch.fresnel_power, batch.lit}});
         order_dependent |= batch.blend != RenderVfxBlend::additive;
     }
 
@@ -170,14 +197,14 @@ Plan plan_frame(const RenderSnapshot& snapshot)
 
 struct Dx12Vfx::Pipeline {
     ComPtr<ID3D12RootSignature> root;
-    ComPtr<ID3D12PipelineState> state;
+    ComPtr<ID3D12PipelineState> state, lighting;
     std::map<Texture, Resource> textures;
 
     Pipeline(ID3D12Device* device, DXGI_FORMAT target, double& compile_ms)
     {
         std::array<D3D12_ROOT_PARAMETER, 5> parameters{};
-        parameters[0].ParameterType = parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        parameters[0].Constants = {0, 0, sizeof(Camera) / 4};
+        parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+        parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         parameters[1].Constants = {1, 0, sizeof(Material) / 4};
         parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         std::array<D3D12_DESCRIPTOR_RANGE, 3> ranges{};
@@ -221,16 +248,23 @@ struct Dx12Vfx::Pipeline {
             D3D12_COLOR_WRITE_ENABLE_BLUE;
         check(device, device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&state)),
             "create effect graphics pipeline", "E_DX12_PSO");
+        const auto screen = compile(vfx_shader, "screen_vertex", "vs_5_1", compile_ms);
+        const auto spill = compile(vfx_shader, "light_pixel", "ps_5_1", compile_ms);
+        desc.InputLayout = {};
+        desc.VS = {screen->GetBufferPointer(), screen->GetBufferSize()};
+        desc.PS = {spill->GetBufferPointer(), spill->GetBufferSize()};
+        check(device, device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&lighting)),
+            "create local effect lighting pipeline", "E_DX12_PSO");
     }
 };
 
 struct Dx12Vfx::Work {
     ComPtr<ID3D12DescriptorHeap> srvs, dsv;
-    Resource vertices;
+    Resource vertices, camera;
     ID3D12Resource* depth{};
     std::vector<TextureUpload> textures;
     std::vector<Draw> draws;
-    Camera camera;
+    bool has_lights{};
     D3D12_VERTEX_BUFFER_VIEW view{};
     UINT stride{};
 
@@ -245,25 +279,28 @@ struct Dx12Vfx::Work {
 void Dx12Vfx::prepare(ID3D12Device* device, DXGI_FORMAT target, ID3D12Resource* depth,
                       const RenderSnapshot& snapshot, std::shared_ptr<Work>& slot, double& compile_ms)
 {
-    if (snapshot.vfx.empty()) {
+    if (snapshot.vfx.empty() && snapshot.vfx_lights.empty()) {
         slot.reset();
         if (pipeline_) pipeline_->textures.clear();
         return;
     }
     auto plan = plan_frame(snapshot);
-    if (plan.vertices.empty()) {
+    if (plan.vertices.empty() && !plan.camera.light_count) {
         slot.reset();
         return;
     }
     if (!pipeline_) pipeline_ = std::make_shared<Pipeline>(device, target, compile_ms);
     if (!slot) slot = std::make_shared<Work>();
     auto& work = *slot;
-    work.camera = plan.camera;
+    work.has_lights = plan.camera.light_count != 0;
+    upload_bytes(device, work.camera, std::as_bytes(std::span{&plan.camera, 1}));
     work.depth = depth;
     work.draws = std::move(plan.draws);
-    upload_bytes(device, work.vertices, std::as_bytes(std::span{plan.vertices}));
-    work.view = {work.vertices->GetGPUVirtualAddress(), static_cast<UINT>(plan.vertices.size() * sizeof(RenderVfxVertex)),
-        sizeof(RenderVfxVertex)};
+    if (!plan.vertices.empty()) {
+        upload_bytes(device, work.vertices, std::as_bytes(std::span{plan.vertices}));
+        work.view = {work.vertices->GetGPUVirtualAddress(), static_cast<UINT>(plan.vertices.size() * sizeof(RenderVfxVertex)),
+            sizeof(RenderVfxVertex)};
+    }
 
     const auto required = static_cast<unsigned>(plan.descriptors.size()) + 2;
     if (!work.srvs || work.srvs->GetDesc().NumDescriptors < required)
@@ -302,11 +339,17 @@ void Dx12Vfx::record(const Work& work, ID3D12GraphicsCommandList* commands, D3D1
     ID3D12DescriptorHeap* heaps[]{work.srvs.Get()};
     commands->SetDescriptorHeaps(1, heaps);
     commands->SetGraphicsRootSignature(pipeline_->root.Get());
-    commands->SetPipelineState(pipeline_->state.Get());
-    commands->SetGraphicsRoot32BitConstants(0, sizeof(Camera) / 4, &work.camera, 0);
+    commands->SetGraphicsRootConstantBufferView(0, work.camera->GetGPUVirtualAddress());
     commands->SetGraphicsRootDescriptorTable(4, work.gpu(1));
     commands->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    commands->IASetVertexBuffers(0, 1, &work.view);
+    if (work.has_lights) {
+        commands->SetPipelineState(pipeline_->lighting.Get());
+        commands->DrawInstanced(3, 1, 0, 0);
+    }
+    if (!work.draws.empty()) {
+        commands->SetPipelineState(pipeline_->state.Get());
+        commands->IASetVertexBuffers(0, 1, &work.view);
+    }
     for (const auto& draw : work.draws) {
         commands->SetGraphicsRoot32BitConstants(1, sizeof(Material) / 4, &draw.material, 0);
         commands->SetGraphicsRootDescriptorTable(2, work.gpu(draw.sprite));

@@ -181,6 +181,17 @@ struct RenderVfxBatch {
     std::shared_ptr<const RenderTextureMip> noise;
     float dissolve{}, erosion{}, fresnel_power{};
     std::array<float, 3> rim{};
+    bool lit{};
+};
+
+inline constexpr std::size_t max_vfx_lights = 8;
+
+struct RenderVfxLight {
+    std::array<float, 3> position{};
+    float radius{};
+    std::array<float, 3> radiance{};
+    std::array<float, 3> direction{};
+    float cone_cos{-1};
 };
 
 struct RenderSnapshot {
@@ -193,6 +204,7 @@ struct RenderSnapshot {
     RenderSceneLighting lighting;
     std::optional<RenderDebugOverlay> overlay;
     std::vector<RenderVfxBatch> vfx;
+    std::vector<RenderVfxLight> vfx_lights;
 };
 
 }
