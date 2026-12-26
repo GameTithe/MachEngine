@@ -165,8 +165,12 @@ const item = options({ category }, {
     prompt: text(4000), image, count: integer(1,99), name: text(120), asset: assetId, version: assetId,
     style_id: text(64), variation: flag, visual: flag, repair: flag,
 });
+const clearable = (field: Field) => oneOf(literals(""), field);
+const filters = {
+    category: clearable(category), search: clearable(text(1024)), folder: clearable(text(180)), favorites: flag,
+};
 const libraryQuery = options({}, {
-    asset: assetId, job: assetId, category, search: text(1024), folder: text(180), favorites: flag,
+    asset: assetId, job: assetId, ...filters,
     offset: integer(0,1e9), limit: integer(1,100),
 });
 export const librarySchema = libraryQuery.schema;
@@ -178,11 +182,12 @@ const asset = (name: string, required: Record<string, Field> = {}, optional: Rec
     options({ op: assetStudio, action: literals(name), ...required }, { revision: integer(0,1e9), ...optional });
 const assetActions = [
     asset("sync"), asset("pause"), asset("run"),
-    asset("navigate", {}, {tab: assetTab, asset: assetId, version: assetId, compare_version: assetId,
-        detail: literals("model","compare","history","quality","info"), expanded: flag,
-        search: text(1024), category, folder: text(180), favorites: flag, sort: literals("newest","name","score")}),
-    asset("preview", {options: shape({mode: assetMode, view: assetView, zoom: range(.2,8), yaw: number,
-        pitch: number, pan: vector(2), autorotate: flag, exposure: range(0,3), light: number, fullscreen: flag,
+    asset("navigate", {}, {tab: assetTab, asset: assetId, version: assetId,
+        compare_version: assetId, detail: literals("model","compare","history","quality","info"),
+        expanded: flag, ...filters, sort: literals("newest","name","score")}),
+    asset("preview", {options: shape({mode: assetMode, view: assetView, zoom: range(.2,8), yaw: range(-360,360),
+        pitch: range(-90,90), pan: vector(2,range(-2,2)), autorotate: flag, exposure: range(0,3),
+        light: range(-360,360), fullscreen: flag,
         background: literals("dark","light","blue"), style: literals("toon","pbr")}, true)}),
     asset("edit", {asset: assetId}, {name: text(120), favorite: flag, folder: oneOf(literals(""),text(180)),
         tags: arrayOf(text(48),0,32)}),

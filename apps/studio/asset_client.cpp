@@ -93,19 +93,34 @@ struct Process final {
     HANDLE handle{};
     fs::path folder;
     std::string id;
-    bool accepted{};
+    bool accepted{}, starts_jobs{}, recovery{};
+
+    bool can_cleanup() const
+    {
+        if (!handle || WaitForSingleObject(handle, 0) == WAIT_OBJECT_0) return true;
+        // Detach without cancelling an export or removing an unread request.
+        // Recheck the final receipt in case the worker already checked the marker.
+        std::ofstream(folder / L"detached", std::ios::binary).close();
+        if (WaitForSingleObject(handle, 0) == WAIT_OBJECT_0) return true;
+        std::error_code ec;
+        const auto reply = folder / L"reply.json";
+        return fs::is_regular_file(reply, ec) && read_file(reply, 2ull << 20).value("final", false);
+    }
+
     ~Process()
     {
-        // A worker owns its queue independently of this editor session. Do not kill
-        // a Blender export or delete an unread request when switching projects.
-        const bool cleanup = !handle || accepted || WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
-        if (handle) CloseHandle(handle);
-        if (!folder.empty() && cleanup) {
-            std::error_code ignored;
-            fs::remove(folder / L"request.json", ignored);
-            fs::remove(folder / L"reply.json", ignored);
-            fs::remove(folder, ignored);
+        try {
+            if (!folder.empty() && can_cleanup()) {
+                std::error_code ignored;
+                fs::remove(folder / L"request.json", ignored);
+                fs::remove(folder / L"reply.json", ignored);
+                fs::remove(folder / L"detached", ignored);
+                fs::remove(folder, ignored);
+            }
+        } catch (const std::exception&) {
+            // A detached worker may have already removed the receipt.
         }
+        if (handle) CloseHandle(handle);
     }
 };
 }
@@ -118,7 +133,7 @@ struct AssetClient::Data {
                   {"paused",false},{"active_style","toon"},{"message",""},{"error",""}};
     Json last = Json::object();
     std::uint64_t waiting_revision{};
-    bool opened{};
+    bool opened{}, needs_recovery{};
     std::vector<std::unique_ptr<Process>> processes;
     Clock::time_point next{};
     fs::file_time_type stamp{};
@@ -211,6 +226,11 @@ void AssetClient::validate(const Json& command)
 
 void AssetClient::request(const Json& command, bool from_picker)
 {
+    launch(command, from_picker, false);
+}
+
+void AssetClient::launch(const Json& command, bool from_picker, bool recovery)
+{
     auto& d = *data_;
     validate(command);
     if (pending()) throw modules::ValidationError("E_BUSY", "", "이전 에셋 명령을 처리 중입니다.");
@@ -229,6 +249,10 @@ void AssetClient::request(const Json& command, bool from_picker)
 
     auto proc = std::make_unique<Process>();
     proc->id = kernel::Uuid::generate().str();
+    const auto& action = command.at("action");
+    proc->recovery = recovery;
+    proc->starts_jobs = action == "run" || action == "validate" || action == "preview_style" ||
+        ((action == "enqueue" || action == "retry") && command.value("start", false));
     const auto folder = fs::temp_directory_path() / ("MachAssets-" + proc->id);
     if (!fs::create_directory(folder)) throw std::runtime_error("에셋 작업 폴더 생성에 실패했습니다.");
     proc->folder = folder;
@@ -242,7 +266,8 @@ void AssetClient::request(const Json& command, bool from_picker)
     // Pass user text only as UTF-8 JSON. Never splice it into a shell command.
     auto line = quote_argument(python.native()) + L" -E -s -X utf8 " + quote_argument(script.native())
         + L" --project " + quote_argument(d.project.native()) + L" --assetcook " + quote_argument(cook.native())
-        + L" --request " + quote_argument(request.native()) + L" --response " + quote_argument((folder / L"reply.json").native());
+        + L" --studio-ipc --request " + quote_argument(request.native())
+        + L" --response " + quote_argument((folder / L"reply.json").native());
     if (from_picker) line += L" --external-images";
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION process{};
@@ -251,9 +276,11 @@ void AssetClient::request(const Json& command, bool from_picker)
         throw std::runtime_error("백그라운드 생성 프로세스를 시작할 수 없습니다.");
     CloseHandle(process.hThread);
     proc->handle = process.hProcess;
-    d.error.clear();
-    d.snapshot["error"] = "";
-    d.last = {{"id",proc->id},{"action",command.at("action")},{"status","pending"}};
+    if (!recovery) {
+        d.error.clear();
+        d.snapshot["error"] = "";
+        d.last = {{"id",proc->id},{"action",action},{"status","pending"}};
+    }
     d.processes.push_back(std::move(proc));
     d.next = {};
 }
@@ -273,7 +300,7 @@ bool AssetClient::poll()
         }
         changed = true;
     }
-    if (Clock::now() < d.next) return changed;
+    if (Clock::now() < d.next && (!d.needs_recovery || pending())) return changed;
     d.next = Clock::now() + (pending() ? 80ms : 350ms);
     std::error_code ec;
     std::erase_if(d.processes, [&](auto& ptr) {
@@ -281,22 +308,56 @@ bool AssetClient::poll()
         const bool done = WaitForSingleObject(proc.handle, 0) != WAIT_TIMEOUT;
         const auto response = proc.folder / L"reply.json";
         if ((!proc.accepted || done) && (done || fs::is_regular_file(response, ec))) {
-            const bool latest = d.last.at("id") == proc.id;
+            const bool latest = !proc.recovery && d.last.at("id") == proc.id;
+            bool terminal_error{};
             try {
                 const auto reply = read_file(response, 2ull << 20);
-                if (!reply.at("ok").get<bool>()) throw std::runtime_error(reply.at("error").get<std::string>());
+                const bool final = reply.at("final").get<bool>();
+                // An ACK remains on disk until the final receipt replaces it.
+                // Only consume a final receipt after checking process termination.
+                if (final && !done) return false;
+                if (done && !final) throw std::runtime_error("최종 작업 결과를 받지 못했습니다.");
+                if (!reply.at("ok").get<bool>()) {
+                    terminal_error = final;
+                    throw std::runtime_error(reply.at("error").get<std::string>());
+                }
+                const auto& result = reply.at("result");
+                const auto revision = result.at("revision").get<std::uint64_t>();
+                if (done) {
+                    DWORD exit_code{};
+                    if (!GetExitCodeProcess(proc.handle, &exit_code))
+                        throw std::runtime_error("작업 종료 상태를 확인할 수 없습니다.");
+                    if (proc.starts_jobs && (!result.at("completed").is_number_unsigned() ||
+                                             !result.at("failed").is_number_unsigned()))
+                        throw std::runtime_error("완료 및 실패 건수를 확인할 수 없습니다.");
+                    // Mixed batches intentionally exit 1 with a valid receipt.
+                    const DWORD expected = proc.starts_jobs && result.at("failed") != 0 ? 1 : 0;
+                    if (exit_code != expected) throw std::runtime_error("작업 프로세스가 비정상 종료되었습니다.");
+                }
                 if (latest) {
                     d.last["status"] = done ? "finished" : "accepted";
-                    d.last["result"] = reply.at("result");
-                    d.waiting_revision = reply.at("result").at("revision").get<std::uint64_t>();
-                    if (d.waiting_revision > d.snapshot.at("revision").get<std::uint64_t>()) d.stamp = {};
+                    d.last["result"] = result;
+                }
+                if (latest || proc.recovery) {
+                    d.waiting_revision = revision;
+                    if (proc.recovery || (done && proc.starts_jobs) ||
+                        revision > d.snapshot.at("revision").get<std::uint64_t>()) d.stamp = {};
                 }
             } catch (const std::exception& e) {
                 if (!done) return false;
-                if (latest) {
-                    d.last["status"] = "failed";
-                    d.last["error"] = d.snapshot["error"] = d.error = fs::is_regular_file(response, ec)
+                const bool interrupted = proc.starts_jobs && (!terminal_error || proc.accepted);
+                if (interrupted) d.needs_recovery = true;
+                if (latest || interrupted || proc.recovery) {
+                    if (proc.recovery) d.error = "대기열 자동 복구에 실패했습니다. 라이브러리를 새로고침하세요.";
+                    else if (interrupted) d.error = "생성 작업이 중단되었습니다. 대기열을 확인한 후 직접 재개하세요.";
+                    else d.error = fs::is_regular_file(response, ec)
                         ? e.what() : "Python 작업이 종료되었습니다. MachAI 환경과 필수 패키지를 확인하세요.";
+                    d.snapshot["error"] = d.error;
+                }
+                if (latest) {
+                    d.waiting_revision = 0;
+                    d.last["status"] = "failed";
+                    d.last["error"] = d.error;
                 }
             }
             proc.accepted = changed = true;
@@ -304,6 +365,14 @@ bool AssetClient::poll()
         }
         return done;
     });
+    if (d.needs_recovery && !pending()) {
+        // The worker lock distinguishes an interrupted job from another live
+        // editor. Sync only repairs queue state and never replays a user request.
+        d.needs_recovery = false;
+        try { launch({{"op","asset_studio"},{"action","sync"}}, false, true); }
+        catch (const std::exception& e) { d.snapshot["error"] = d.error = e.what(); }
+        changed = true;
+    }
     if (!d.read.valid()) {
         const auto stamp = fs::last_write_time(d.file, ec);
         if (!ec && stamp != d.stamp) {

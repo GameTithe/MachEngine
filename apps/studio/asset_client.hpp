@@ -21,6 +21,7 @@ public:
     static void validate(const Json& command);
 
 private:
+    void launch(const Json& command, bool from_picker, bool recovery);
     struct Data;
     std::unique_ptr<Data> data_;
 };

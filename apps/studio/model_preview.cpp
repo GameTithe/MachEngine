@@ -458,7 +458,8 @@ void ModelPreview::draw(const fs::path& model, bool generating)
     d.requested = model;
     d.generating = generating;
     constexpr auto popup = "##asset_preview";
-    if (d.controls.fullscreen && !ImGui::IsPopupOpen(popup)) ImGui::OpenPopup(popup);
+    if (d.controls.fullscreen && !ImGui::IsPopupOpen(popup))
+        ImGui::OpenPopup(popup, ImGuiPopupFlags_NoOpenOverExistingPopup);
     if (ImGui::IsPopupOpen(popup)) {
         const auto* viewport = ImGui::GetMainViewport();
         ImGui::SetNextWindowViewport(viewport->ID);
