@@ -37,6 +37,9 @@ test("library navigation clears filters and validates preview controls before di
     assert.deepEqual(checkedLibrary(filters), filters);
     const navigate = { op: "asset_studio", action: "navigate", ...filters };
     assert.deepEqual(checkedAction(action(navigate)), action(navigate));
+    const art = { ...navigate, detail: "art", art_image: ".maha/studio/jobs/a/concept-0.png" };
+    assert.deepEqual(checkedAction(action(art)), action(art));
+    assert.throws(() => checkedAction(action({...art,art_image:"../hidden.png"})),{code:"E_ARGUMENT"});
     assert.throws(() => checkedLibrary({ category: "unsupported" }), { code: "E_ARGUMENT" });
     assert.throws(() => checkedAction(action({ op: "asset_studio", action: "activate", asset: "", version: "" })),
         { code: "E_ARGUMENT" });

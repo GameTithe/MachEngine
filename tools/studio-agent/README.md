@@ -56,7 +56,7 @@ $state = (node $cli state | ConvertFrom-Json).result
 | 작업 | `asset_studio`의 `action` |
 | --- | --- |
 | 라이브러리 | `sync`, `edit`, `activate`, `validate` |
-| 화면 | `navigate`로 탭·검색·선택·상세 화면 설정, `preview`의 `options`로 시점·모드·조명 변경 |
+| 화면 | `navigate`로 탭·검색·선택·상세 화면 설정. `detail: "art"`는 생성 이미지, `art_image`는 해당 에셋 작업의 `artifacts[].image` 선택값이다. 빈 문자열로 최신 이미지를 따라간다. `ui.displayed_art`로 표시 중인 경로를 확인할 수 있다, `preview`의 `options`로 시점·모드·조명 변경 |
 | 대기열 | `enqueue`, `run`, `pause`, `remove`, `retry` |
 | 스타일 | `select_style`, `save_style`, `preview_style` |
 

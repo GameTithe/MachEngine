@@ -331,7 +331,9 @@ void Frame::history_queue(bool side)
             const auto& status = text(job,"status");
             const bool failed = status == "failed", done = status == "done";
             const auto& binding = text(job,"version");
-            const auto& asset = by_id(list(snapshot,"assets"),done || !binding.empty() ? text(job,"asset") : "");
+            const auto& images = list(job,"artifacts");
+            const bool art = !images.empty() && !text(images.back(),"image").empty();
+            const auto& asset = by_id(list(snapshot,"assets"),done || art || !binding.empty() ? text(job,"asset") : "");
             const auto& versions = list(asset,"versions");
             const auto match = std::ranges::find_if(versions,[&](const Json& v) {
                 if (!binding.empty()) return text(v,"id")==binding;
@@ -340,6 +342,7 @@ void Frame::history_queue(bool side)
             });
             const auto& version = match==versions.end() ? current_version(asset) : *match;
             const bool inspect = !version.is_null() && (done || (failed && match!=versions.end()));
+            const bool show_art = !inspect && art && !asset.is_null();
             const bool style = text(job,"kind")=="style";
             const bool validation = text(job,"kind")=="validate";
             const auto pos = ImGui::GetCursorScreenPos();
@@ -354,7 +357,8 @@ void Frame::history_queue(bool side)
             const float x = size.x > 320*s ? 90*s : 11*s;
             if (x > 11*s) {
                 const auto& thumb = style && done ? text(job,"preview") :
-                    (inspect && !text(version,"thumbnail").empty() ? text(version,"thumbnail") : text(job,"image"));
+                    (inspect && !text(version,"thumbnail").empty() ? text(version,"thumbnail") :
+                     show_art ? text(images.back(),"image") : text(job,"image"));
                 draw_image(path(thumb),pos+ImVec2(10*s,7*s),pos+ImVec2(83*s,80*s),256);
             }
             const auto buttons = failed ? 93*s : 62*s;
@@ -366,12 +370,14 @@ void Frame::history_queue(bool side)
                 state += std::format("   ·   시도 {}/{}",number(job,"attempt",1),number(job,"count"));
             const auto& stage = text(job,failed ? "error" : "stage");
             if (inspect) state += "   ·   " + score_label(version);
+            else if (show_art && number(images.back(),"score",-1) >= 0)
+                state += "   ·   이미지 " + score_label(images.back());
             if (!stage.empty() && stage != job_state(status)) state += "   ·   " + stage;
             clip_label(pos+ImVec2(x,5*s),{right-buttons,pos.y+31*s},label,ink);
             clip_label(pos+ImVec2(x,31*s),{right-5*s,pos.y+54*s},info,muted);
             clip_label(pos+ImVec2(x,54*s),{right-5*s,pos.y+80*s},state,status_color);
             ImGui::SetCursorScreenPos(pos);
-            const bool result = inspect || (done && style);
+            const bool result = inspect || show_art || (done && style);
             const auto hit = ImVec2(std::max(1.f,size.x-(done && result ? 0.f : buttons)),size.y);
             if (ImGui::InvisibleButton("##job",hit) && result) {
                 if (style) {
@@ -382,7 +388,11 @@ void Frame::history_queue(bool side)
                     select(asset,version);
                     data.tab = "library";
                     data.inspect = true;
-                    data.detail = failed || validation ? "quality" : "model";
+                    data.detail = show_art ? "art" : failed || validation ? "quality" : "model";
+                    if (show_art) {
+                        data.art_job = id;
+                        data.art_image = text(images.back(),"image");
+                    }
                     data.search.clear();
                     data.category.clear();
                     data.folder.clear();
@@ -404,7 +414,7 @@ void Frame::history_queue(bool side)
                     send({{"action","remove"},{"job",id}});
                 tip("대기열에서 제외");
             } else if (result) {
-                clip_label({right-buttons,pos.y+5*s},{right-4*s,pos.y+31*s},"결과 보기",aqua);
+                clip_label({right-buttons,pos.y+5*s},{right-4*s,pos.y+31*s},show_art ? "그림 보기" : "결과 보기",aqua);
             }
             ImGui::SetCursorScreenPos(pos);
             ImGui::Dummy(size);

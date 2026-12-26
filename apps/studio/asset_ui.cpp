@@ -530,6 +530,7 @@ void AssetUi::draw(Theme& theme, void* window, const fs::path& project, const Js
 {
     if (!impl_->project.empty() && project != impl_->project) reset();
     impl_->project = project;
+    impl_->displayed_art.clear();
     asset_ui::Frame{*impl_, theme, window, project, snapshot, can_edit, pending, submit, preview, theme.scale, saved}.render();
 }
 
@@ -537,7 +538,7 @@ Json AssetUi::state(bool visible) const
 {
     const auto& d = *impl_;
     return {{"tab",d.tab}, {"asset",d.selected}, {"version",d.version}, {"detail",d.detail},
-            {"compare_version",d.reference}, {"expanded",d.expanded}, {"search",d.search},
+            {"displayed_art",visible ? d.displayed_art : ""}, {"compare_version",d.reference}, {"expanded",d.expanded}, {"search",d.search},
             {"category",d.category}, {"folder",d.folder}, {"favorites",d.favorites}, {"sort",d.sort},
             {"form",{{"category",d.generate.category},{"count",d.generate.attempts},{"bulk",d.generate.bulk},
                      {"name",d.generate.name},{"prompt",d.generate.prompt},{"has_image",!d.generate.image.empty()},
@@ -559,7 +560,7 @@ void AssetUi::apply(const Json& args)
     };
     // Validate all fields before changing the current selection.
     const auto tab = string_arg("tab",d.tab,{"library","generate","queue","styles"});
-    const auto detail = string_arg("detail",d.detail,{"model","compare","history","quality","info"});
+    const auto detail = string_arg("detail",d.detail,{"model","art","compare","history","quality","info"});
     const auto search = string_arg("search",d.search);
     const auto category = string_arg("category",d.category);
     const auto folder = string_arg("folder",d.folder);
@@ -569,6 +570,9 @@ void AssetUi::apply(const Json& args)
     const auto asset = string_arg("asset",d.selected);
     const auto version = string_arg("version",asset == d.selected ? d.version : "");
     const auto compare = string_arg("compare_version",asset == d.selected ? d.reference : "");
+    const auto art = string_arg("art_image",asset == d.selected ? d.art_image : "");
+    if (args.contains("art_image") || asset != d.selected) d.art_job.clear();
+    d.art_image = art;
     d.tab = tab;
     d.detail = detail;
     d.search = search;

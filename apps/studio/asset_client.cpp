@@ -74,6 +74,11 @@ Json read_library(const fs::path& file, const std::string& id)
         for (const auto& row : value.at(key)) {
             if (!row.at("id").is_string()) throw std::runtime_error("에셋 ID를 확인하세요.");
             check_paths(row);
+            if (row.contains("artifacts")) {
+                const auto& art = row.at("artifacts");
+                if (!art.is_array()) throw std::runtime_error("생성 이미지 목록을 확인하세요.");
+                for (const auto& item : art) relative_path(item.at("image"));
+            }
             if (key == std::string_view("assets")) {
                 if (!row.at("versions").is_array()) throw std::runtime_error("에셋 버전 목록을 확인하세요.");
                 for (const auto& version : row.at("versions")) check_paths(version);
@@ -205,7 +210,7 @@ void AssetClient::validate(const Json& command)
             else check(std::ranges::find(options, key) != options.end());
         }
     };
-    if (action == "navigate") fields({"tab","asset","version","detail","compare_version","expanded","search",
+    if (action == "navigate") fields({"tab","asset","version","detail","art_image","compare_version","expanded","search",
                                      "category","folder","favorites","sort"});
     else if (action == "preview") { fields({"options"}); check(command.at("options").is_object()); }
     else if (action == "enqueue") {

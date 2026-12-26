@@ -67,7 +67,7 @@ export function modelContext(state: RecordValue, includeSource = false): RecordV
         asset_studio: {
             library: pick(studio.library, ["revision","running","paused","active_style","jobs","assets","pending"]),
             ui: {
-                ...pick(assetUI, ["tab","detail","asset","version","compare_version","category","expanded"]),
+                ...pick(assetUI, ["tab","detail","asset","version","displayed_art","compare_version","category","expanded"]),
                 form: pick(assetUI.form, ["category","count","bulk","has_image","style_id","repair","visual"]),
             },
             preview: pick(studio.preview, ["mode","style","loaded","loading","triangles","joints","zoom","autorotate"]),
