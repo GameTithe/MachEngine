@@ -332,12 +332,8 @@ def import_info(library, record, source):
                 atomic(target, _draw(doc, stream, visible, parts))
     except (AttributeError, TypeError, IndexError, KeyError, ArithmeticError, RecursionError) as exc:
         raise ValueError("에셋 미리보기 데이터가 잘못되었습니다.") from exc
-    if source.suffix.lower() == ".glb":
-        model, cached_key = library.cache_source(source)
-        if cached_key != source_key:
-            raise ValueError("썸네일 생성 중 원본 모델이 변경되었습니다.")
-    else:
-        model = library.relative(source)
+    model = library.cache_import(source, key, doc["inputs"])
     rig = any(skin is not None for _, skin, _ in parts)
-    return dict(model=model, sha256=source_key, thumbnail=library.relative(target), texture=size,
+    return dict(model=model, sha256=source_key, dependencies=doc["inputs"].get("dependencies", []),
+                thumbnail=library.relative(target), texture=size,
                 category="character" if rig else "prop", rig=rig, triangles=triangles)

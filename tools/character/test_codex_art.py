@@ -52,10 +52,13 @@ class CodexArtTests(unittest.TestCase):
             self.assertNotIn(prompt, cmd)
             self.assertTrue(kwargs["input"].endswith(prompt.encode()))
             self.assertEqual((Path(kwargs["cwd"]) / "reference.png").read_bytes(), ref.read_bytes())
+            images = [Path(cmd[i+1]) for i, arg in enumerate(cmd) if arg == "--image"]
+            self.assertEqual([p.name for p in images], ["reference.png", "style-0.png"])
+            self.assertTrue(all(p.is_absolute() and p.parent == Path(kwargs["cwd"]).resolve() for p in images))
             return result
 
         with patch("codex_art.subprocess.run", run):
-            self.assertEqual(codex_art.generate(prompt, ref), generated.read_bytes())
+            self.assertEqual(codex_art.generate(prompt, ref, style_images=[ref]), generated.read_bytes())
         result.returncode = 1
         with self.assertRaises(RuntimeError):
             codex_art.read_result(self.home, result)
