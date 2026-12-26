@@ -1,7 +1,7 @@
 // No network requests or real user projects. Launch the native panel, queue worker and DX12 preview.
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
-import {copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync} from "node:fs";
+import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync} from "node:fs";
 import {dirname,join,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {runStudio} from "./studio_session.mjs";
@@ -167,4 +167,36 @@ await runStudio(studio,workspace,["--project",project],async ({bridge,until})=>{
     assert.equal(db.assets[0].name,"변경된 모험가");
     assert.equal(db.queue.length,0);
     assert.equal(db.running,false);
+});
+
+// Reopen a pre-artwork library whose image failed validation before a GLB existed.
+const index=join(project,".maha/studio/library.json");
+const saved=JSON.parse(readFileSync(index,"utf8"));
+const item="1".repeat(32), job="2".repeat(32);
+saved.assets.push({id:item,name:"기본칼",category:"weapon",versions:[],current:"",tags:[],folder:""});
+saved.queue.push({id:job,asset:item,name:"기본칼",kind:"generate",status:"failed",stage:"실패",
+    category:"weapon",error:"발광 효과",group:job,attempt:1,count:1,style:saved.styles[0]});
+writeFileSync(index,JSON.stringify(saved));
+const dir=join(project,".maha/studio/jobs",job);
+mkdirSync(dir,{recursive:true});
+const scores=[84,83,83];
+scores.forEach((_,i)=>copyFileSync(fixture,join(dir,"concept-"+i+".png")));
+writeFileSync(join(dir,"attempt.json"), JSON.stringify({
+    reports:scores.map(score=>({stage:"image",score,eligible:false}))
+}));
+await runStudio(studio,workspace,["--project",project],async ({act,bridge,until})=>{
+    const nav={op:"asset_studio",action:"navigate",tab:"library",expanded:true,asset:item};
+    await act(nav);
+    const ready=await until(s=>!s.asset_studio.library.pending && s.asset_studio.ui.displayed_art?.endsWith("concept-2.png"));
+    const db=await bridge({op:"asset_library",job});
+    assert.equal(db.running,false);
+    assert.equal(db.queue[0].status,"failed");
+    assert.deepEqual(db.queue[0].artifacts.map(a=>a.score),scores);
+    assert(!ready.controls.some(c=>c.id==="asset_studio.place" && c.enabled));
+    const first=db.queue[0].artifacts[0].image;
+    await act({...nav,detail:"art",art_image:first});
+    await until(s=>s.asset_studio.ui.displayed_art===first);
+    await act({...nav,tab:"queue"});
+    await until(s=>s.controls.some(c=>c.id==="asset_studio.job."+job && c.enabled));
+    console.log("Restored failed image attempts without generation or registration");
 });

@@ -183,7 +183,7 @@ const asset = (name: string, required: Record<string, Field> = {}, optional: Rec
 const assetActions = [
     asset("sync"), asset("pause"), asset("run"),
     asset("navigate", {}, {tab: assetTab, asset: assetId, version: assetId,
-        compare_version: assetId, detail: literals("model","compare","history","quality","info"),
+        compare_version: assetId, art_image: clearable(image), detail: literals("model","art","compare","history","quality","info"),
         expanded: flag, ...filters, sort: literals("newest","name","score")}),
     asset("preview", {options: shape({mode: assetMode, view: assetView, zoom: range(.2,8), yaw: range(-360,360),
         pitch: range(-90,90), pan: vector(2,range(-2,2)), autorotate: flag, exposure: range(0,3),

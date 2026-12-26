@@ -88,6 +88,7 @@ def command(library, state, request, assetcook):
                 raise ValueError("실패한 작업만 재시도할 수 있습니다.")
             # Only an explicit quality retry gets a fresh seed. Transient failures
             # reuse the last successful checkpoints, and cook failures only reimport.
+            library.restore_artifacts(job)
             if job.get("regenerate") and not job.get("publish_retry"):
                 job.update(seed=int(uuid4().hex[:13], 16), run_id=uuid4().hex)
                 job.pop("version", None)
@@ -109,15 +110,19 @@ def execute_one(library, job_id, assetcook):
         if not job or job["status"] != "pending":
             return True
         job.update(status="running", started=timestamp(), stage="준비 중", error="")
-        job = deepcopy(job)
+        library.restore_artifacts(job)
+        attempt_job = deepcopy(job)
 
     def notify(stage):
         with library.edit() as state:
-            lookup(state["queue"], job_id)["stage"] = stage
+            current = lookup(state["queue"], job_id)
+            current["stage"] = stage
+            if "artifacts" in attempt_job:
+                current["artifacts"] = attempt_job["artifacts"]
 
     try:
         # Retry just the import after a cooking failure.
-        result = None if job.get("publish_retry") else Attempt(library, job, notify).run()
+        result = None if attempt_job.get("publish_retry") else Attempt(library, attempt_job, notify).run()
         with library.edit() as state:
             job = lookup(state["queue"], job_id)
             job.update(status="done", stage="완료", finished=timestamp())

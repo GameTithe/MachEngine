@@ -23,7 +23,7 @@ def _job(state, group, *, asset=None, style=None, **data):
                 category=asset["category"] if asset else "character",
                 style=deepcopy(style or lookup(state["styles"], state["active_style"])),
                 prompt="", image="", attempt=1, count=1, seed=0, status="pending", stage="대기",
-                error="", visual=True, repair=True, created=timestamp(), kind="generate")
+                error="", visual=True, repair=True, artifacts=[], created=timestamp(), kind="generate")
     item.update(data)
     state["queue"].append(item)
     return item

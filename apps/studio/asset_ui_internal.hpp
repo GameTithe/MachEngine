@@ -67,7 +67,13 @@ struct StyleDraft {
     void load(const Json& style);
     Json json() const;
 };
+struct ArtIndex {
+    std::size_t job{};
+    std::vector<std::pair<std::size_t, std::size_t>> images;
+};
 struct UiState {
+    std::map<std::string, ArtIndex> art;
+    std::string art_image, art_job, displayed_art;
     fs::path project;
     std::string tab{"library"}, detail{"model"};
     std::string selected, version, reference, search, category, folder, sort{"newest"};
@@ -134,6 +140,7 @@ struct Frame {
     void drag(const Json& asset, const Json& version);
     void inspector(const Json& asset, const Json& version);
     void history(const Json& asset, const Json& version);
+    void artwork(const ArtIndex& index);
     void quality(const Json& asset, const Json& version);
     void compare(const Json& asset, const Json& version);
     void metadata(const Json& asset, const Json& version);

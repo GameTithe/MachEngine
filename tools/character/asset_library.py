@@ -19,7 +19,7 @@ from uuid import UUID, uuid4
 
 from PIL import Image, ImageOps
 
-from categories import CATEGORIES
+from categories import CATEGORIES, PARTS
 from asset_styles import PRESETS, cleaned, lookup
 
 
@@ -105,6 +105,19 @@ def exclusive(path, timeout=0):
                     raise BlockingIOError("다른 작업이 이 모델 라이브러리를 사용 중입니다.") from exc
                 time.sleep(.05)
         yield
+
+
+def record_artifact(job, image, stage, report=None):
+    # A failed review must not hide the image or create an unverified model version.
+    items = job.setdefault("artifacts", [])
+    item = next((a for a in items if a["image"] == image), None)
+    if item is None:
+        item = dict(image=image, stage=stage, score=-1, eligible=False)
+        items.append(item)
+    if report:
+        score = report.get("score")
+        item.update(score=score if type(score) is int and 0 <= score <= 100 else -1,
+                    eligible=report.get("eligible") is True)
 
 
 def new_asset(category, name, folder=""):
@@ -219,6 +232,7 @@ class Library:
                 if state["running"]:
                     for job in state["queue"]:
                         if job["status"] == "running":
+                            self.restore_artifacts(job, interrupted=True)
                             job.update(status="pending", stage="중단됨 · 재개 대기", retry=True)
                     state.update(running=False, paused=True, message="중단된 작업을 대기열에 복구했습니다.")
         except BlockingIOError:
@@ -306,12 +320,55 @@ class Library:
         self._copy_verified(source, target, inputs["source_sha256"])
         return self.relative(target)
 
+    def restore_artifacts(self, job, *, interrupted=False):
+        """Older checkpoints logged checks in order, without paths for rejected art."""
+        if job["kind"] != "generate" or ("artifacts" in job and not interrupted):
+            return
+        job.setdefault("artifacts", [])
+        for run in dict.fromkeys((job["id"], job.get("run_id", job["id"]))):
+            try:
+                path = self.store(f"jobs/{run}")
+                if not path.is_dir():
+                    continue
+                files = []
+                if not job.get("prompt") and re.fullmatch(
+                        re.escape(ROOT) + "/refs/[0-9a-f]{64}[.]png", job.get("image", "")):
+                    files.append((0, "concept", job["image"]))
+                for file in path.glob("*.png"):
+                    stem, _, number = file.stem.rpartition("-")
+                    if (stem not in ("concept", "turnaround", *PARTS)
+                            or not re.fullmatch("[0-9]{1,3}", number) or file.is_symlink()):
+                        continue
+                    stage = {"concept":"concept", "turnaround":"sheet"}.get(stem, "detail")
+                    files.append((int(number), stage, self.relative(file)))
+                checks = {"image": [], "sheet": []}
+                try:
+                    checkpoint = read_json(self.store(f"jobs/{run}/attempt.json"))
+                    for report in checkpoint.get("reports", []):
+                        if isinstance(report, dict) and report.get("stage") in checks:
+                            checks[report["stage"]].append(report)
+                except (OSError, ValueError, TypeError, AttributeError):
+                    pass  # An interrupted checkpoint may only have a PNG.
+                for number, stage, image in sorted(files):
+                    # Concept repair numbers still identify the correct report if a PNG was deleted.
+                    if stage == "concept":
+                        report = checks["image"][number] if number < len(checks["image"]) else None
+                    else:
+                        report = checks["sheet"].pop(0) if checks["sheet"] else None
+                    source = self.file(image)
+                    if source.is_relative_to(self.root) and source.suffix == ".png" and source.is_file():
+                        record_artifact(job, image, stage, report)
+            except (OSError, ValueError, TypeError, RuntimeError):
+                continue  # Missing legacy output must not block a catalog refresh.
+
     def sync(self):
         """Join the real AssetDB by ID, keeping previously bound generated versions grouped."""
         from asset_thumbnail import import_info
 
         entries = self.file(".maha/assets/records")
         with self.edit() as state:
+            for job in state["queue"]:
+                self.restore_artifacts(job)
             known, pending = {}, {}
             for asset in state["assets"]:
                 for item in asset["versions"]:
