@@ -159,6 +159,24 @@ struct RenderDebugOverlay {
     std::string phase;
 };
 
+enum class RenderVfxBlend { additive, alpha, premultiplied };
+enum class RenderVfxShape { solid, soft_disc, beam };
+
+struct RenderVfxVertex {
+    std::array<float, 3> position{};
+    std::array<float, 2> uv{};
+    // Linear HDR; only premultiplied batches include the vertex opacity in RGB.
+    std::array<float, 4> color{1, 1, 1, 1};
+};
+
+struct RenderVfxBatch {
+    std::vector<RenderVfxVertex> vertices; // World-space triangle list.
+    std::shared_ptr<const RenderTextureMip> texture; // Immutable linear RGBA8.
+    RenderVfxBlend blend{RenderVfxBlend::additive};
+    RenderVfxShape shape{RenderVfxShape::solid};
+    float soft_distance{}; // Fade distance at opaque surfaces, in metres.
+};
+
 struct RenderSnapshot {
     std::vector<DrawInstance> draws;
     kernel::Mat4 view_projection = kernel::Mat4::identity();
@@ -168,6 +186,7 @@ struct RenderSnapshot {
     std::vector<RenderMeshDraw> mesh_draws;
     RenderSceneLighting lighting;
     std::optional<RenderDebugOverlay> overlay;
+    std::vector<RenderVfxBatch> vfx;
 };
 
 }
