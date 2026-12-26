@@ -4,7 +4,7 @@ import tempfile
 import time
 import tkinter as tk
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import effect
 from studio import Studio
@@ -41,6 +41,55 @@ class WorkbenchTests(unittest.TestCase):
         self.ui.example.set("sword_strike")
         self.ui.demo()
         self.settle()
+
+    def test_measured_progress_and_new_request(self):
+        progress = self.ui.progress
+        report = progress.begin("준비")
+        activity = self.project / "activity.txt"
+        report("Codex 응답 대기", activity=activity)
+        progress.refresh()
+        self.assertNotIn("%", progress.label["text"])
+        self.assertEqual(str(progress.bar["mode"]), "indeterminate")
+        activity.write_text("create_node")
+        progress.refresh()
+        self.assertIn("그래프 편집", progress.label["text"])
+        activity.write_text("render_preview")
+        progress.refresh()
+        self.assertIn("미리보기", progress.label["text"])
+        report("렌더", 19, 38)
+        progress.refresh()
+        self.assertIn("19/38장   50%", progress.label["text"])
+        self.assertEqual(str(progress.bar["mode"]), "determinate")
+        progress.finish(False)
+        self.assertEqual(progress.bar["value"], 0)
+        progress.begin("새 요청")
+        report("이전 요청", 38, 38)
+        progress.refresh()
+        self.assertIn("새 요청", progress.label["text"])
+        self.assertNotIn("%", progress.label["text"])
+        progress.finish(True)
+
+    def test_storyboard_preview_and_reopen(self):
+        ui = self.ui
+        self.example()
+        self.assertIn("38/38장   100%", ui.progress.label["text"])
+        board = ui.work / "boards" / "sample.png"
+        board.parent.mkdir()
+        board.write_bytes((ui.work / ui.key / "peak.png").read_bytes())
+        ui.prompt.insert("1.0", "푸른 잔광")
+        with patch("studio.author.concept", return_value=board) as create, \
+                patch("studio.messagebox.askokcancel", return_value=True):
+            ui.ai(True)
+            self.settle()
+            create.assert_called_once_with(ui.work, "푸른 잔광", None, progress=ANY)
+        self.assertIn("콘티 완성", ui.status.get())
+        data = ui.reference
+        ui.set_ref(None)
+        with patch("studio.filedialog.askopenfilename", return_value=str(board)) as pick:
+            ui.boards()
+            self.settle()
+            self.assertEqual(pick.call_args.kwargs["initialdir"], board.parent)
+        self.assertEqual(ui.reference, data)
 
     def test_select_render_replay_compare_and_restore(self):
         self.example()
@@ -127,7 +176,7 @@ class WorkbenchTests(unittest.TestCase):
                 ui.ai(False)
             self.settle()
             generate.assert_called_once_with(ui.work, "검기만 바꿔줘", None, ui.tuning.data,
-                                             parent=ui.key, locked=["impact"])
+                                             parent=ui.key, locked=["impact"], progress=ANY)
 
 
 if __name__ == "__main__":

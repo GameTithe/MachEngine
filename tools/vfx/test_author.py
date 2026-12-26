@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from PIL import Image
 
@@ -18,6 +18,46 @@ from registry import parse, Registry
 
 
 class AuthorTests(unittest.TestCase):
+    def test_reference_only_storyboard_keeps_effect_rules_and_reports_progress(self):
+        progress = Mock()
+        art = Mock()
+        art.generate.return_value = b"board"
+        with tempfile.TemporaryDirectory() as temp, patch.dict("sys.modules", {"tools.character.codex_art": art}):
+            target = author.concept(Path(temp), "", b"scene", progress=progress)
+            self.assertEqual(target.read_bytes(), b"board")
+            self.assertEqual(progress.call_args_list, [call("ChatGPT 콘티 응답 대기"), call("콘티 저장 중")])
+            text = art.generate.call_args.args[0]
+            self.assertIn("pure black background", text)
+            self.assertIn("same camera angle", text)
+            self.assertIn("Exclude weapons, characters", text)
+
+    def test_reference_cannot_add_props_to_mcp_and_progress_reaches_draft(self):
+        progress = Mock()
+
+        def fake_run(cmd, **kwargs):
+            if "login" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, b"Logged in using ChatGPT", b"")
+            folder = kwargs["cwd"]
+            progress.assert_called_with("Codex 응답 대기", activity=folder / "activity.txt")
+            text = kwargs["input"].decode()
+            self.assertIn("Exclude weapons, characters", text)
+            self.assertIn("even if they appear in the reference or description", text)
+            self.assertIn("load_effect(path='input.json')", text)
+            self.assertIn("Preserve the locked layers", text)
+            self.assertIn("render_preview", text)
+            self.assertIn("save_effect(path='candidate.json')", text)
+            self.assertEqual(json.loads(text.splitlines()[-1]), {"locked_layers": ["arc"], "art_direction": "검격"})
+            (folder / "candidate.json").write_bytes(b"{}")
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+        with patch("author.codex_cli", return_value=["codex"]), patch("author.subprocess.run", fake_run), \
+                patch("author.PYTHON"), patch("effect.BINARY"), patch("effect.profile"), patch("effect.draft") as draft:
+            author.generate(Path.cwd(), "검격", b"scene", b"{}", parent="base", locked=["arc"],
+                            progress=progress)
+            progress.assert_called_with("시안 검증 중")
+            draft.assert_called_once_with(Path.cwd(), b"{}", parent="base", locked=["arc"], notes="검격",
+                                          reference=b"scene", progress=progress)
+
     def test_prompt_only_keeps_commands_out_of_user_input(self):
         direction = "붉은 불꽃 & target% $(touch x)"
         calls = []
@@ -27,6 +67,7 @@ class AuthorTests(unittest.TestCase):
             if "login" in cmd:
                 return subprocess.CompletedProcess(cmd, 0, b"", b"Logged in using ChatGPT")
             self.assertIn(direction.encode(), options["input"])
+            self.assertIn(b"Exclude weapons, characters", options["input"])
             self.assertEqual(options["cwd"].joinpath("reference.png").read_bytes(), b"test")
             self.assertNotIn("OPENAI_API_KEY", options["env"])
             self.assertNotIn(direction, " ".join(map(str, cmd)))
@@ -64,6 +105,9 @@ class AuthorTests(unittest.TestCase):
                 if "login" in cmd:
                     return subprocess.CompletedProcess(cmd, 0, b"Logged in using ChatGPT", b"")
                 self.assertIn(b"storyboard", options["input"])
+                self.assertIn(b"Exclude weapons, characters", options["input"])
+                self.assertIn(b"pure black background", options["input"])
+                self.assertIn(b"same camera angle", options["input"])
                 self.assertNotIn(b"transparent background", options["input"])
                 self.assertIn("view_image", cmd)
                 event = json.dumps({"type": "thread.started", "thread_id": uid})
@@ -152,6 +196,7 @@ class IntegrationTests(unittest.TestCase):
                 async def call(name, expect_error=False, **args):
                     result = await session.call_tool(name, args)
                     self.assertEqual(result.is_error, expect_error, result.content[0].text[:200])
+                    self.assertEqual((folder / "activity.txt").read_text(encoding="ascii"), name)
                     return result
                 await call("create_effect", True, template="unexpected.json")
                 await call("load_effect", path="input.json")
