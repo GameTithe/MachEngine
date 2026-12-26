@@ -89,6 +89,17 @@ class AssetStudioTests(unittest.TestCase):
                 self.ask(**request)
             self.assertEqual(self.lib.read(),edited)
 
+    def test_changed_queue_does_not_run_items_absent_from_the_reviewed_snapshot(self):
+        self.ask("enqueue",items=self.rows)
+        shown = self.lib.read()["revision"]
+        self.ask("enqueue",items=[dict(prompt="later")])
+        after = self.lib.read()
+        with patch("asset_worker.Attempt.run") as run:
+            with self.assertRaisesRegex(ValueError,"목록이 변경"):
+                self.ask("run",revision=shown)
+            run.assert_not_called()
+        self.assertEqual(self.lib.read(),after)
+
     def test_worker_recovery_is_explicit_and_never_steals_a_live_worker(self):
         self.ask("enqueue",items=self.rows)
         with self.lib.worker():

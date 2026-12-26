@@ -206,11 +206,11 @@ void generation(TestUi& app)
     app.snapshot["error"] = "";
     app.click("form.submit");
     app.snapshot["queue"].push_back({{"id","first"},{"name","Fox"},{"status","pending"},{"visual",false}});
-    app.snapshot["revision"] = 2;
+    app.snapshot["revision"] = 2u;
     app.draw();
     require(app.control("form.submit")["enabled"]==false,"did not clear accepted draft");
     app.click("queue.run");
-    require(app.command["action"]=="run","bulk run");
+    require(app.command["action"]=="run" && app.command.at("revision")==2u,"bulk run lost the displayed queue revision");
     app.snapshot["running"] = true;
     app.can_edit = false;
     app.click("queue.pause");

@@ -178,8 +178,9 @@ void Frame::send(Json message)
 {
     if (sent || pending) return;
     if (!message.contains("op")) message["op"] = "asset_studio";
-    // A second editor or MCP can change the same fields after the last snapshot.
-    if (text(message,"action") == "edit" && field(snapshot,"revision").is_number_unsigned())
+    // Save or start exactly the items shown when the user clicked.
+    const auto& action = text(message,"action");
+    if ((action == "edit" || action == "run") && field(snapshot,"revision").is_number_unsigned())
         message["revision"] = field(snapshot,"revision");
     sent = true;
     data.notice.clear();

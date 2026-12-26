@@ -2,11 +2,14 @@
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
 import {copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync} from "node:fs";
-import {join, resolve} from "node:path";
+import {dirname,join,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {runStudio} from "./studio_session.mjs";
+import {guard} from "../tools/studio-agent/commands.ts";
 
 const studio = resolve(process.argv[2]), cli = resolve(process.argv[3]);
+const python = process.argv[4] || process.env.MAHA_CHARACTER_PYTHON || join(process.env.USERPROFILE,"MachAI/.venv/Scripts/python.exe");
+const worker = fileURLToPath(new URL("../tools/character/asset_worker.py",import.meta.url));
 const workspace = mkdtempSync(join(process.cwd(), "studio-lib-"));
 const project = join(workspace, "섬 마을");
 const fixture = fileURLToPath(new URL("./fixtures/assets/material.png",import.meta.url));
@@ -94,9 +97,24 @@ async function test(api) {
     assert.equal((await read()).queue.length,0);
     await asset("sync");
     await navigate({tab:"library",expanded:false});
-    await until(s=>!s.busy);
-    const before = (await state()).scene.entities.length;
-    await act({op:"scene",field:"create_asset",value:{asset_id:version.asset_id,translation:[1,0,0]}});
+    await until(s=>!s.busy && !client(s).pending);
+    // A second worker can edit a label while an unrelated scene action is in flight.
+    // Use the original guards once, without retries, across a real library refresh.
+    const prior = await state(), revision = client(prior).revision;
+    const external = JSON.parse(execFileSync(python,["-E","-s","-X","utf8",worker,"--project",project,
+        "--assetcook",join(dirname(studio),"assetcook.exe")],{windowsHide:true,encoding:"utf8",timeout:30000,
+        input:JSON.stringify({action:"edit",asset:first.id,name:"변경된 모험가",revision})}));
+    assert(external.ok && external.result.revision>revision);
+    const next = await until(s=>client(s).revision===external.result.revision && !client(s).pending);
+    assert.equal(next.context,prior.context,"Metadata refresh invalidated scene guards");
+    const guarded = command=>bridge({op:"action",...guard(prior),command});
+    for (const command of [{action:"edit",asset:first.id,name:"오래된 입력"},{action:"navigate",asset:first.id}]) {
+        await assert.rejects(guarded({op:"asset_studio",...command,revision}),{code:"E_STALE_CONTEXT"});
+    }
+    assert.equal((await read({asset:first.id})).assets[0].name,"변경된 모험가");
+    const before = prior.scene.entities.length;
+    await guarded({op:"scene",field:"create_asset",value:{asset_id:version.asset_id,translation:[1,0,0]}});
+    await assert.rejects(guarded({op:"undo"}),{code:"E_STALE_CONTEXT"});
     const draft = await until(s=>s.dirty && s.scene.entities.length===before+1);
     assert.equal(draft.scene.entities.find(e=>e.id===draft.selected).components.mesh_renderer.asset_id,version.asset_id);
     await act({op:"undo"});
@@ -137,7 +155,7 @@ await runStudio(studio,workspace,["--project",project],async ({bridge,until})=>{
     await until(s=>s.asset_studio.library.revision>0);
     const db=await bridge({op:"asset_library",favorites:true});
     assert.equal(db.active_style,"pbr");
-    assert.equal(db.assets[0].name,"모험가");
+    assert.equal(db.assets[0].name,"변경된 모험가");
     assert.equal(db.queue.length,0);
     assert.equal(db.running,false);
 });
