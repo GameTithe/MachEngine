@@ -189,6 +189,23 @@ void check_particle_lighting(Dx12Renderer& renderer)
     expect_rgb(pixel(renderer, "unlit"), {255, 255, 255}, "unlit sprite changed with lighting");
 }
 
+void check_highlights(Dx12Renderer& renderer)
+{
+    RenderSnapshot scene;
+    scene.vfx = {quad(0.7F, {0, 0, 0, 1}), quad(0.3F, {6, 0, 0, 1})};
+    for (auto& v : scene.vfx[1].vertices) {
+        v.position[0] *= 0.125F;
+        v.position[1] *= 0.125F;
+    }
+    for (int frame = 0; frame < 3; ++frame) checked(renderer.draw(scene, false));
+    const auto edge = pixel(renderer, "bloom", 74);
+    require(edge[0] > 10 && edge[1] == 0 && edge[2] == 0, "missing local red glow outside the luminous quad");
+    expect_rgb(pixel(renderer, "bloom", 108), {}, "highlight leaked across the screen");
+    for (auto& v : scene.vfx[1].vertices) v.color[0] = 0.9F;
+    checked(renderer.draw(scene, false));
+    expect_rgb(pixel(renderer, "no-bloom", 74), {}, "ordinary surfaces retained a stale afterglow");
+}
+
 void check_rejection(Dx12Renderer& renderer)
 {
     RenderSnapshot scene;
@@ -218,7 +235,8 @@ void check_rejection(Dx12Renderer& renderer)
     scene.vfx_lights.resize(max_vfx_lights + 1);
     rejected(batch);
     scene.vfx_lights.clear();
-    checked(renderer.resize(160, 144));
+    checked(renderer.resize(159, 145));
+    batch.vertices[0].color[0] = 1.01F;
     scene.vfx = {batch};
     checked(renderer.draw(scene, false));
     expect_rgb(pixel(renderer, "recovered"), {255, 255, 255}, "renderer did not recover from failed validation");
@@ -235,6 +253,7 @@ try {
     check_depth(renderer, false);
     check_depth(renderer, true);
     check_particle_lighting(renderer);
+    check_highlights(renderer);
     check_rejection(renderer);
     checked(renderer.wait_idle());
     const auto errors = renderer.validation_errors();

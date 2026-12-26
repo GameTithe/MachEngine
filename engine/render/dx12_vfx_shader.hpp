@@ -38,6 +38,7 @@ Texture2D<float4> sprite : register(t0);
 Texture2D<float4> noise_tex : register(t1);
 Texture2D<float> opaque_depth : register(t2);
 SamplerState bilinear : register(s0);
+SamplerState screen_filter : register(s1);
 
 struct Fragment {
     float4 clip : SV_Position;
@@ -119,14 +120,22 @@ float3 local_lighting(float3 world, float3 normal, bool puff) {
     return max(result, 0);
 }
 
-float4 screen_vertex(uint index : SV_VertexID) : SV_Position {
-    return float4(index == 2 ? 3 : -1, index == 1 ? -3 : 1, 0, 1);
+struct Screen {
+    float4 clip : SV_Position;
+    float2 uv : TEXCOORD0;
+};
+
+Screen screen_vertex(uint index : SV_VertexID) {
+    Screen s;
+    s.uv = float2(index == 2 ? 2 : 0, index == 1 ? 2 : 0);
+    s.clip = float4(s.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    return s;
 }
 
 // Depth reconstruction also works on primitive frames that have no normal buffer.
-float4 light_pixel(float4 clip : SV_Position) : SV_Target {
-    float d = opaque_depth.Load(int3(int2(clip.xy), 0));
-    float3 world = surface_position(clip.xy, d);
+float4 light_pixel(Screen s) : SV_Target {
+    float d = opaque_depth.Load(int3(int2(s.clip.xy), 0));
+    float3 world = surface_position(s.clip.xy, d);
     float3 normal = unit(cross(ddx(world), ddy(world)));
     if (d >= 1) return 0;
     if (dot(normal, eye - world) < 0) normal = -normal;
@@ -188,6 +197,44 @@ float4 vfx_pixel(Fragment p) : SV_Target {
     // ONE, INV_SRC_ALPHA handles all three modes when additive uses zero destination attenuation.
     rgb *= blend_mode == 2 ? mask : coverage;
     return float4(clamp(rgb, 0, 65504), blend_mode == 0 ? 0 : coverage);
+}
+
+struct GlowOutput {
+    float4 color : SV_Target0;
+    float4 highlights : SV_Target1;
+};
+
+GlowOutput vfx_glow_pixel(Fragment p) {
+    GlowOutput o;
+    o.color = vfx_pixel(p);
+    float peak = max(o.color.r, max(o.color.g, o.color.b));
+    // Keep the hue of the bright fringe and limit a single firefly's contribution.
+    float scale = clamp(peak - 1, 0, 8) / max(1, peak);
+    o.highlights = float4(o.color.rgb * scale, o.color.a);
+    return o;
+}
+
+float3 tap(float2 uv) {
+    return sprite.SampleLevel(screen_filter, uv, 0).rgb;
+}
+
+float4 downsample(Screen s) : SV_Target {
+    uint w, h;
+    sprite.GetDimensions(w, h);
+    float2 d = 1.0 / float2(w, h);
+    float3 rgb = 4 * tap(s.uv) + tap(s.uv + d) + tap(s.uv - d);
+    d.y *= -1;
+    return float4((rgb + tap(s.uv + d) + tap(s.uv - d)) / 8, 0);
+}
+
+float4 composite_glow(Screen s) : SV_Target {
+    uint w, h;
+    sprite.GetDimensions(w, h);
+    float2 d = 1.0 / float2(w, h);
+    float2 x = float2(d.x, 0), y = float2(0, d.y);
+    float3 rgb = 4 * tap(s.uv) + 2 * (tap(s.uv - x) + tap(s.uv + x) + tap(s.uv - y) + tap(s.uv + y));
+    rgb += tap(s.uv + d) + tap(s.uv - d) + tap(s.uv + x - y) + tap(s.uv - x + y);
+    return float4(0.18 * min(rgb / 16, 4), 0);
 }
 )hlsl";
 

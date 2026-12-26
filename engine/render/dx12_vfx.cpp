@@ -20,6 +20,9 @@ constexpr unsigned max_vertices = 1'200'000;
 constexpr std::size_t max_texture_bytes = 512 * 1024 * 1024;
 constexpr auto depth_read = D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 constexpr auto rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+constexpr auto hdr = DXGI_FORMAT_R16G16B16A16_FLOAT;
+constexpr unsigned glow_levels = 3;
+constexpr unsigned texture_base = 2 + glow_levels;
 
 struct Light {
     std::array<float, 3> position;
@@ -68,12 +71,13 @@ struct Plan {
     std::map<Texture, unsigned> descriptors;
     std::size_t texture_bytes{};
     Camera camera;
+    bool glow{};
 
     unsigned slot(const Texture& image)
     {
         if (!image) return 0;
-        // Slots 0 and 1 are the null sprite and the current opaque depth map.
-        const auto [entry, added] = descriptors.try_emplace(image, static_cast<unsigned>(descriptors.size()) + 2);
+        // Reserve null, depth, and the highlight pyramid ahead of asset textures.
+        const auto [entry, added] = descriptors.try_emplace(image, static_cast<unsigned>(descriptors.size()) + texture_base);
         if (added) {
             if (!image->width || !image->height || image->width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
                 image->height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
@@ -142,10 +146,12 @@ Plan plan_frame(const RenderSnapshot& snapshot)
             !finite(std::array{batch.soft_distance, batch.beam_core, batch.dissolve, batch.erosion, batch.fresnel_power}) ||
             batch.soft_distance < 0 || batch.fresnel_power < 0 || batch.beam_core < 0 || batch.beam_core > 1)
             fail("E_RENDER_VFX", "Invalid effect material parameters");
+        plan.glow |= batch.lit || batch.shape == RenderVfxShape::beam || batch.fresnel_power > 0;
         for (const auto& v : batch.vertices) {
             if (!finite(v.position) || !finite(v.uv) || !finite(v.color) || !finite(v.normal) ||
                 !std::isfinite(v.age) || !std::isfinite(v.seed))
                 fail("E_RENDER_VFX", "Effect vertex contains a non-finite value");
+            plan.glow |= v.color[0] > 1 || v.color[1] > 1 || v.color[2] > 1;
         }
         const auto sprite = plan.slot(batch.texture);
         const auto noise = plan.slot(batch.noise);
@@ -193,12 +199,35 @@ Plan plan_frame(const RenderSnapshot& snapshot)
     return plan;
 }
 
+struct GlowTargets {
+    ComPtr<ID3D12DescriptorHeap> rtvs;
+    std::array<Resource, glow_levels> images;
+    std::array<D3D12_CPU_DESCRIPTOR_HANDLE, glow_levels> views;
+    std::array<D3D12_VIEWPORT, glow_levels> sizes;
+
+    GlowTargets(ID3D12Device* device, unsigned width, unsigned height)
+    {
+        rtvs = descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, glow_levels);
+        constexpr D3D12_CLEAR_VALUE black{hdr};
+        for (unsigned i = 0; i < glow_levels; ++i) {
+            images[i] = create_resource(device, texture(width, height, hdr, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET),
+                D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_HEAP_TYPE_DEFAULT, &black);
+            views[i] = cpu_descriptor(device, rtvs.Get(), i);
+            device->CreateRenderTargetView(images[i].Get(), nullptr, views[i]);
+            sizes[i] = {0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
+            width = (width + 1) / 2;
+            height = (height + 1) / 2;
+        }
+    }
+};
+
 }
 
 struct Dx12Vfx::Pipeline {
     ComPtr<ID3D12RootSignature> root;
-    ComPtr<ID3D12PipelineState> state, lighting;
+    ComPtr<ID3D12PipelineState> state, lighting, glowing, downsample, composite;
     std::map<Texture, Resource> textures;
+    std::shared_ptr<GlowTargets> glow;
 
     Pipeline(ID3D12Device* device, DXGI_FORMAT target, double& compile_ms)
     {
@@ -222,8 +251,11 @@ struct Dx12Vfx::Pipeline {
         sampler.MaxAnisotropy = 1;
         sampler.MaxLOD = D3D12_FLOAT32_MAX;
         sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        auto clamp = sampler;
+        clamp.ShaderRegister = 1;
+        clamp.AddressU = clamp.AddressV = clamp.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
         root = root_signature(device, parameters, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT,
-            std::span{&sampler, 1});
+            std::array{sampler, clamp});
         const D3D12_INPUT_ELEMENT_DESC inputs[]{
             {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(RenderVfxVertex, position)},
             {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(RenderVfxVertex, uv)},
@@ -248,6 +280,13 @@ struct Dx12Vfx::Pipeline {
             D3D12_COLOR_WRITE_ENABLE_BLUE;
         check(device, device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&state)),
             "create effect graphics pipeline", "E_DX12_PSO");
+        const auto bright = compile(vfx_shader, "vfx_glow_pixel", "ps_5_1", compile_ms);
+        auto emissive = desc;
+        emissive.PS = {bright->GetBufferPointer(), bright->GetBufferSize()};
+        emissive.NumRenderTargets = 2;
+        emissive.RTVFormats[1] = hdr;
+        check(device, device->CreateGraphicsPipelineState(&emissive, IID_PPV_ARGS(&glowing)),
+            "create effect highlight pipeline", "E_DX12_PSO");
         const auto screen = compile(vfx_shader, "screen_vertex", "vs_5_1", compile_ms);
         const auto spill = compile(vfx_shader, "light_pixel", "ps_5_1", compile_ms);
         desc.InputLayout = {};
@@ -255,12 +294,25 @@ struct Dx12Vfx::Pipeline {
         desc.PS = {spill->GetBufferPointer(), spill->GetBufferSize()};
         check(device, device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&lighting)),
             "create local effect lighting pipeline", "E_DX12_PSO");
+        desc.DSVFormat = DXGI_FORMAT_UNKNOWN;
+        desc.DepthStencilState.DepthEnable = FALSE;
+        const auto merge = compile(vfx_shader, "composite_glow", "ps_5_1", compile_ms);
+        desc.PS = {merge->GetBufferPointer(), merge->GetBufferSize()};
+        check(device, device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&composite)),
+            "create effect bloom pipeline", "E_DX12_PSO");
+        const auto reduce = compile(vfx_shader, "downsample", "ps_5_1", compile_ms);
+        desc.PS = {reduce->GetBufferPointer(), reduce->GetBufferSize()};
+        desc.BlendState.RenderTarget[0].BlendEnable = FALSE;
+        desc.RTVFormats[0] = hdr;
+        check(device, device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&downsample)),
+            "create effect downsample pipeline", "E_DX12_PSO");
     }
 };
 
 struct Dx12Vfx::Work {
     ComPtr<ID3D12DescriptorHeap> srvs, dsv;
     Resource vertices, camera;
+    std::shared_ptr<const GlowTargets> glow;
     ID3D12Resource* depth{};
     std::vector<TextureUpload> textures;
     std::vector<Draw> draws;
@@ -302,7 +354,7 @@ void Dx12Vfx::prepare(ID3D12Device* device, DXGI_FORMAT target, ID3D12Resource* 
             sizeof(RenderVfxVertex)};
     }
 
-    const auto required = static_cast<unsigned>(plan.descriptors.size()) + 2;
+    const auto required = static_cast<unsigned>(plan.descriptors.size()) + texture_base;
     if (!work.srvs || work.srvs->GetDesc().NumDescriptors < required)
         work.srvs = descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, required, true);
     if (!work.dsv) work.dsv = descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1);
@@ -312,6 +364,16 @@ void Dx12Vfx::prepare(ID3D12Device* device, DXGI_FORMAT target, ID3D12Resource* 
     device->CreateDepthStencilView(depth, &read_depth, work.dsv->GetCPUDescriptorHandleForHeapStart());
     create_srv(device, nullptr, rgba, cpu_descriptor(device, work.srvs.Get(), 0));
     create_srv(device, depth, DXGI_FORMAT_R32_FLOAT, cpu_descriptor(device, work.srvs.Get(), 1));
+    work.glow.reset();
+    if (plan.glow && !work.draws.empty()) {
+        const auto extent = depth->GetDesc();
+        auto& glow = pipeline_->glow;
+        if (!glow || glow->sizes[0].Width != extent.Width || glow->sizes[0].Height != extent.Height)
+            glow = std::make_shared<GlowTargets>(device, static_cast<unsigned>(extent.Width), extent.Height);
+        work.glow = glow;
+        for (unsigned i = 0; i < glow_levels; ++i)
+            create_srv(device, glow->images[i].Get(), hdr, cpu_descriptor(device, work.srvs.Get(), 2 + i));
+    }
     work.textures.clear();
     std::map<Texture, Resource> cache;
     for (const auto& [image, index] : plan.descriptors) {
@@ -347,7 +409,13 @@ void Dx12Vfx::record(const Work& work, ID3D12GraphicsCommandList* commands, D3D1
         commands->DrawInstanced(3, 1, 0, 0);
     }
     if (!work.draws.empty()) {
-        commands->SetPipelineState(pipeline_->state.Get());
+        if (work.glow) {
+            const D3D12_CPU_DESCRIPTOR_HANDLE targets[]{target, work.glow->views[0]};
+            commands->OMSetRenderTargets(2, targets, FALSE, &dsv);
+            constexpr float black[4]{};
+            commands->ClearRenderTargetView(targets[1], black, 0, nullptr);
+        }
+        commands->SetPipelineState((work.glow ? pipeline_->glowing : pipeline_->state).Get());
         commands->IASetVertexBuffers(0, 1, &work.view);
     }
     for (const auto& draw : work.draws) {
@@ -357,6 +425,22 @@ void Dx12Vfx::record(const Work& work, ID3D12GraphicsCommandList* commands, D3D1
         commands->DrawInstanced(draw.count, 1, draw.first, 0);
     }
     transition(commands, work.depth, depth_read, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    if (work.glow) {
+        // Only transparent highlights enter the blur, so ordinary scene brightness cannot trigger bloom.
+        const auto& glow = *work.glow;
+        constexpr auto rt = D3D12_RESOURCE_STATE_RENDER_TARGET, srv = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        for (unsigned i = 0; i < glow_levels; ++i) {
+            const bool last = i + 1 == glow_levels;
+            const auto out = last ? target : glow.views[i + 1];
+            commands->OMSetRenderTargets(1, &out, FALSE, nullptr);
+            commands->RSSetViewports(1, &glow.sizes[last ? 0 : i + 1]);
+            commands->SetPipelineState((last ? pipeline_->composite : pipeline_->downsample).Get());
+            transition(commands, glow.images[i].Get(), rt, srv);
+            commands->SetGraphicsRootDescriptorTable(2, work.gpu(2 + i));
+            commands->DrawInstanced(3, 1, 0, 0);
+            transition(commands, glow.images[i].Get(), srv, rt);
+        }
+    }
 }
 
 }
