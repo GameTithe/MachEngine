@@ -74,6 +74,23 @@ int wmain(int argc, wchar_t** argv) try {
               frame.vfx_lights[1].position[1] == 3 && frame.vfx_lights[0].position[2] == 1,
               "AetherFX -Z must follow attack yaw and Y must become height");
     }
+    {
+        auto each = effects;
+        auto& bytes = each.documents.begin()->second;
+        auto effect = Json::parse(bytes);
+        effect["duration"] = 30.5 / 60.;
+        bytes = effect.dump();
+        each.effects[0]["loop"] = true;
+        vfx::Session loop(each);
+        contracts::RenderSnapshot first, third;
+        for (int i = 0; i < 3; ++i) loop.advance();
+        loop.append(first);
+        for (int i = 0; i < 61; ++i) loop.advance();
+        loop.append(third);
+        check(!first.vfx.empty() && first.vfx.size() == third.vfx.size() &&
+              first.vfx.front().vertices[0].position == third.vfx.front().vertices[0].position,
+              "Loop duration rounded down every cycle");
+    }
     auto hit = effects.effects.at(0);
     hit.update(Json{{"trigger", "hit"}, {"id", "impact"}, {"offset", {1, 2, 3}}});
     effects.effects.push_back(hit);
@@ -101,6 +118,10 @@ int wmain(int argc, wchar_t** argv) try {
     session.trigger("hit", {});
     session.reset();
     check(session.evidence().at("active") == 1, "Old-world effect survived restart");
+    for (int i = 0; i < 64; ++i) session.trigger("hit", {});
+    check(session.evidence().at("active") == 64 && session.evidence().at("dropped") == 1, "Instance budget");
+    session.reset();
+    check(session.evidence().at("active") == 1, "Instance budget did not recover");
     if (argc == 3) {
         for (const auto& item : fs::directory_iterator(library))
             if (item.path().extension() == ".json" && item.path().stem() != "meteor") inspect(item.path());

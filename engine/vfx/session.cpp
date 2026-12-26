@@ -9,6 +9,8 @@ namespace maha::vfx {
 namespace {
 
 constexpr double tick_rate = kernel::FixedClock::ticks_per_second;
+// Each AetherFX CPU instance owns a copy of its compiled RGBA32F textures.
+constexpr std::size_t max_live_pixels = 16 * 1024 * 1024;
 
 [[noreturn]] void fail(std::string_view id, std::string message)
 {
@@ -111,9 +113,11 @@ void Session::reset()
 void Session::trigger(std::string_view event, kernel::Vec3 origin, double yaw)
 {
     auto& state = *state_;
+    std::size_t live_pixels{};
+    for (const auto& instance : state.instances) live_pixels += instance.binding->resources->pixels;
     for (auto& binding : state.bindings) {
         if (binding.trigger != event) continue;
-        if (state.instances.size() >= 64) {
+        if (state.instances.size() >= 64 || live_pixels + binding.resources->pixels > max_live_pixels) {
             ++state.dropped;
             continue;
         }
@@ -125,6 +129,7 @@ void Session::trigger(std::string_view event, kernel::Vec3 origin, double yaw)
         transform.origin.z += origin.z;
         transform.yaw = yaw;
         state.instances.push_back({std::move(runtime), &binding, transform});
+        live_pixels += binding.resources->pixels;
         ++binding.started;
     }
     state.peak = std::max(state.peak, state.instances.size());
@@ -135,13 +140,16 @@ void Session::advance()
     std::erase_if(state_->instances, [](Instance& playing) {
         const auto& binding = *playing.binding;
         const auto& data = *binding.resources;
-        const auto delta = data.speed / tick_rate;
-        if (playing.time + delta > data.duration + 1e-9 && playing.time > 0.) {
+        const double next = playing.time + data.speed / tick_rate;
+        if (next > data.duration + 1e-9 && playing.time > 0.) {
             if (!binding.loop) return true;
             check_status(aetherfx_runtime_reset(playing.runtime.get()), binding.id);
-            playing.time = 0.;
+            // Carry the fractional tick so a looping animation stays in phase with the game.
+            playing.time = std::fmod(next, data.duration);
+            if (playing.time < 1e-9) playing.time = data.duration;
+        } else {
+            playing.time = next;
         }
-        playing.time += delta;
         check_status(aetherfx_runtime_simulate_to(playing.runtime.get(), playing.time), binding.id);
         return false;
     });
