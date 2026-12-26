@@ -63,6 +63,29 @@ bool registered(const Json& version)
     return !text(version, "asset_id").empty() && !critical(version) && !flag(version, "stale");
 }
 
+const Json& art_at(const Json& queue, const ArtIndex& index, std::size_t n)
+{
+    const auto [job, item] = index.images.at(n);
+    return list(queue.at(job),"artifacts").at(item);
+}
+
+std::string art_label(const Json& image)
+{
+    const auto& stage = text(image,"stage");
+    const auto name = stage == "sheet" ? "4면도" : stage == "detail" ? "상세도" : "원화";
+    const auto score = number(image,"score",-1);
+    return score < 0 ? std::string(name) : std::format("{} {}점",name,score);
+}
+
+std::string progress_label(const Json& job)
+{
+    const auto& status = text(job,"status");
+    if (status == "failed") return "생성 실패";
+    if (status == "running") return "진행 중";
+    if (status == "done") return "완료";
+    return "생성 대기";
+}
+
 std::string status_label(const std::string& status)
 {
     if (status == "approved") return "자동 승인";
@@ -105,6 +128,8 @@ void issues(const Json& report)
 void Frame::select(const Json& asset, const Json& version)
 {
     if (data.selected != text(asset,"id")) {
+        data.art_image.clear();
+        data.art_job.clear();
         data.reference.clear();
         data.compare_source = "concept";
         data.detail = "model";
@@ -132,11 +157,29 @@ void Frame::drag(const Json& asset, const Json& version)
 void Frame::update_index()
 {
     const auto& assets = list(snapshot, "assets");
-    const Json key = {field(snapshot,"revision"), assets.size(), data.search, data.category, data.folder,
+    const Json key = {field(snapshot,"revision"), assets.size(), list(snapshot,"queue").size(), data.search, data.category, data.folder,
                       data.favorites, data.sort};
     if (key == data.filter_key && snapshot.contains("revision")) return;
     data.filter_key = key;
     data.filtered.clear();
+    // Keep snapshot indices, never references into a replaced worker response.
+    data.art.clear();
+    const auto& queue = list(snapshot,"queue");
+    for (std::size_t i=0; i<queue.size(); ++i) {
+        const auto& job = queue[i];
+        const auto& asset = text(job,"asset");
+        if (asset.empty() || text(job,"kind")=="validate") continue;
+        auto [it, fresh] = data.art.try_emplace(asset);
+        auto& index = it->second;
+        const auto priority = [](const Json& j) {
+            const auto& status = text(j,"status");
+            return status=="running" ? 2 : status=="pending" ? 1 : 0;
+        };
+        if (fresh || priority(job)>=priority(queue[index.job])) index.job = i;
+        const auto& images = list(job,"artifacts");
+        for (std::size_t k=0; k<images.size(); ++k)
+            if (!text(images[k],"image").empty()) index.images.emplace_back(i,k);
+    }
     std::set<std::string> folders;
     const auto query = lower(trim(data.search));
     for (std::size_t i=0; i < assets.size(); ++i) {
@@ -266,7 +309,14 @@ void Frame::grid(const std::vector<const Json*>& filtered)
                 draw->AddRectFilled(origin,end,hover ? IM_COL32(49,59,72,255) : IM_COL32(40,46,56,255),6*s);
                 const auto picture_min = origin + ImVec2(2*s,2*s);
                 const auto picture_max = flat ? origin+ImVec2(50*s,h-2*s) : end-ImVec2(2*s,(compact?25:46)*s);
-                draw_image(path(thumbnail(v)),picture_min,picture_max,256);
+                const auto art = data.art.find(id);
+                const auto& queue = list(snapshot,"queue");
+                const auto& job = art==data.art.end() ? v : queue[art->second.job];
+                const auto& image = !v.is_null() || art==data.art.end() || art->second.images.empty()
+                    ? v : art_at(queue,art->second,art->second.images.size()-1);
+                const auto status = progress_label(job);
+                const auto color = text(job,"status")=="failed" ? red : sky;
+                draw_image(path(thumbnail(image)),picture_min,picture_max,256);
                 draw->AddRect(origin,end,chosen ? accent : hover ? muted : line,6*s,chosen ? 2*s : s);
                 if (!flat) {
                     draw->AddCircleFilled(star_center,11*s,top);
@@ -274,24 +324,26 @@ void Frame::grid(const std::vector<const Json*>& filtered)
                     const auto& versions = list(asset,"versions");
                     if (versions.size() > 1 || compact || versions.empty()) {
                         const auto mark = origin + ImVec2(8*s,6*s);
-                        const auto label = versions.empty() ? "생성 전" : compact ? score_label(v) :
+                        const auto label = versions.empty() ? status : compact ? score_label(v) :
                                            std::format("{}개", versions.size());
                         draw->AddRectFilled(mark, mark+ImGui::CalcTextSize(label.c_str())+ImVec2(10*s,4*s),top,4*s);
-                        draw->AddText(mark+ImVec2(5*s,2*s),compact ? score_color(v) : sky,label.c_str());
+                        draw->AddText(mark+ImVec2(5*s,2*s),versions.empty() ? color : compact ? score_color(v) : sky,label.c_str());
                     }
                 }
                 const auto x = origin.x+(flat ? 55 : 9)*s;
                 const auto y = end.y-((compact && !flat)?24:45)*s;
                 clip_label({x,y},{end.x-6*s,y+23*s},text(asset,"name"),chosen?aqua:ink);
                 if (flat || !compact) {
-                    const auto stat = score_label(v);
+                    const auto stat = !v.is_null() ? score_label(v) : image.is_null() || flat ? status : art_label(image);
                     const auto score_x = end.x - ImGui::CalcTextSize(stat.c_str()).x - 8*s;
                     clip_label({x,y+22*s},{score_x-3*s,end.y-2*s},
-                               category_label(snapshot,text(asset,"category")),muted);
-                    clip_label({std::max(score_x,x),y+22*s},{end.x,end.y-2*s},stat,score_color(v));
+                               v.is_null() && image.is_null() ? text(job,"stage") : category_label(snapshot,text(asset,"category")),muted);
+                    clip_label({std::max(score_x,x),y+22*s},{end.x,end.y-2*s},stat,v.is_null() ? color : score_color(v));
                 }
                 if (hover) {
-                    const auto help = text(asset,"name") + "  ·  " + version_label(v) + "  ·  " + score_label(v)
+                    const auto help = text(asset,"name") + "  ·  " + (v.is_null() ?
+                          status + "  " + text(job,"stage") + "\n" + text(job,"error") :
+                          version_label(v) + "  ·  " + score_label(v))
                         + (popup || !registered(v) ? "" : "\n장면으로 끌어 놓아 배치");
                     tip(on_star ? "즐겨찾기 전환" : help.c_str());
                 }
@@ -345,6 +397,72 @@ void Frame::library()
     ImGui::EndChild();
 }
 
+void Frame::artwork(const ArtIndex& index)
+{
+    const auto& queue = list(snapshot,"queue");
+    auto owner = index.job;
+    if (!index.images.empty()) {
+        const auto last = index.images.size()-1;
+        std::size_t selected = last;
+        bool follow = true;
+        Options images;
+        for (std::size_t i=0; i<=last; ++i) {
+            const auto& image = art_at(queue,index,i);
+            const auto& job = queue[index.images[i].first];
+            if (data.art_image==text(image,"image") &&
+                (data.art_job.empty() || data.art_job==text(job,"id"))) {
+                selected = i;
+                follow = false;
+            }
+            const auto checked = number(image,"score",-1)>=0;
+            const auto verdict = !checked ? "미검증" : flag(image,"eligible") ? "통과" : "검수 보류";
+            images.emplace_back(std::to_string(i),std::format("{}  ·  {}  ·  {}",i+1,art_label(image),verdict));
+        }
+        auto choice = images[selected].first;
+        if (combo("art.select","생성 이미지",choice,images)) {
+            selected = static_cast<std::size_t>(std::ranges::find(images,choice,&Options::value_type::first)-images.begin());
+            follow = false;
+        }
+        if (last>0 || index.images[last].first!=index.job) {
+            if (button("art.previous","이전",selected>0)) { --selected; follow = false; }
+            ImGui::SameLine();
+            if (button("art.next","다음",selected<last)) { ++selected; follow = false; }
+            next(110*s);
+            if (button("art.latest","최신 보기",true,false,follow)) { selected=last; follow=true; }
+        }
+        data.displayed_art = text(art_at(queue,index,selected),"image");
+        // Multiple attempts can share an input image. Bind retry to the inspected job.
+        if (!follow) owner = index.images[selected].first;
+        data.art_image = follow ? "" : data.displayed_art;
+        data.art_job = follow ? "" : text(queue[owner],"id");
+    }
+    const auto& job = queue[owner];
+    const auto& status = text(job,"status");
+    const bool failed = status=="failed";
+    badge(progress_label(job).c_str(),failed ? red : sky);
+    if (status=="running" || status=="pending") {
+        next(125*s);
+        wrap(text(job,"stage"),muted);
+    }
+    if (failed) {
+        next(125*s);
+        if (button("art.retry","재시도 대기열에 추가",ready()))
+            send({{"action","retry"},{"job",text(job,"id")},{"start",false}});
+    }
+    next(100*s);
+    if (button("art.queue","대기열 보기")) {
+        data.filter_job.clear();
+        data.tab="queue";
+    }
+    if (index.images.empty()) {
+        wrap(failed ? "저장된 이미지가 없습니다." : "첫 이미지가 준비되면 여기에 표시됩니다.",muted);
+    } else {
+        const auto space = ImGui::GetContentRegionAvail().y;
+        picture("art.image",data.displayed_art,std::max(120*s,space-(failed?65:4)*s));
+    }
+    if (failed) wrap(text(job,"error"),red);
+}
+
 void Frame::inspector(const Json& asset, const Json& version)
 {
     const auto w = ImGui::GetContentRegionAvail().x;
@@ -358,7 +476,8 @@ void Frame::inspector(const Json& asset, const Json& version)
     ImGui::PushID(text(asset,"id").c_str());
     const auto pos = ImGui::GetCursorScreenPos();
     const auto h = ImGui::GetFrameHeight();
-    const auto score = score_label(version);
+    const auto art = data.art.find(text(asset,"id"));
+    const auto score = version.is_null() ? category_label(snapshot,text(asset,"category")) : score_label(version);
     const auto width = std::max(60*s, w - ImGui::CalcTextSize(score.c_str()).x - 28*s);
     ImGui::InvisibleButton("##model_title",{width,h});
     tip(registered(version) && !popup ? "장면에 끌어 놓아 배치" : name.c_str());
@@ -385,19 +504,31 @@ void Frame::inspector(const Json& asset, const Json& version)
         tip("이 버전을 등록해 이후 배치의 기본값으로 지정합니다. 이미 배치한 객체는 그대로 유지됩니다.");
     }
 
-    constexpr std::array<std::pair<const char*,const char*>,5> details{{
-        {"model","3D"}, {"compare","비교"}, {"history","버전"}, {"quality","품질"}, {"info","정보"}
-    }};
+    Options details;
+    if (!versions.empty()) details.emplace_back("model","3D");
+    if (versions.empty() || (art!=data.art.end() && !art->second.images.empty()))
+        details.emplace_back("art","원화");
+    if (!versions.empty())
+        details.insert(details.end(),{{"compare","비교"},{"history","버전"},{"quality","품질"}});
+    details.emplace_back("info","정보");
+    if (std::ranges::find(details,data.detail,&Options::value_type::first)==details.end())
+        data.detail = details.front().first;
     const auto spacing = ImGui::GetStyle().ItemSpacing;
-    if (w >= 267*s) {
+    if (w >= 50*s*details.size()) {
         for (std::size_t i=0; i<details.size(); ++i) {
-            const auto [key,label] = details[i];
+            const auto& [key,label] = details[i];
             if (i) ImGui::SameLine();
-            if (button(std::string("detail.")+key,label,true,false,data.detail==key,(w-4*spacing.x)/5))
-                data.detail = key;
+            const auto tab_width = (w + spacing.x)/static_cast<float>(details.size()) - spacing.x;
+            if (button("detail."+key,label.c_str(),true,false,data.detail==key,tab_width)) data.detail = key;
         }
     } else {
-        combo("detail","보기",data.detail,Options(details.begin(), details.end()));
+        combo("detail","보기",data.detail,details);
+    }
+    if (data.detail=="art") {
+        if (art!=data.art.end()) artwork(art->second);
+        else wrap("연결된 생성 작업이 없습니다.",muted);
+        ImGui::PopID();
+        return;
     }
     const auto available = ImGui::GetContentRegionAvail();
     const float body = std::max(255*s, available.y - 2*(h + spacing.y));

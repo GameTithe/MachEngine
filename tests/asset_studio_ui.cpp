@@ -381,6 +381,75 @@ void version_actions(TestUi& app)
             "image-only variation restored a removed prompt");
 }
 
+void generated_art(TestUi& app)
+{
+    app.ui.reset();
+    app.snapshot = library();
+    app.snapshot["assets"].push_back({{"id","knife"},{"name","기본칼"},{"category","weapon"},
+                                      {"current",""},{"versions",Json::array()}});
+    auto& queue = app.snapshot["queue"];
+    queue.push_back({{"id","blade"},{"asset","knife"},{"status","pending"},{"kind","generate"},
+                     {"stage","대기"},{"artifacts",Json::array()}});
+    app.ui.apply({{"tab","library"},{"asset","knife"}});
+    app.draw();
+    require(app.ui.state()["detail"]=="art" && app.ui.state()["displayed_art"]=="" &&
+            !app.control("art.queue").is_null() && app.control("art.retry").is_null(),"pending generation");
+    auto& job = queue[0];
+    job.update({{"status","running"},{"stage","원화 검사"}});
+    auto& images = job["artifacts"];
+    images.push_back({{"stage","concept"},{"image","material.png"},{"score",-1},{"eligible",false}});
+    app.snapshot["revision"] = 2;
+    app.draw();
+    require(app.ui.state()["displayed_art"]=="material.png" && app.control("art.image").at("enabled")==true,
+            "in-progress artwork hidden");
+    images[0]["score"] = 84;
+    images.push_back({{"stage","concept"},{"image","material-alternate.png"},{"score",83},{"eligible",false}});
+    job.update({{"status","failed"},{"error","발광 효과"}});
+    app.snapshot["revision"] = 3;
+    app.draw();
+    require(app.ui.state()["displayed_art"]=="material-alternate.png" &&
+            app.ui.state(false)["displayed_art"]=="" && app.control("place").is_null() &&
+            app.control("activate").is_null(),"failed review should show the last image without publishing");
+    app.click("art.previous");
+    require(app.ui.state()["displayed_art"]=="material.png","previous rejected image unavailable");
+    app.click("art.latest");
+    require(app.ui.state()["displayed_art"]=="material-alternate.png","latest image unavailable");
+    app.click("art.retry");
+    require(app.command.at("action")=="retry" && app.command.at("job")=="blade" &&
+            app.command.at("start")==false,"retry must only enqueue");
+    app.ui.apply({{"asset","knife"},{"detail","art"},{"art_image","../outside.png"}});
+    app.draw();
+    require(app.ui.state()["displayed_art"]=="material-alternate.png","displayed non-artifact path");
+    auto newer = job;
+    newer.update({{"id","later"},{"status","pending"},{"stage","대기"},{"artifacts",Json::array()}});
+    queue.push_back(newer);
+    app.snapshot["revision"]=4;
+    app.draw();
+    require(app.control("art.retry").is_null() && app.ui.state()["displayed_art"]=="material-alternate.png",
+            "queued retry lost the previous artwork or used its status");
+    queue[1] = queue[0];
+    queue[1]["id"]="later";
+    app.snapshot["revision"]=5;
+    app.draw();
+    app.click("art.retry");
+    require(app.command.at("job")=="later","latest retry selected wrong job");
+    app.click("art.previous");
+    app.click("art.previous");
+    app.click("art.retry");
+    require(app.command.at("job")=="blade","shared input image retried an unrelated job");
+    queue[0]["asset"]="fox";
+    app.snapshot["revision"]=6;
+    app.ui.apply({{"asset","fox"},{"detail","model"}});
+    app.draw();
+    require(app.ui.state()["displayed_art"]=="" && app.control("place").at("enabled")==true,
+            "failed regeneration replaced existing model");
+    app.click("detail.art");
+    require(app.ui.state()["displayed_art"]=="material-alternate.png","existing model hides rejected art");
+    app.click("detail.model");
+    require(app.ui.state()["version"]=="primary" && app.control("place").at("enabled")==true,
+            "model selection lost after viewing rejected art");
+}
+
 void pending_disclosure()
 {
     asset_ui::QueueIndex jobs;
@@ -445,6 +514,7 @@ int main()
         boundaries(app);
         metadata_edits(app);
         version_actions(app);
+        generated_art(app);
         pending_disclosure();
         refresh_and_dialog(app);
         std::cout << "Asset library, version, placement, validation, generation, queue, style and layout checks passed\n";
