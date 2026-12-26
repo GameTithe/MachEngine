@@ -1250,6 +1250,7 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     }
     const auto latest = snapshot_project(root);
     if (latest.revision != active.revision || latest.document != active.document
+        || assets::read_vfx_catalog(root).active_manifest() != vfx.active_manifest()
         || Json::parse(read_all(root / ".maha" / "build.json")) != receipt) {
         throw ValidationError("E_BUILD_STALE", path_text(root), "Project or build changed while staging the package");
     }
