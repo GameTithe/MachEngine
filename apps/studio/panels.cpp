@@ -805,7 +805,8 @@ void Editor::vfx_panel()
 
 void Editor::character_panel()
 {
-    asset_client_.open();
+    // Initial docking can briefly draw a tab that will actually be hidden.
+    if (!ImGui::IsWindowAppearing()) asset_client_.open();
     if (ImGui::SmallButton(advanced_assets_ ? "AI 에셋 스튜디오로 돌아가기" : "기존 작업창 · 툰 조명"))
         advanced_assets_ = !advanced_assets_;
     record("character.advanced", "기존 작업창 · 툰 조명", true, {}, advanced_assets_, "toggle");

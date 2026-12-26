@@ -544,6 +544,8 @@ void Editor::apply(const Json& command, bool local)
     }
     if (op == "asset_studio") {
         const auto action = command.at("action").get<std::string>();
+        if (command.contains("revision") && command.at("revision") != asset_client_.snapshot().at("revision"))
+            reject("E_STALE_CONTEXT", "에셋 목록이 변경되었습니다. 최신 버전을 확인하세요.");
         if (action == "navigate" || action == "preview") {
             if (action == "navigate") asset_ui_.apply(command);
             else compositor_.preview().apply(command.at("options"));
@@ -741,6 +743,7 @@ Json Editor::state() const
         panels[p.id] = {{"label", p.label}, {"open", p.open}, {"visible", p.visible && p.open},
                         {"focused", p.focused}, {"bounds", {p.pos.x, p.pos.y, p.size.x, p.size.y}}};
     }
+    const bool asset_ui_visible = !advanced_assets_ && panels.at("character").at("visible").get<bool>();
     auto scene = draft().scene;
     for (auto& e : scene.at("entities")) {
         e["name"] = entity_name(e);
@@ -760,7 +763,7 @@ Json Editor::state() const
         {"preset", project.at("preset").at("id")}, {"revision", revision()}, {"edit_revision", edit_revision_},
         {"context", context()}, {"selected", selected().empty() ? Json(nullptr) : Json(selected())},
         {"panels", panels}, {"controls", controls_}, {"scene", std::move(scene)},
-        {"asset_studio", {{"library",asset_client_.state()},{"ui",asset_ui_.state()},
+        {"asset_studio", {{"library",asset_client_.state()},{"ui",asset_ui_.state(asset_ui_visible)},
                           {"preview",compositor_.preview().state()},{"advanced",advanced_assets_},
                           {"refreshing",asset_refresh_.valid()}}},
         {"viewport", viewport_.state(true)}, {"camera", view_state_.at("camera")}, {"tool", tool_},
@@ -869,11 +872,10 @@ void Editor::update(bool minimized)
 {
     poll_work();
     if (asset_client_.poll()) {
-        // Listing cooked files takes an exclusive project lease. Only rescan
-        // for changed bindings and keep it serialized with document operations.
+        // Worker receipts and library revisions do not change scene guards.
+        // Only a changed AssetDB binding below invalidates the editor context.
         const bool changed = asset_client_.reconcile(document_.saved.at("assets"));
         if (changed && !asset_client_.snapshot().at("running").get<bool>()) sync_assets_ = true;
-        touch();
     }
     if (asset_refresh_.valid() && asset_refresh_.wait_for(0s) == std::future_status::ready) {
         try {

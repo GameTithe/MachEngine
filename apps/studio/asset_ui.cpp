@@ -178,8 +178,9 @@ void Frame::send(Json message)
 {
     if (sent || pending) return;
     if (!message.contains("op")) message["op"] = "asset_studio";
-    // A second editor or MCP can change the same fields after the last snapshot.
-    if (text(message,"action") == "edit" && field(snapshot,"revision").is_number_unsigned())
+    // Save or start exactly the items shown when the user clicked.
+    const auto& action = text(message,"action");
+    if ((action == "edit" || action == "run") && field(snapshot,"revision").is_number_unsigned())
         message["revision"] = field(snapshot,"revision");
     sent = true;
     data.notice.clear();
@@ -532,7 +533,7 @@ void AssetUi::draw(Theme& theme, void* window, const fs::path& project, const Js
     asset_ui::Frame{*impl_, theme, window, project, snapshot, can_edit, pending, submit, preview, theme.scale, saved}.render();
 }
 
-Json AssetUi::state() const
+Json AssetUi::state(bool visible) const
 {
     const auto& d = *impl_;
     return {{"tab",d.tab}, {"asset",d.selected}, {"version",d.version}, {"detail",d.detail},
@@ -542,7 +543,7 @@ Json AssetUi::state() const
                      {"name",d.generate.name},{"prompt",d.generate.prompt},{"has_image",!d.generate.image.empty()},
                      {"source_asset",d.generate.asset},{"source_version",d.generate.version},{"variation",d.generate.variation},
                      {"visual",d.generate.visual},{"repair",d.generate.repair},{"style_id",d.generate.style}}},
-            {"style_id",d.style.id}, {"controls",d.controls}};
+            {"style_id",d.style.id}, {"controls",visible ? d.controls : Json::array()}};
 }
 
 void AssetUi::apply(const Json& args)

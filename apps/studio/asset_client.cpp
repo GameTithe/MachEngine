@@ -260,7 +260,15 @@ void AssetClient::launch(const Json& command, bool from_picker, bool recovery)
     {
         std::ofstream file(request, std::ios::binary);
         file.exceptions(std::ios::badbit | std::ios::failbit);
-        file << command.dump();
+        // Pin the editor snapshot across process startup. The worker checks it
+        // under lock before changing metadata or submitting a batch to ChatGPT.
+        if ((action == "run" || action == "edit") && !command.contains("revision")) {
+            auto guarded = command;
+            guarded["revision"] = d.snapshot.at("revision");
+            file << guarded.dump();
+        } else {
+            file << command.dump();
+        }
         file.close();
     }
     // Pass user text only as UTF-8 JSON. Never splice it into a shell command.

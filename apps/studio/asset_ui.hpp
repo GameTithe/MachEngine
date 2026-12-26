@@ -17,7 +17,7 @@ public:
     ~AssetUi();
     void draw(Theme& theme, void* window, const fs::path& project, const Json& snapshot,
               bool can_edit, bool pending, const Submit& submit, ModelPreview& preview, bool saved = true);
-    Json state() const;
+    Json state(bool visible = true) const;
     const Json& controls() const;
     void apply(const Json& navigation);
     void reset();

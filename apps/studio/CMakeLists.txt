@@ -76,7 +76,7 @@ if(BUILD_TESTING)
         endif()
         if(EXISTS "${asset_python}")
             add_test(NAME studio_asset_studio COMMAND "${MAHA_NODE_COMMAND}" "${PROJECT_SOURCE_DIR}/tests/studio_asset_studio.mjs"
-                "$<TARGET_FILE:MachStudio>" "$<TARGET_FILE:maha>")
+                "$<TARGET_FILE:MachStudio>" "$<TARGET_FILE:maha>" "${asset_python}")
             add_test(NAME studio_asset_worker COMMAND "${asset_python}" -X utf8 -m unittest discover
                 -s "${PROJECT_SOURCE_DIR}/tools/character" -p "test_asset*.py")
             set_tests_properties(studio_asset_studio studio_asset_worker PROPERTIES RUN_SERIAL TRUE
