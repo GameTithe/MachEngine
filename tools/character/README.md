@@ -1,10 +1,10 @@
-# MachEngine 캐릭터 생성 도구
+# MachEngine 3D 모델 생성 도구
 
 게임 실행과 분리된 Python 작업창과 CLI다. 원화 승인, 4면 입력, Pixal3D Multiview, Blender 후처리, 프로젝트 등록을 독립적으로 실행한다. 작업 중인 모델은 프로젝트 밖에 둔다.
 
-MachStudio의 `캐릭터 생성` 도킹 패널에서 프로젝트별 작업창을 열거나 재개할 수 있다. 생성·등록 후 `등록 에셋 새로고침`을 누르면 AssetDB에서 모델을 선택해 장면에 배치하고 프리팹으로 만들 수 있다. 배치와 툰 조명 편집은 MachStudio의 초안 히스토리에 포함되며 실행 취소·다시 실행을 지원한다. 툰 조명 편집에는 ambient, shadow_strength, softness, face_fill, light_lux, exposure_ev, light_direction, outline_color를 제공한다.
+MachStudio의 `3D 모델` 도킹 패널에서 프로젝트별 작업창을 열거나 재개할 수 있다. 생성·등록 후 `등록 에셋 새로고침`을 누르면 AssetDB에서 모델을 선택해 장면에 배치하고 프리팹으로 만들 수 있다. 배치와 툰 조명 편집은 MachStudio의 초안 히스토리에 포함되며 실행 취소·다시 실행을 지원한다. 툰 조명 편집에는 ambient, shadow_strength, softness, face_fill, light_lux, exposure_ev, light_direction, outline_color를 제공한다.
 
-네이티브 패널은 작업 중간 파일을 저장소 밖의 `out/character-jobs/<project-id>`에 보관한다. `out/`은 Git에서 제외된다. 수동 작업창의 `design.json`은 이미지 경로, 프롬프트, 품질 선택을 보존하고, `studio.log`의 마지막 단계 상태는 MachStudio에서 다시 볼 수 있다. Python 3, Tk/Pillow 의존성 및 `assetcook.exe`가 필요하다.
+네이티브 패널은 작업 중간 파일을 저장소 내 `out/character-jobs/<project-id>`에 보관한다. `out/`은 Git에서 제외된다. 수동 작업창의 `design.json`은 이미지 경로, 프롬프트, 품질 선택을 보존하고, `studio.log`의 마지막 단계 상태는 MachStudio에서 다시 볼 수 있다. Python 3, Tk/Pillow 의존성 및 `assetcook.exe`가 필요하다.
 
 ## 환경
 
@@ -26,18 +26,42 @@ vae/trellis_2_texture_vae_bf16.safetensors
 python ComfyUI/main.py --listen 127.0.0.1 --port 8197 --disable-auto-launch --lowvram --reserve-vram 1.2
 ```
 
-## 캐릭터 작업창
+## 3D 모델 작업창
 
 ```powershell
 python tools/character/studio.py --job jobs/cat --project C:/Games/Test --assetcook C:/bin/assetcook.exe
 ```
 
-- **개별**에서 프롬프트, 이미지 또는 둘 다 입력하고 시도 횟수(1~99)를 정한 뒤 **생성 시작**을 누른다.
-- **벌크**에서는 같은 입력을 **큐에 추가**로 쌓고 **대기 큐 실행**을 누른다. 실행 당시 대기 중인 항목만 순서대로 처리한다. 실행 중 추가한 항목은 다음 실행까지 대기한다.
-- 프롬프트만 있으면 원화를 만들고 이미지가 함께 있으면 참고해 수정한다. 이미지만 입력하면 그 이미지를 원화로 사용한다. 한 번 시작하면 4면 생성, high 품질의 전신·머리·상체·하체 생성, Blender 조립·리깅, 프로젝트가 지정된 경우 에셋 등록까지 진행한다. 장면 배치는 별도다.
+- **개별**에서 카테고리를 고르고 프롬프트, 이미지 또는 둘 다 입력하고 시도 횟수(1~99)를 정한 뒤 **생성 시작**을 누른다.
+- **벌크**에서는 입력마다 카테고리와 횟수를 바꿔 **큐에 추가**로 쌓고 **대기 큐 실행**을 누른다. 실행 당시 대기 중인 항목만 순서대로 처리한다. 실행 중 추가한 항목은 다음 실행까지 대기한다.
+- 프롬프트만 있으면 원화를 만들고 이미지가 함께 있으면 참고해 수정한다. 이미지만 입력하면 그 이미지를 원화로 사용한다. 시작하면 4면 생성, 카테고리별 메시 생성, Blender 후처리, 프로젝트가 지정된 경우 에셋 등록까지 진행한다. 장면 배치는 별도다.
 - 같은 큐는 한 시도씩 실행한다. Windows에서는 여러 프로젝트와 CLI가 같은 GPU 잠금을 공유한다. Pixal3D 실행부터 Blender 종료까지 모델링은 한 건씩 처리한다. ChatGPT 이미지 생성은 잠금을 사용하지 않는다.
 - 횟수만큼 독립된 결과를 만든다. 시도마다 ChatGPT 이미지 생성 요청이 1~2회 발생한다. 큐는 `queue.json`, 입력 사본은 `inputs/`, 결과·진행 기록은 `attempts/<id>/`에 보관한다. 실패해도 다음 작업을 계속한다. **실패 재시도** 후 **대기 큐 실행**으로 완료된 단계를 재사용한다.
-- **이번 시도 후 멈춤**은 진행 중인 시도를 끝낸 뒤 대기열을 보존한다. 재시작 시 자동 전송하지 않는다. 기존 수동 작업창은 `--manual`로 실행한다.
+- **이번 시도 후 멈춤**은 진행 중인 시도를 끝낸 뒤 대기열을 보존한다. 재시작 시 자동 전송하지 않는다. 기존 인간형 캐릭터 전용 수동 작업창은 `--manual`로 실행한다.
+
+## 카테고리와 공통 프롬프트
+
+`categories.py`에서 카테고리별 설명, 원화 지시문, 목표 삼각형 수와 크기를 함께 관리한다. 원화 생성, 참고 이미지 수정, 4면 생성, 캐릭터 부위 상세 생성은 같은 조명·효과 규칙을 사용한다. 균일한 색과 투명 배경을 요청하고 발광·반사광·그림자·파티클 등 효과를 제외한다. 업로드한 원본 파일은 변경하지 않는다. 생성 모델이 지시를 따랐는지는 결과에서 확인한다.
+
+| 카테고리 | CLI 키 | 생성 지침 | 기본 크기 | 목표 삼각형 |
+| --- | --- | --- | --- | --- |
+| 인간형 캐릭터 | character | 전신 A포즈, 빈손, 손가락과 발 보이기, 무기·소품 제외 | 키 1.8 m 기준 | 60,000 |
+| 동물·크리처 | creature | 종에 맞는 자세, 꼬리와 다리 분리 | 1.5 m | 45,000 |
+| 무기 | weapon | 사용자·거치대 없이 손잡이 아래로 세우기 | 1 m | 18,000 |
+| 소품·아이템 | prop | 온전한 물건 하나, 손과 받침대 제외 | 0.5 m | 16,000 |
+| 건축·환경 | environment | 장면 전체가 아닌 배치 가능한 단일 모듈 | 4 m | 50,000 |
+| 탈것 | vehicle | 탑승자 없이 정지, 바퀴와 차체 형태 유지 | 4.5 m | 55,000 |
+
+- 자동 작업창은 인간형만 전신·머리·상체·하체를 생성한 뒤 조립하고 초기 리그를 만든다. 나머지는 4면도 한 장에서 정적 메시 하나를 생성한다. 정적 모델은 비율을 유지한 채 가장 긴 축을 표의 크기로 맞추고 원점을 바닥 중앙에 둔다. 동물 골격, 바퀴 회전, 무기 장착점 등은 생성하지 않는다.
+- `queue.json`에 시도별 카테고리를 저장하고 재시도 시 보존한다. 기존 작업에 카테고리가 없으면 `character`다. `build.json`에서 실제 생성 설정과 삼각형 수를 확인할 수 있다.
+- CLI는 원화, 4면도, 메시 생성 명령에 같은 `--category`를 준다. 생략하면 캐릭터다. 정적 모델에는 `--rig`, 인체 부위 입력, `fast` 외의 품질을 지정할 수 없다.
+
+```powershell
+$tool = 'tools/character/pipeline.py'
+python $tool concept --category prop --prompt '청록색 나무 보물상자' --output chest.png
+python $tool turnaround --category prop --reference chest.png --approve --output chest-views.png
+python $tool build --category prop --sheet chest-views.png --approve --auto-runtime --job jobs/chest
+```
 
 ## 원화와 피드백
 
@@ -58,7 +82,7 @@ python $tool turnaround --reference cat2.png --approve --output views.png
 
 ## 로컬 생성과 등록
 
-정면, 왼쪽을 보는 옆면, 후면, 오른쪽을 보는 옆면 순서의 동일 폭 4칸을 사용한다. 동일 A 자세와 키, 소품 위치와 투명 배경을 확인한다. 캐릭터가 칸 경계를 넘으면 원화를 다시 준비한다.
+정면, 왼쪽을 보는 옆면, 후면, 오른쪽을 보는 옆면 순서의 동일 폭 4칸을 사용한다. 일정한 비율과 자세, 투명 배경을 확인한다. 대상이 칸 경계를 넘으면 원화를 다시 준비한다.
 
 ```powershell
 python $tool build --sheet views.png --approve --job jobs/cat --rig
@@ -66,12 +90,12 @@ python $tool publish --job jobs/cat --approve --project C:/Games/Test --assetcoo
 python -m unittest discover -s tools/character
 ```
 
-- 기본 형상 1024, 텍스처 1024, 목표 삼각형 60000개다. --texture 0은 무재질 검증용이고 --resolution 1536은 더 많은 GPU 메모리를 사용한다.
+- 기본 형상 1024, 텍스처 1024, 목표 삼각형 수는 카테고리에 따라 다르다. --texture 0은 무재질 검증용이고 --resolution 1536은 더 많은 GPU 메모리를 사용한다.
 - --head-sheet로 목을 포함한 고해상도 머리 4면 원화를 추가할 수 있다. 전신과 순차 생성하고 목에서 겹치는 두 메시로 정렬한다. 봉합이나 리토폴로지, 애니메이션 클립은 별도 작업이다. --rig는 A 자세 기반 초기 골격을 추정하므로 관절과 가중치를 검토한다.
 - job 아래에 원본 GLB, workflow.json, history.json을 보관한다. 동일 조건으로 재시작하면 대기 중인 작업을 조회하거나 성공한 원본을 재사용한다. 서버 재시작 등으로 대기 ID가 사라졌을 때만 --retry를 사용한다. 클라이언트를 닫아도 GPU 작업은 계속된다. 같은 job에는 한 번에 한 프로세스만 쓴다.
 - preview.png와 model.glb를 확인한 후 publish를 실행한다. 프로젝트의 assets/generated에 내용 기반 경로로 저장하고 assetcook을 호출한다. 프로젝트 설정의 render.style이 maha.render.toon이면 사용하는 재질별 .variants.json을 생성한다. 동일 GLB를 다시 등록하면 기존 UUID를 유지한다. 출력 asset_id로 에셋을 찾는다. 장면에 배치하거나 프리팹으로 저장하는 단계는 별도다.
 
-## 품질 프리셋
+## 인간형 캐릭터 품질 프리셋
 
 | 품질 | 전신 기준 메시 이후 추가로 생성하는 부위 |
 | --- | --- |
