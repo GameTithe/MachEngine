@@ -167,6 +167,8 @@ struct RenderVfxVertex {
     std::array<float, 2> uv{};
     // Linear HDR; only premultiplied batches include the vertex opacity in RGB.
     std::array<float, 4> color{1, 1, 1, 1};
+    float age{}, seed{}; // Normalized lifetime and a stable per-particle noise offset.
+    std::array<float, 3> normal{};
 };
 
 struct RenderVfxBatch {
@@ -175,6 +177,10 @@ struct RenderVfxBatch {
     RenderVfxBlend blend{RenderVfxBlend::additive};
     RenderVfxShape shape{RenderVfxShape::solid};
     float soft_distance{}; // Fade distance at opaque surfaces, in metres.
+    float beam_core{0.12F}; // Core radius relative to ribbon half-width.
+    std::shared_ptr<const RenderTextureMip> noise;
+    float dissolve{}, erosion{}, fresnel_power{};
+    std::array<float, 3> rim{};
 };
 
 struct RenderSnapshot {
