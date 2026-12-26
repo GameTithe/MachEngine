@@ -85,7 +85,7 @@ const source = nullable({
 });
 const scene = literals("scene");
 const profile = literals("profile");
-const panel = literals("hierarchy", "inspector", "assets", "console", "history", "modules", "assistant", "scene", "script", "character");
+const panel = literals("hierarchy", "inspector", "assets", "console", "history", "modules", "assistant", "scene", "script", "character", "vfx");
 const assetStudio = literals("asset_studio");
 const assetTab = literals("library", "generate", "queue", "styles");
 const assetMode = literals("lit", "wireframe", "normal", "texture", "uv", "skeleton");

@@ -17,6 +17,9 @@
 #include "engine/render/dx12_renderer.hpp"
 #include "engine/script/runtime.hpp"
 #include "engine/world/world.hpp"
+#ifdef MAHA_PLAYER_HAS_VFX
+#include "engine/vfx/session.hpp"
+#endif
 
 #ifdef MAHA_PLAYER_HAS_NAVIGATION
 #include "modules/maha.navigation.grid/grid.hpp"
@@ -211,6 +214,28 @@ bool pump_display(Display& display, bool realtime)
     }
     return true;
 }
+
+#if defined(MAHA_PLAYER_HAS_VFX) && defined(MAHA_PLAYER_HAS_MELEE)
+void trigger_effects(vfx::Session& effects, const world::PlayWorld& world, std::span<const combat::Event> events,
+                     const kernel::Uuid& player, const std::optional<contracts::AimIntent>& aim)
+{
+    const auto feet = [&](const kernel::Uuid& entity) {
+        const auto transform = require(world.world_transform(require(world.resolve(entity))));
+        const auto& origin = transform.rows[3];
+        return kernel::Vec3{origin[0], origin[1], origin[2]};
+    };
+    for (const auto& event : events) {
+        const auto source = feet(event.source);
+        const auto origin = event.target ? feet(*event.target) : source;
+        const auto target = event.target ? origin : feet(player);
+        kernel::Vec3 direction{target.x - source.x, target.y - source.y, 0};
+        if (!event.target && event.source == player && aim && aim->ray)
+            direction = aim->ray->unit_direction;
+        const double yaw = std::hypot(direction.x, direction.y) > 1e-6 ? std::atan2(direction.y, direction.x) : 0.;
+        effects.trigger(combat::event_name(event.kind), origin, yaw);
+    }
+}
+#endif
 
 Json captured_render_snapshot(const contracts::RenderSnapshot& snapshot,
     const std::optional<contracts::ActorRenderPose>& active_pose)
@@ -883,6 +908,9 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     const auto project_root = request.contains("asset_project") ? path_from(request, "asset_project", request_directory) : request_directory;
     const auto scene_style = select_scene_style(request, project_root, bindings, host);
     AssetRenderSession assets(project_root, host);
+#ifdef MAHA_PLAYER_HAS_VFX
+    vfx::Session effects(assets::read_vfx_catalog(project_root));
+#endif
     const auto authoring = require(world::AuthoringWorld::load(scene, [&](const kernel::Uuid& id) { return assets.ensure_loaded(id); }));
 #ifdef MAHA_PLAYER_HAS_CHARACTER_PRESENTATION
     std::optional<presentation::CharacterPresentation> presentation_state;
@@ -1215,6 +1243,9 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                     arena_round = std::move(next_round);
                     character = std::move(next_character);
                     play = character->motor.world();
+#ifdef MAHA_PLAYER_HAS_VFX
+                    effects.reset();
+#endif
                 }
                 const auto intents = arena_round->before_motor();
                 auto* window = !headless && display ? &display->window : nullptr;
@@ -1231,7 +1262,11 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                         *character->motor.queries(), character->actor, *character->interaction_yaw));
                 }
 #endif
-                arena_round->after_motor(character->combat_aim, character->restart_pressed);
+                const auto events = arena_round->after_motor(character->combat_aim, character->restart_pressed);
+#ifdef MAHA_PLAYER_HAS_VFX
+                trigger_effects(effects, *play, events, character->player, character->combat_aim);
+                effects.advance();
+#endif
 #ifdef MAHA_DEVELOPMENT_OVERLAY
                 if (benchmark) {
                     if (arena_round->state() != arena::RoundState::playing || !character->camera_view) {
@@ -1253,11 +1288,19 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                     display && display->width ? display->width : 960,
                     display && display->height ? display->height : 640, script->movement_intents());
 #ifdef MAHA_PLAYER_HAS_MELEE
-                if (melee_session) melee_session->step(clock.ticks() - steps + index + 1, character->actor, character->combat_aim);
+                if (melee_session) {
+                    const auto events = melee_session->step(clock.ticks() - steps + index + 1, character->actor, character->combat_aim);
+#ifdef MAHA_PLAYER_HAS_VFX
+                    trigger_effects(effects, *play, events, character->player, character->combat_aim);
+#endif
+                }
 #endif
             }
 #endif
             if (nav_selected) require(script->post_physics());
+#ifdef MAHA_PLAYER_HAS_VFX
+            effects.advance();
+#endif
         }
         if (display && display->height && display->width) {
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
@@ -1326,6 +1369,9 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #if defined(MAHA_DEVELOPMENT_OVERLAY) && defined(MAHA_PLAYER_HAS_ARENA)
             if (debug_overlay && arena_round) snapshot.overlay = arena_round->debug_overlay();
 #endif
+#ifdef MAHA_PLAYER_HAS_VFX
+            effects.append(snapshot);
+#endif
             // The pacer owns the deadline independently of the desktop refresh rate.
             require(display->renderer.draw(snapshot, false));
             display->presented = true;
@@ -1375,6 +1421,9 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     if (script) require(script->stop());
     Json result = {{"ticks", clock.ticks()}, {"movement_speed", speed}, {"state", state},
                    {"scene", string_path(scene)}};
+#ifdef MAHA_PLAYER_HAS_VFX
+    result["vfx"] = effects.evidence();
+#endif
 #ifdef MAHA_DEVELOPMENT_OVERLAY
     if (benchmark) result["benchmark"] = std::move(benchmark_result);
     if (displayed_overlay) {

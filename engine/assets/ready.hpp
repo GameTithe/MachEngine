@@ -20,6 +20,8 @@ struct ReadyAsset {
 };
 
 std::string path_text(const std::filesystem::path& path);
+bool ordinary_path(const std::filesystem::path& path, bool directory);
+bool digest_text(std::string_view value);
 std::string read_file(const std::filesystem::path& path, std::uintmax_t limit);
 
 std::optional<ReadyAsset> read_ready_asset(const std::filesystem::path& project, kernel::Uuid id);

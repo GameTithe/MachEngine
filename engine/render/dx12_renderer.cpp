@@ -12,6 +12,7 @@
 #include <wrl/client.h>
 
 #include "engine/render/dx12_scene.hpp"
+#include "engine/render/dx12_vfx.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -248,6 +249,7 @@ struct Dx12Renderer::State {
         ComPtr<ID3D12GraphicsCommandList> commands;
         UINT64 fence{};
         std::shared_ptr<Dx12Scene::Work> scene_resources;
+        std::shared_ptr<Dx12Vfx::Work> vfx;
         std::uint64_t measured_submission{};
     };
     struct Timing {
@@ -280,6 +282,7 @@ struct Dx12Renderer::State {
     std::array<Frame, frame_count> frames;
     std::array<Mesh, 2> meshes;
     std::unique_ptr<Dx12Scene> scene;
+    Dx12Vfx effects;
     bool styled_scene{};
     std::optional<PublishedScene> published_scene;
     // Retire a slot only after its fence. A rejected candidate must leave the published skin readable.
@@ -445,9 +448,10 @@ struct Dx12Renderer::State {
         clear_depth.Format = depth_format;
         clear_depth.DepthStencil.Depth = 1;
         depth = resource(D3D12_HEAP_TYPE_DEFAULT,
-                         texture_description(w, h, depth_format, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL),
+                         texture_description(w, h, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL),
                          D3D12_RESOURCE_STATE_DEPTH_WRITE, &clear_depth);
-        device->CreateDepthStencilView(depth.Get(), nullptr, depth_view->GetCPUDescriptorHandleForHeapStart());
+        const D3D12_DEPTH_STENCIL_VIEW_DESC dsv{depth_format, D3D12_DSV_DIMENSION_TEXTURE2D};
+        device->CreateDepthStencilView(depth.Get(), &dsv, depth_view->GetCPUDescriptorHandleForHeapStart());
         width = w;
         height = h;
         has_image = false;
@@ -696,6 +700,7 @@ struct Dx12Renderer::State {
         auto& frame = frames[swap_chain->GetCurrentBackBufferIndex()];
         wait(frame.fence);
         collect_timing(frame);
+        effects.prepare(device.Get(), color_format, depth.Get(), snapshot, frame.vfx, shader_compile_ms);
         if (frame.fence) ++metrics.allocator_reuses;
         frame.scene_resources.reset();
         check(frame.allocator->Reset(), "reset frame allocator", device.Get());
@@ -719,6 +724,7 @@ struct Dx12Renderer::State {
             commands->IASetIndexBuffer(&draw.mesh->index_view);
             commands->DrawIndexedInstanced(draw.mesh->index_count, 1, 0, 0, 0);
         }
+        if (frame.vfx) effects.record(*frame.vfx, commands, rtv);
 
         // Flip-discard swap-chain buffers do not retain the frame for later capture.
         const D3D12_RESOURCE_BARRIER into_copy[]{
@@ -750,6 +756,7 @@ struct Dx12Renderer::State {
         auto& frame = frames[swap_chain->GetCurrentBackBufferIndex()];
         wait(frame.fence);
         collect_timing(frame);
+        frame.vfx.reset();
         if (frame.fence) ++metrics.allocator_reuses;
         recycled_scene = std::exchange(frame.scene_resources, std::move(work));
         check(frame.allocator->Reset(), "reset scene allocator", device.Get());

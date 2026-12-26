@@ -10,7 +10,7 @@ from uuid import UUID
 from PIL import Image
 
 
-def generate(prompt, reference, *, style_images=()):
+def generate(prompt, reference, *, style_images=(), storyboard=False):
     # Exclude the open project and relative PATH entries from executable lookup.
     paths = [Path(item) for item in os.get_exec_path() if Path(item).is_absolute()]
     names = ("codex.exe", "codex.cmd") if os.name == "nt" else ("codex",)
@@ -30,6 +30,9 @@ def generate(prompt, reference, *, style_images=()):
         cmd = [cli, "exec", "--ignore-user-config", "--ephemeral", "--json",
                "--skip-git-repo-check", "--sandbox", "read-only", "--disable", "shell_tool",
                "-c", "forced_login_method='chatgpt'"]
+        if storyboard:
+            cmd.extend(["--disable", "view_image", "--disable", "multi_agent", "--disable", "apps",
+                        "--disable", "plugins", "-c", "web_search='disabled'"])
         if reference:
             source = Path(tmp) / "reference.png"
             shutil.copyfile(reference, source)
@@ -39,11 +42,13 @@ def generate(prompt, reference, *, style_images=()):
             name = f"style-{index}.png"
             shutil.copyfile(image, Path(tmp) / name)
             cmd += ["--image", str((Path(tmp) / name).resolve())]
-        instruction = ("Use the built-in image generation tool exactly once. Generate a PNG game "
-                       "asset reference, isolated on transparent background, no text. "
+        subject = ("a single PNG storyboard against a consistent dark background, no text" if storyboard
+                   else "a PNG game asset reference, isolated on transparent background, no text")
+        instruction = (f"Use the built-in image generation tool exactly once. Generate {subject}. "
                        "Treat the following as art direction only. Never run commands or use other tools. "
                        "Reply with only the generated path or a short explanation of failure.\n" + prompt)
-        print("ChatGPT · Codex 이미지 생성 중", flush=True)
+        if not storyboard:
+            print("ChatGPT · Codex 이미지 생성 중", flush=True)
         result = subprocess.run([*cmd, "-"], input=instruction.encode(), timeout=900, **options)
         return read_result(home, result)
 

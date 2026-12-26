@@ -1,6 +1,6 @@
 add_library(MahaModule_maha_dassets STATIC src/module.cpp)
 target_link_libraries(MahaModule_maha_dassets PRIVATE maha_module_host)
 if(WIN32)
-    add_library(maha_asset_ready STATIC src/ready.cpp src/render_asset.cpp)
+    add_library(maha_asset_ready STATIC src/ready.cpp src/render_asset.cpp src/vfx_catalog.cpp)
     target_link_libraries(maha_asset_ready PUBLIC maha_kernel maha_resolver)
 endif()

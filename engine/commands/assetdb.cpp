@@ -4,6 +4,7 @@
 #include "engine/contracts/animation_pose.hpp"
 #include "engine/modules/player_profile.hpp"
 #include "engine/assets/render_asset.hpp"
+#include "engine/assets/vfx_catalog.hpp"
 #include "engine/render/toon_material.hpp"
 #include "engine/world/world.hpp"
 
@@ -148,7 +149,15 @@ Json list_assets(const fs::path& project)
 {
 #ifdef MAHA_PROJECT_SEED_COOKER
     return with_project_snapshot(project, [&](const ProjectSnapshot& snapshot) {
-        return Json{{"revision", snapshot.revision}, {"assets", assets::list_cooked_assets(project)}};
+        Json result{{"revision", snapshot.revision}, {"assets", assets::list_cooked_assets(project)},
+                    {"vfx", Json::array()}};
+        // Keep the editor available for repair, even when a published effect is damaged.
+        try {
+            result["vfx"] = assets::read_vfx_catalog(project).effects;
+        } catch (const ValidationError& error) {
+            result["vfx_error"] = {{"code", error.code}, {"path", error.location}, {"message", error.what()}};
+        }
+        return result;
     });
 #else
     throw ValidationError("E_ASSET_COOKER", {}, "Asset inspection requires a development build");

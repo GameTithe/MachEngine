@@ -118,7 +118,7 @@ CombatSession::CombatSession(world::PlayWorld& world, const physics::QueryWorld&
     require(melee_->replace_rules(script, 1));
 }
 
-void CombatSession::step(std::uint64_t tick, kernel::Handle actor, const std::optional<contracts::AimIntent>& aim,
+std::vector<combat::Event> CombatSession::step(std::uint64_t tick, kernel::Handle actor, const std::optional<contracts::AimIntent>& aim,
     std::optional<combat::TargetAttack> targeted)
 {
     std::optional<combat::AttackRequest> request;
@@ -134,8 +134,9 @@ void CombatSession::step(std::uint64_t tick, kernel::Handle actor, const std::op
             history_.pop_front();
             ++dropped_events_;
         }
-        history_.push_back(std::move(event));
+        history_.push_back(event);
     }
+    return events;
 }
 
 void CombatSession::step_inactive(std::uint64_t tick)
