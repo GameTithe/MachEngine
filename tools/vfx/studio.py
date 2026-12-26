@@ -383,7 +383,8 @@ class Studio:
                 msg = "이 효과에 포함된 볼륨은 마하 DX12에서 표시되지 않습니다."
             self.status.set(msg)
         except (OSError, ValueError, KeyError, TypeError) as error:
-            self.progress.finish(False)
+            if not self.job:
+                self.progress.finish(False)
             self.error(error)
 
     def restore(self):
