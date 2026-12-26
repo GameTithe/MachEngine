@@ -93,7 +93,7 @@ def concept(work, direction, reference):
         path = Path(temp) / "reference.png"
         if reference:
             path.write_bytes(reference)
-        image = draw(prompt, path if reference else None)
+        image = draw(prompt, path if reference else None, storyboard=True)
     target = work / "boards" / (uuid4().hex + ".png")
     atomic_write(target, image)
     return target
@@ -174,7 +174,7 @@ def generate(work, direction, reference=None, data=None, *, parent=None, locked=
             + ("Start with load_effect(path='input.json'). Edit that graph. "
                if data is not None else "Start with create_effect. ")
             + "Use semantic layers and explicit timing. Preserve the locked layers and all their dependencies, "
-            "controls, seed and timeline. Aether coordinates are in metres, Y up. Prefer unlit particles, "
+            "controls, seed and timeline. Aether coordinates are in metres, Y up and -Z forward. Prefer unlit particles, "
             "trails, beams and primitive meshes. Use only procedural textures. No file paths or volumes. "
             "Use up to 256 nodes, 120 seconds, 65536 total max_particles, 4M pixels, "
             "64 mesh segments and 8 variants. Never drive these budgets with controls. "

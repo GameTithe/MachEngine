@@ -1,6 +1,7 @@
 import asyncio
 import base64
-from io import BytesIO
+from contextlib import redirect_stdout
+from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import subprocess
@@ -45,6 +46,36 @@ class AuthorTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "저장"):
                 author.generate(Path.cwd(), direction, b"test")
         self.assertEqual(len(calls), 2)
+
+    def test_concept_cli_reserves_stdout_for_json_and_uses_storyboard_prompt(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            (folder / "codex.exe").touch()
+            (folder / "codex").touch()
+            project = folder / "Project"
+            project.mkdir()
+            (project / "project.maha.json").write_text("{}")
+            uid = "ce18b70d-828a-4b9c-bbb7-791c487ee132"
+            image = folder / "generated_images" / uid / "board.png"
+            image.parent.mkdir(parents=True)
+            Image.new("RGB", (80, 20), "#112233").save(image)
+
+            def fake_run(cmd, **options):
+                if "login" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, b"Logged in using ChatGPT", b"")
+                self.assertIn(b"storyboard", options["input"])
+                self.assertNotIn(b"transparent background", options["input"])
+                self.assertIn("view_image", cmd)
+                event = json.dumps({"type": "thread.started", "thread_id": uid})
+                return subprocess.CompletedProcess(cmd, 0, event.encode(), b"")
+
+            argv = ["--project", str(project), "concept", "--direction", "푸른 검격", "--send"]
+            output = StringIO()
+            with patch.dict("os.environ", PATH=temp, CODEX_HOME=temp), patch("subprocess.run", fake_run), \
+                    patch("registry.Path.home", return_value=folder), redirect_stdout(output):
+                print(json.dumps(pipeline.execute(pipeline.arguments().parse_args(argv))))
+            board = Path(json.loads(output.getvalue())["storyboard"])
+            self.assertEqual(board.read_bytes(), image.read_bytes())
 
     def test_image_preparation_drops_metadata(self):
         with tempfile.TemporaryDirectory() as temp:
