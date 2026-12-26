@@ -187,7 +187,10 @@ Document Document::load(const fs::path& root, const modules::Catalog& catalog, s
     }
     doc.saved = commands::inspect_project(doc.root, catalog);
     doc.saved["script"] = commands::combat_script(doc.base.document, catalog);
-    doc.saved["assets"] = commands::list_assets(doc.root).at("assets");
+    auto registry = commands::list_assets(doc.root);
+    doc.saved["assets"] = std::move(registry.at("assets"));
+    doc.saved["vfx"] = std::move(registry.at("vfx"));
+    if (registry.contains("vfx_error")) doc.saved["vfx_error"] = std::move(registry.at("vfx_error"));
     const auto& saved = doc.saved;
     if (!saved.contains("scene")) throw ValidationError("E_PROFILE", "", "Studio requires a 3D action project");
     if (saved.at("revision") != doc.base.revision ||
