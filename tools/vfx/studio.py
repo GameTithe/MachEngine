@@ -14,6 +14,7 @@ from PIL import Image, ImageOps, ImageTk
 import author
 import effect
 from preview import Preview
+from work_progress import Progress
 from registry import Registry, TRIGGERS, parse, read, sha
 from tuning import Tuning
 
@@ -82,7 +83,7 @@ class Studio:
         bottom = ttk.Frame(root, padding=(14, 7))
         bottom.pack(side="bottom", fill="x")
         self.status = tk.StringVar(value="참고 자료와 요청은 작업 폴더에 남고 승인한 효과만 프로젝트에 들어갑니다.")
-        self.progress = ttk.Progressbar(bottom, mode="indeterminate", length=114)
+        self.progress = Progress(bottom)
         self.progress.pack(side="right")
         ttk.Label(bottom, textvariable=self.status, width=1, anchor="w").pack(side="left", fill="x", expand=True)
         body = tk.Frame(root, background="#10141b")
@@ -110,13 +111,13 @@ class Studio:
             self.example.set("lightning_strike" if "lightning_strike" in options else options[0])
         buttons(parent, ("예제 렌더", self.demo), ("JSON 열기", self.import_file))
         ttk.Separator(parent).pack(fill="x", pady=10)
-        ttk.Label(parent, text="Codex 연출", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(parent, text="색감, 형태, 움직임과 타격 시점을 적으세요.", style="Muted.TLabel").pack(anchor="w", pady=5)
+        ttk.Label(parent, text="Codex 연출   ·   이펙트 단독", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(parent, text="무기와 캐릭터를 제외하고 효과만 만듭니다.", style="Muted.TLabel").pack(anchor="w", pady=5)
         self.prompt = tk.Text(parent, height=5, wrap="word", undo=True, relief="flat",
                               font="TkTextFont", padx=9, pady=8, spacing2=3,
                               background="#212a38", foreground="white", insertbackground="#ffffff")
         self.prompt.pack(fill="x")
-        buttons(parent, ("이미지 · 영상", self.pick), ("참고 해제", lambda: self.set_ref(None)))
+        buttons(parent, ("이미지 · 영상", self.pick), ("콘티 기록", self.boards), ("참고 해제", lambda: self.set_ref(None)))
         self.pic = tk.Label(parent, text="참고 자료  /  콘티", font="TkDefaultFont",
                             background="#191f2b", foreground="#abb8ca", height=1)
         self.pic.pack(fill="both", expand=True, pady=(3, 5))
@@ -131,6 +132,15 @@ class Studio:
                    command=lambda: self.ai(False)).pack(fill="x", pady=5)
         ttk.Label(parent, text="콘티와 AI 시안 생성 시 선택한 입력을 ChatGPT에 전송하고 구독 한도를 사용합니다.",
                   style="Muted.TLabel", wraplength=270).pack(anchor="w")
+
+    def boards(self):
+        if self.job:
+            return
+        folder = self.work / "boards"
+        if not folder.is_dir():
+            self.status.set("이 프로젝트에 저장한 콘티가 없습니다.")
+            return
+        self.pick(folder)
 
     def review(self, parent):
         self.preview = Preview(parent, self.work, self.status.set)
@@ -191,20 +201,24 @@ class Studio:
     def start(self, text, fn, done):
         if self.job:
             return
-        self.status.set(text)
-        self.progress.start(20)
-        self.job = self.pool.submit(fn)
+        self.status.set("작업 중에는 새 요청을 시작할 수 없습니다.")
+        report = self.progress.begin(text)
+        self.job = self.pool.submit(fn, report)
         self.root.after(80, self.poll, done)
 
     def poll(self, done):
         if not self.job.done():
+            self.progress.refresh()
             self.root.after(80, self.poll, done)
             return
         finished, self.job = self.job, None
-        self.progress.stop()
         try:
-            done(finished.result())
+            result = finished.result()
+            self.progress.refresh()
+            self.progress.finish(True)
+            done(result)
         except Exception as error:
+            self.progress.finish(False)
             self.error(error)
 
     def error(self, error):
@@ -218,20 +232,23 @@ class Studio:
 
     def demo(self):
         name = self.example.get()
-        self.start(f"{name}   ·   예제 렌더 중", lambda: effect.draft(self.work, effect.example(name)), self.created)
+        self.start(f"{name}   ·   예제 렌더 중",
+                   lambda report: effect.draft(self.work, effect.example(name), progress=report), self.created)
 
     def import_file(self):
         if not self.job:
             path = filedialog.askopenfilename(filetypes=[("AetherFX JSON", "*.json")])
             if path:
-                self.start("효과 검증 및 렌더 중", lambda: effect.draft(self.work, read(Path(path))), self.created)
+                self.start("효과 검증 및 렌더 중",
+                           lambda report: effect.draft(self.work, read(Path(path)), progress=report), self.created)
 
-    def pick(self):
+    def pick(self, folder=None):
         if not self.job:
-            path = filedialog.askopenfilename(filetypes=[
+            path = filedialog.askopenfilename(parent=self.root, initialdir=folder, filetypes=[
+                ("저장한 콘티", "*.png") if folder else
                 ("이미지 및 영상", "*.png *.jpg *.jpeg *.webp *.gif *.mp4 *.mov *.webm")])
             if path:
-                self.start("참고 자료 확인 중", lambda: author.prepare(path),
+                self.start("참고 자료 확인 중", lambda _: author.prepare(path),
                            lambda data: self.set_ref(data, Path(path).name))
 
     def set_ref(self, data, name=""):
@@ -243,7 +260,10 @@ class Studio:
         else:
             self.pic.configure(image="", text="참고 자료  /  콘티", height=1, cursor="arrow")
         self.ref_name.configure(text=name + "   ·   클릭해 확대" if data else "60초 이하의 영상은 6컷으로 요약합니다.")
-        self.status.set("참고 자료가 적용되었습니다." if data else "참고 자료를 해제했습니다.")
+        if name == "4컷 콘티" and data:
+            self.status.set("콘티 완성   ·   왼쪽 이미지를 눌러 확대하거나 콘티 기록에서 다시 열 수 있습니다.")
+        else:
+            self.status.set("참고 자료가 적용되었습니다." if data else "참고 자료를 해제했습니다.")
 
     def draw_reference(self, event=None):
         if self.reference:
@@ -287,11 +307,15 @@ class Studio:
                                       "구독 한도를 사용해 생성할까요?", parent=self.root):
             return
         if board:
-            self.start("ChatGPT   ·   콘티 생성 중", lambda: author.concept(self.work, direction, ref),
-                       lambda path: self.set_ref(author.prepare(path), "4컷 콘티"))
+            def storyboard(report):
+                path = author.concept(self.work, direction, ref, progress=report)
+                return author.prepare(path)
+
+            self.start("4컷 콘티 준비 중", storyboard, lambda data: self.set_ref(data, "4컷 콘티"))
         else:
-            self.start("Codex   ·   AetherFX 시안 제작과 렌더 검수 중",
-                       lambda: author.generate(self.work, direction, ref, source, parent=key, locked=locked),
+            self.start("Codex 시안 준비 중",
+                       lambda report: author.generate(self.work, direction, ref, source, parent=key,
+                                                      locked=locked, progress=report),
                        self.created)
 
     def revise(self):
@@ -303,8 +327,8 @@ class Studio:
         except ValueError as error:
             self.error(error)
             return
-        self.start("레이어와 컨트롤 변경 검수 중", lambda: effect.draft(
-            self.work, data, parent=key, locked=locks), self.created)
+        self.start("레이어와 컨트롤 변경 검수 중", lambda report: effect.draft(
+            self.work, data, parent=key, locked=locks, progress=report), self.created)
 
     def reviewed(self):
         if not self.key:
@@ -359,6 +383,8 @@ class Studio:
                 msg = "이 효과에 포함된 볼륨은 마하 DX12에서 표시되지 않습니다."
             self.status.set(msg)
         except (OSError, ValueError, KeyError, TypeError) as error:
+            if not self.job:
+                self.progress.finish(False)
             self.error(error)
 
     def restore(self):
@@ -409,7 +435,8 @@ class Studio:
             self.loop.set(item["loop"])
             for field, value in zip(self.offset, item["offset"]):
                 field.set(str(value))
-        self.start("등록된 원본 검수 중", lambda: effect.draft(self.work, self.reg.effect(item)), ready)
+        self.start("등록된 원본 검수 중", lambda report: effect.draft(
+            self.work, self.reg.effect(item), progress=report), ready)
 
     def publish(self):
         if self.job or not self.reviewed():
