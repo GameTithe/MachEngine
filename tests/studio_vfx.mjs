@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -36,7 +36,8 @@ async function until(predicate, seconds = 60) {
         try {
             s = await state();
             if (predicate(s)) return s;
-            if (s.job?.status === "failed") throw Error(JSON.stringify(s.job));
+            if (s.mode === "error" || s.job?.status === "failed")
+                throw Error(JSON.stringify({job:s.job, diagnostics:s.diagnostics}));
         } catch (e) {
             if (e.code !== "E_STUDIO_UNAVAILABLE" || s) throw e;
         }
@@ -109,6 +110,20 @@ try {
     assert.equal(events.vfx.started.fire_aoe, 2);
     assert.equal(events.vfx.active, 1);
     assert.equal(events.vfx.dropped, 0);
+    // Keep the playable fixture intact while checking edited assets and a stale Player.
+    const changed = join(workspace, "변경된 복사본");
+    cpSync(project, changed, {recursive:true});
+    const manifestPath = join(changed, "assets/vfx/manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    function rejects(code) {
+        assert.throws(() => run(cli, "run", "--project", changed, "--headless", "--ticks", "2"),
+            error => JSON.parse(error.stdout).diagnostics.some(diagnostic => diagnostic.code === code));
+    }
+    writeFileSync(join(dirname(manifestPath), manifest.effects[0].sha256 + ".json"), "{}");
+    rejects("E_VFX_ASSET");
+    for (const entry of manifest.effects) entry.enabled = false;
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    rejects("E_BUILD_STALE");
     console.log("Studio VFX passed", report.gpu.adapter, report.vfx, events.vfx.started);
 } finally {
     if (child.exitCode === null) child.kill();

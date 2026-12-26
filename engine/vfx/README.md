@@ -36,10 +36,11 @@
 cmake --preset windows-build-test -DMAHA_WITH_AETHERFX=ON
 cmake --build --preset windows-build-test --target vfx_catalog_tests vfx_session_tests dx12_vfx_tests
 ctest --preset windows-build-test -R "vfx"
-& out/build/windows-build-test/Debug/vfx_session_tests.exe "$HOME/MachAI/AetherFX/examples/effects" all
+$fx = $env:MAHA_AETHERFX_ROOT ?? "$HOME/MachAI/AetherFX"
+& out/build/windows-build-test/Debug/vfx_session_tests.exe "$fx/examples/effects" all
 ```
 
-아래 통합 검사는 DX12 장치와 Node.js, AetherFX 설치가 필요하다. `out/` 아래 별도 프로젝트에 네 효과를 등록하고 MachStudio 재생과 정지, GPU 디버그 캡처, 601틱 전투 리플레이를 검사한다. ChatGPT에는 요청하지 않는다.
+아래 통합 검사는 DX12 장치와 Node.js, AetherFX 설치가 필요하다. `out/` 아래 별도 프로젝트에 네 효과를 등록하고 MachStudio 재생과 정지, GPU 디버그 캡처, 601틱 전투 리플레이를 검사한다. 복사본에서 원본이 바뀌면 `E_VFX_ASSET`, 마지막 효과를 끄고 기존 Player를 재사용하면 `E_BUILD_STALE`가 발생하는지도 확인한다. ChatGPT에는 요청하지 않는다.
 
 ```powershell
 cmake --preset windows-development
@@ -47,9 +48,12 @@ cmake --build --preset windows-development --config Release --target maha MachSt
 node tests/studio_vfx.mjs
 ```
 
+## 배포 확인
+
 같은 프로젝트의 배포본을 만들 때는 아직 존재하지 않는 출력 경로를 사용한다. 완성된 폴더 전체를 복사한다.
 
 ```powershell
+$project = "C:/Games/Arena"  # 검수할 프로젝트 폴더
 $cli = "out/build/windows-development/Release/maha.exe"
 & $cli build --project $project --configuration shipping
 & $cli package --project $project --output "out/Windows-Game"
