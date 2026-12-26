@@ -8,8 +8,8 @@ from aetherfx.mcp_server import AetherMCPServer, MCP_TOOLS
 import anyio
 from mcp import types
 
-from effect import profile
-from registry import MAX_EFFECT, encoded, number
+from effect import locked_data, profile
+from registry import MAX_EFFECT, encoded, number, parse, read
 
 TOOLS = set(MCP_TOOLS) - {"compare_reference", "export_effect"}
 COMPILE = {"inspect_graph", "inspect_node", "inspect_statistics", "evaluate_effect",
@@ -18,6 +18,11 @@ COMPILE = {"inspect_graph", "inspect_node", "inspect_statistics", "evaluate_effe
 
 class AuthorSession(AetherMCPServer):
     reviewed = None
+
+    def __init__(self, client):
+        super().__init__(client)
+        self.locks = parse(read(Path("locks.json"))) if Path("locks.json").is_file() else []
+        self.pinned = None
 
     def build_server(self):
         server = super().build_server()
@@ -63,8 +68,12 @@ class AuthorSession(AetherMCPServer):
             elif name == "save_effect":
                 if self.reviewed != doc:
                     raise ValueError("Run render_preview and check the current graph before saving.")
+                if self.locks and self.pinned != locked_data(doc, self.locks):
+                    raise ValueError("A locked layer or a shared resource changed. Use undo, then review again.")
                 args = {"path": "candidate.json"}
             result = await super().call_tool(name, args)
+            if name == "load_effect" and not result.is_error and self.locks:
+                self.pinned = locked_data(self.client.call("get_effect_json"), self.locks)
             if name == "render_preview" and not result.is_error and any(c.type == "image" for c in result.content):
                 self.reviewed = doc
             return result

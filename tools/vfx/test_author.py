@@ -103,7 +103,7 @@ class IntegrationTests(unittest.TestCase):
     def test_real_stdio_review_before_save(self):
         from mcp import ClientSession, StdioServerParameters, stdio_client
 
-        async def smoke(folder):
+        async def smoke(folder, locked=False):
             config = author.config(folder)
             overrides = dict(flag.split("=", 1) for flag in config if flag != "-c")
             server = StdioServerParameters(command=json.loads(overrides["mcp_servers.aetherfx.command"]),
@@ -125,6 +125,10 @@ class IntegrationTests(unittest.TestCase):
                 preview = await call("render_preview", out_dir="../other", video=True)
                 received = next(x for x in preview.content if x.type == "image")
                 self.assertEqual(base64.b64decode(received.data), (folder / "frames/contact_sheet.png").read_bytes())
+                if locked:
+                    await call("save_effect", True)
+                    self.assertFalse((folder / "candidate.json").exists())
+                    return
                 await call("save_effect", path="wrong.json")
                 self.assertFalse((folder / "wrong.json").exists())
                 doc = parse((folder / "candidate.json").read_bytes())
@@ -135,6 +139,9 @@ class IntegrationTests(unittest.TestCase):
             folder = Path(temp)
             (folder / "input.json").write_bytes(effect.example("sword_strike"))
             asyncio.run(asyncio.wait_for(smoke(folder), timeout=60))
+            (folder / "candidate.json").unlink()
+            (folder / "locks.json").write_text('["impact"]', encoding="utf8")
+            asyncio.run(asyncio.wait_for(smoke(folder, locked=True), timeout=60))
 
 
 if __name__ == "__main__":

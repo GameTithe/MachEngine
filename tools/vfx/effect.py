@@ -212,8 +212,11 @@ def revision(work, key):
     folder = work / key
     info = parse(read(folder / "review.json"))
     data = read(folder / "effect.json")
-    if sha(data) != info["sha256"]:
+    if (not isinstance(info, dict) or info.get("revision") != key or sha(data) != info.get("sha256") or
+            type(info.get("count")) is not int or not 1 <= info["count"] <= 73 or
+            not number(info.get("fps"), 0.01, 60)):
         raise ValueError("시안 원본이 변경되었습니다. 파일에서 다시 불러오세요.")
+    profile(parse(data))
     return info, data
 
 

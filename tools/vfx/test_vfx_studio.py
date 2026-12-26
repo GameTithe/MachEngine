@@ -117,11 +117,11 @@ class WorkbenchTests(unittest.TestCase):
         self.example()
         ui = self.ui
         ui.prompt.insert("1.0", "검기만 바꿔줘")
-        ui.modify.set(True)
         ui.tuning.change("impact", "locked")
         with patch("studio.author.generate", return_value=ui.preview.info) as generate:
             with patch("studio.messagebox.askokcancel", return_value=False):
                 ui.ai(False)
+            self.assertTrue(ui.modify.get())
             generate.assert_not_called()
             with patch("studio.messagebox.askokcancel", return_value=True):
                 ui.ai(False)

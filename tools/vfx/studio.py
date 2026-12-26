@@ -269,6 +269,8 @@ class Studio:
             self.status.set("연출 설명이나 참고 자료를 먼저 추가하세요.")
             self.prompt.focus_set()
             return
+        if not board and self.tuning.locked():
+            self.modify.set(True)
         modifying = self.modify.get() and not board
         key = self.key if modifying else None
         if modifying and not self.reviewed():
@@ -318,7 +320,7 @@ class Studio:
 
     def created(self, info):
         self.history()
-        self.select(info["revision"], inherit=bool(info["parent"]))
+        self.select(info["revision"], inherit=bool(self.key and self.key == info["parent"]))
 
     def history(self):
         self.revisions.delete(*self.revisions.get_children())

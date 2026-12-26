@@ -59,18 +59,17 @@ def read(path, limit=MAX_EFFECT):
 def atomic_write(path, data):
     check_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as tmp:
-        temp = Path(tmp.name)
-        try:
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False)
+    temp = Path(tmp.name)
+    try:
+        with tmp:
             tmp.write(data)
             tmp.flush()
             os.fsync(tmp.fileno())
-            tmp.close()
-            check_path(path)
-            temp.replace(path)
-        finally:
-            tmp.close()
-            temp.unlink(missing_ok=True)
+        check_path(path)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 @contextmanager
