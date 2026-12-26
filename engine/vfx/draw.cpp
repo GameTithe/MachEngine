@@ -102,7 +102,8 @@ struct Painter {
 
     V direction(V v) const
     {
-        const auto w = kernel::gltf_to_world(v);
+        // AetherFX authors face -Z. In Mach the zero-yaw attack faces +X and height is Z.
+        const V w{-v.z, v.x, v.y};
         return {w.x * cosine - w.y * sine, w.y * cosine + w.x * sine, w.z};
     }
 

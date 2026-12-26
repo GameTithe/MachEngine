@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <numbers>
 
 using namespace maha;
 using modules::Json;
@@ -56,6 +57,23 @@ int wmain(int argc, wchar_t** argv) try {
     check(argc >= 2, "Missing AetherFX examples directory");
     const fs::path library = argv[1];
     auto effects = asset(library / "sword_strike.json");
+    {
+        auto directional = effects;
+        auto& bytes = directional.documents.begin()->second;
+        auto effect = Json::parse(bytes);
+        for (auto& node : effect.at("nodes")) {
+            if (node.at("type") == "light") node.at("parameters")["position"] = {0, 1, -3};
+        }
+        bytes = effect.dump();
+        vfx::Session forward(directional);
+        forward.trigger("startup", {}, std::numbers::pi / 2);
+        forward.advance();
+        contracts::RenderSnapshot frame;
+        forward.append(frame);
+        check(frame.vfx_lights.size() == 2 && frame.vfx_lights[0].position[0] == 3 &&
+              frame.vfx_lights[1].position[1] == 3 && frame.vfx_lights[0].position[2] == 1,
+              "AetherFX -Z must follow attack yaw and Y must become height");
+    }
     auto hit = effects.effects.at(0);
     hit.update(Json{{"trigger", "hit"}, {"id", "impact"}, {"offset", {1, 2, 3}}});
     effects.effects.push_back(hit);
