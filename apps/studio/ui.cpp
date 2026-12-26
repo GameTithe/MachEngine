@@ -456,7 +456,9 @@ void Editor::statusbar()
         ImGui::Dummy({11*s,16*s});
         ImGui::SameLine();
         std::string status;
-        if (busy()) {
+        if (asset_refresh_.valid()) {
+            status = "에셋 목록 갱신 중";
+        } else if (busy()) {
             const auto sec = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started_).count();
             status = std::format("{}   ·   {}   {}초", job_.at("op").get<std::string>(), job_.at("detail").get<std::string>(), sec);
         } else if (error) status = events_.back().at("code").get<std::string>() + "  " + events_.back().at("message").get<std::string>();

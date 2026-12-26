@@ -811,7 +811,7 @@ void Editor::character_panel()
     record("character.advanced", "기존 작업창 · 툰 조명", true, {}, advanced_assets_, "toggle");
     if (!advanced_assets_) {
         asset_ui_.draw(theme_, window_, document_.root, asset_client_.snapshot(), can_edit(), asset_client_.pending(),
-            [this](Json action) { submit(std::move(action)); }, compositor_.preview());
+            [this](Json action) { submit(std::move(action)); }, compositor_.preview(), !dirty_);
         for (const auto& control : asset_ui_.controls()) controls_.push_back(control);
         return;
     }

@@ -101,6 +101,32 @@ async function test(api) {
     assert.equal(draft.scene.entities.find(e=>e.id===draft.selected).components.mesh_renderer.asset_id,version.asset_id);
     await act({op:"undo"});
     await until(s=>!s.dirty && s.scene.entities.length===before);
+    const record = (await state()).assets.find(a=>a.asset_id===version.asset_id);
+    const variants = join(project,record.variants);
+    const material = JSON.parse(readFileSync(variants,"utf8"));
+    material.materials[0].toon.bands[0] = 0.2;
+    writeFileSync(variants,JSON.stringify(material));
+    const refresh = await act({op:"refresh"});
+    const stale = await until(s=>s.job.id===refresh.job && !s.busy);
+    assert.equal(stale.job.status,"succeeded");
+    assert(stale.assets.find(a=>a.asset_id===version.asset_id).stale);
+    await assert.rejects(act({op:"scene",field:"create_asset",value:{asset_id:version.asset_id,
+        translation:[1,0,0]}}),e=>e.code==="E_ASSET_STALE");
+    await navigate({asset:first.id,version:version.id,detail:"model",expanded:true});
+    const enabled = key=>s=>!client(s).pending &&
+        s.controls.some(c=>c.id==="asset_studio."+key && c.enabled);
+    await until(enabled("reimport"));
+    assert((await read({asset:first.id})).assets[0].versions[0].stale);
+    const cook = await act({op:"asset_reimport",asset_id:record.asset_id,expected_key:record.key});
+    const done = await until(s=>s.job.id===cook.job && s.job.status!=="running");
+    assert.equal(done.job.status,"succeeded");
+    await until(enabled("place"));
+    const rebound = (await read({asset:first.id})).assets[0];
+    assert.equal(rebound.versions.length,first.versions.length);
+    assert.equal(rebound.current,version.id);
+    assert.equal(rebound.versions[0].asset_id,record.asset_id);
+    assert.notEqual(rebound.versions[0].key,record.key);
+    assert(!rebound.versions[0].stale);
     assert.deepEqual(readFileSync(join(project,"project.maha.json")),manifest);
     assert.equal((await state()).renderer.errors,0);
     console.log("Asset Studio native workflow passed",workspace);

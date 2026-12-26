@@ -96,6 +96,7 @@ struct Frame {
     const AssetUi::Submit& submit;
     ModelPreview& preview;
     float s;
+    bool saved;
     bool popup{};
     bool sent{};
     bool inline_filters{};

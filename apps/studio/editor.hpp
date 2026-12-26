@@ -133,7 +133,7 @@ private:
     void touch() { ++serial_; }
     std::string context() const;
     std::uint64_t revision() const { return document_.base.revision; }
-    bool busy() const { return work_.valid() || play_.persisting(); }
+    bool busy() const { return work_.valid() || play_.persisting() || asset_refresh_.valid(); }
     bool can_edit() const { return !busy() && !play_.active() && !closing_ && !script_changed_; }
     bool can_configure() const;
     bool unsaved() const { return dirty_ || script_changed_; }

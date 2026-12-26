@@ -359,6 +359,7 @@ void Editor::install(Document next)
         asset_client_.invalidate();
     }
     document_ = std::move(next);
+    asset_client_.reconcile(document_.saved.at("assets"));
     asset_options_ = nullptr;
     dirty_ = dirty;
     script_text_ = std::move(script);
@@ -554,6 +555,7 @@ void Editor::apply(const Json& command, bool local)
             if (action != "pause" && action != "sync" && !can_edit())
                 reject("E_BUSY", "게임을 멈추고 편집 작업을 마친 후 시도하세요.");
             asset_client_.request(command, local);
+            if (action == "sync") sync_assets_ = true;
         }
     } else if (op == "cancel_job") {
         if (job_.value("id", "") != command.at("id").get_ref<const std::string&>() || !work_control_ || !work_control_->cancel())
@@ -759,7 +761,8 @@ Json Editor::state() const
         {"context", context()}, {"selected", selected().empty() ? Json(nullptr) : Json(selected())},
         {"panels", panels}, {"controls", controls_}, {"scene", std::move(scene)},
         {"asset_studio", {{"library",asset_client_.state()},{"ui",asset_ui_.state()},
-                          {"preview",compositor_.preview().state()},{"advanced",advanced_assets_}}},
+                          {"preview",compositor_.preview().state()},{"advanced",advanced_assets_},
+                          {"refreshing",asset_refresh_.valid()}}},
         {"viewport", viewport_.state(true)}, {"camera", view_state_.at("camera")}, {"tool", tool_},
         {"grid", viewport_.grid}, {"snap", viewport_.snap}, {"parameters", parameters_},
         {"modules", {{"bindings", project.at("bindings")}, {"roots", project.at("modules")},
@@ -804,7 +807,9 @@ Json Editor::dispatch(const Json& message)
     if (message.at("expected_revision") != revision()) reject("E_STALE_REVISION", "Project revision changed");
     if (message.at("expected_context") != context()) reject("E_STALE_CONTEXT", "Editor state changed");
     const bool in_assets = asset_popup_idle_ && command.is_object() &&
-        (command.value("op","") == "asset_studio" || (command.value("op","") == "scene" &&
+        (command.value("op","") == "asset_studio" ||
+         (command.value("op","") == "asset_reimport" && command.size() == 3) ||
+         (command.value("op","") == "scene" &&
           command.value("field","") == "create_asset"));
     if ((modifying_ && !in_assets) || close_requested_ || closing_)
         reject("E_BUSY", "Finish the current interaction first");
@@ -864,8 +869,10 @@ void Editor::update(bool minimized)
 {
     poll_work();
     if (asset_client_.poll()) {
-        const auto& snapshot = asset_client_.snapshot();
-        if (!snapshot.at("running").get<bool>()) sync_assets_ = true;
+        // Listing cooked files takes an exclusive project lease. Only rescan
+        // for changed bindings and keep it serialized with document operations.
+        const bool changed = asset_client_.reconcile(document_.saved.at("assets"));
+        if (changed && !asset_client_.snapshot().at("running").get<bool>()) sync_assets_ = true;
         touch();
     }
     if (asset_refresh_.valid() && asset_refresh_.wait_for(0s) == std::future_status::ready) {
@@ -873,11 +880,13 @@ void Editor::update(bool minimized)
             auto assets = asset_refresh_.get();
             if (refresh_root_ == document_.root && !busy() && document_.saved.at("assets") != assets) {
                 document_.saved["assets"] = std::move(assets);
+                asset_client_.reconcile(document_.saved.at("assets"));
                 touch();
             } else if (busy()) sync_assets_ = true;
         } catch (const std::exception& e) { if (refresh_root_ == document_.root) fail(e); }
     }
-    if (sync_assets_ && !asset_refresh_.valid() && !busy() && !document_.root.empty()) {
+    if (sync_assets_ && !busy() && !play_.active() && !document_.root.empty() &&
+        !asset_client_.pending() && !asset_client_.snapshot().at("running").get<bool>()) {
         sync_assets_ = false;
         refresh_root_ = document_.root;
         asset_refresh_ = std::async(std::launch::async, [root = refresh_root_] {

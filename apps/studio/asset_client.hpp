@@ -14,6 +14,7 @@ public:
     bool poll();
     void open();
     void invalidate();
+    bool reconcile(const Json& records);
     void request(const Json& command, bool from_picker);
     Json state() const;
     Json query(const Json& arguments) const;

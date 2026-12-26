@@ -423,10 +423,17 @@ void Frame::inspector(const Json& asset, const Json& version)
     ImGui::Dummy({w,h});
     clip_label(info,info+ImVec2(w,h),metadata_label,muted);
     tip(metadata_label.c_str());
-    if (button("place","장면에 배치",ready() && registered(version),true,false,0,Glyph::plus))
-        send({{"op","scene"},{"field","create_asset"},{"value",{{"asset_id",uuid},{"translation",data.position}}}});
-    if (!registered(version)) tip("검증한 버전을 등록한 뒤 배치할 수 있어요.");
-    else tip("정보 탭에서 배치 위치를 바꿀 수 있어요.");
+    if (flag(version, "reimport")) {
+        if (button("reimport","다시 가져오기",ready() && saved && !running(),true))
+            send({{"op","asset_reimport"},{"asset_id",uuid},{"expected_key",text(version,"key")}});
+        tip(saved ? "원본이나 변환기가 바뀌었습니다. 기존 ID를 유지해 다시 가져옵니다."
+                  : "장면을 먼저 저장하면 다시 가져올 수 있습니다.");
+    } else {
+        if (button("place","장면에 배치",ready() && registered(version),true,false,0,Glyph::plus))
+            send({{"op","scene"},{"field","create_asset"},{"value",{{"asset_id",uuid},{"translation",data.position}}}});
+        if (!registered(version)) tip("검증한 버전을 등록한 뒤 배치할 수 있어요.");
+        else tip("정보 탭에서 배치 위치를 바꿀 수 있어요.");
+    }
     next(80*s);
     if (button("regenerate","재생성",!text(version,"prompt").empty() || !text(version,"image").empty()))
         begin_variant(asset,version,false);

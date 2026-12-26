@@ -14,6 +14,7 @@
 #include <chrono>
 #include <fstream>
 #include <future>
+#include <unordered_map>
 #include <string_view>
 
 namespace maha::studio {
@@ -145,6 +146,30 @@ bool AssetClient::pending() const
 }
 
 void AssetClient::invalidate() { data_->opened = false; }
+
+bool AssetClient::reconcile(const Json& records)
+{
+    // Only the engine has the current importer fingerprint. Never persist this
+    // view over the worker's immutable audit or map an old version to a new key.
+    bool refresh = false;
+    std::unordered_map<std::string, const Json*> by_id;
+    for (const auto& record : records) by_id.emplace(record.at("asset_id").get<std::string>(), &record);
+    for (auto& asset : data_->snapshot.at("assets")) {
+        for (auto& version : asset.at("versions")) {
+            if (!version.is_object() || !version.contains("asset_id") || !version.at("asset_id").is_string()) continue;
+            const auto& id = version.at("asset_id").get_ref<const std::string&>();
+            if (id.empty()) continue;
+            const auto match = by_id.find(id);
+            const auto* record = match == by_id.end() ? nullptr : match->second;
+            const bool same = record && version.contains("key") && version.at("key") == record->at("key");
+            const bool source_changed = version.contains("stale") && version.at("stale") == true;
+            if (!same || (source_changed && !record->value("stale", false))) refresh = true;
+            version["stale"] = !same || record->value("stale", false);
+            version["reimport"] = same && record->value("stale", false);
+        }
+    }
+    return refresh;
+}
 
 void AssetClient::open()
 {

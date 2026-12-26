@@ -517,11 +517,11 @@ void AssetUi::reset() { impl_ = std::make_unique<Impl>(); }
 const Json& AssetUi::controls() const { return impl_->controls; }
 
 void AssetUi::draw(Theme& theme, void* window, const fs::path& project, const Json& snapshot,
-                   bool can_edit, bool pending, const Submit& submit, ModelPreview& preview)
+                   bool can_edit, bool pending, const Submit& submit, ModelPreview& preview, bool saved)
 {
     if (!impl_->project.empty() && project != impl_->project) reset();
     impl_->project = project;
-    asset_ui::Frame{*impl_, theme, window, project, snapshot, can_edit, pending, submit, preview, theme.scale}.render();
+    asset_ui::Frame{*impl_, theme, window, project, snapshot, can_edit, pending, submit, preview, theme.scale, saved}.render();
 }
 
 Json AssetUi::state() const
