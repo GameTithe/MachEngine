@@ -53,8 +53,10 @@ def enqueue(library, state, requests):
         prompt = cleaned(entry.get("prompt", ""), 4000)
         image = entry.get("image", "")
         if version:
-            prompt = prompt or version["prompt"]
-            image = image or version["concept"] or version["image"] or version["preview"] or version["thumbnail"]
+            if "prompt" not in entry:
+                prompt = version["prompt"]
+            if "image" not in entry:
+                image = version["concept"] or version["image"] or version["preview"] or version["thumbnail"]
         if not image and not prompt:
             raise ValueError("프롬프트 또는 참고 이미지를 선택하세요.")
         if image:
@@ -91,7 +93,7 @@ def validate_job(state, request):
                 visual=flag(request, "visual", True), repair=flag(request, "repair", True))
 
 
-def activate(library, asset, version, assetcook):
+def activate(library, asset, version, assetcook, *, state=None, owner=None):
     if version["critical"] or (version.get("stale") and version["asset_id"]) or not (version["eligible"] or version["asset_id"]):
         raise ValueError("검증을 통과한 후보만 등록할 수 있습니다.")
     model = library.file(version["model"])
@@ -100,22 +102,31 @@ def activate(library, asset, version, assetcook):
     if not version["asset_id"]:
         if read_json(library.file("project.maha.json"))["project_id"] != library.project_id:
             raise ValueError("작업 대상 프로젝트가 변경되었습니다.")
+        if state is not None:
+            # Keep the audited GLB and its owner durable before assetcook makes
+            # an external record visible. Resume publication only, never inference.
+            version["pending_import"] = "batch" if owner else "manual"
+            if owner:
+                owner.update(status="pending", stage="등록 재개 대기", publish_retry=True)
+            library.savepoint(state)
         result = publish_model(model, library.project, assetcook, receipt=True)
         if result.get("status") != "ready":
             raise ValueError("AssetDB 등록 상태를 확인할 수 없습니다.")
         version.update(asset_id=result["asset_id"], key=result["key"], stale=False)
+    version.pop("pending_import", None)
     asset.update(current=version["id"], updated=timestamp())
 
 
 def rank_group(library, state, group, assetcook):
     jobs = [j for j in state["queue"] if j["group"] == group]
-    if not jobs or not jobs[0]["asset"] or any(j["status"] in ("pending", "running") for j in jobs):
+    if (not jobs or jobs[0]["kind"] != "generate" or not jobs[0]["asset"]
+            or any(j["status"] in ("pending", "running") for j in jobs)):
         return
     asset = lookup(state["assets"], jobs[0]["asset"])
     candidates = [v for v in asset["versions"] if v["group"] == group]
     for v in candidates:
         v["best"] = False
-    attempts = {j.get("version") for j in jobs}
+    attempts = {j["version"]: j for j in jobs if j.get("version")}
     passed = [v for v in candidates if v["id"] in attempts and v["eligible"] and not v["critical"]]
     if not passed:
         return
@@ -125,7 +136,16 @@ def rank_group(library, state, group, assetcook):
         current = select_version(asset)
         if (current["score"] > winner["score"] and current["eligible"] and not current.get("stale")):
             return
-    activate(library, asset, winner, assetcook)
+    owner = attempts[winner["id"]]
+    if owner["status"] == "failed" and owner.get("publish_retry"):
+        return
+    try:
+        activate(library, asset, winner, assetcook, state=state, owner=owner)
+    except Exception as error:
+        owner.update(status="failed", stage="등록 실패", error=str(error)[:500], publish_retry=True)
+        return
+    owner.update(status="done", stage="완료", error="")
+    owner.pop("publish_retry", None)
 
 
 def add_candidate(library, state, job, candidate):

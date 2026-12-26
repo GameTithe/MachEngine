@@ -62,7 +62,8 @@ $state = (node $cli state | ConvertFrom-Json).result
 
 - 버전의 `stale`이 참이면 배치할 수 없다. `reimport`가 참이면 장면 저장 후 `asset_reimport`에 기존 `asset_id`와 `expected_key`를 보낸다. 비동기 결과의 `job`이 끝난 뒤 `asset_library`에서 버전을 다시 읽는다. 확대 패널은 다른 편집을 차단하므로 이때는 `state.busy` 대신 해당 작업의 `status`로 완료를 판단한다.
 - `asset_library`는 `asset`, `job`, `search`, `category`, `folder`, `favorites`, `offset`, `limit`을 받는다. 한 페이지에 최대 100개씩 에셋과 큐를 반환한다. 프로젝트 라이브러리 ID와 버전 ID는 32자리 문자열이고, 장면에 배치할 `asset_id`는 등록된 AssetDB UUID다.
-- `enqueue`는 `items`에 카테고리와 프롬프트 또는 프로젝트 상대 이미지 경로, 시도 횟수 `count` 등을 지정한다. `start:false`로 넣으면 대기 상태로 저장한다. 실행 시에는 이미지 생성과 GPT 시각 검증에 ChatGPT 사용량이 발생한다. 외부 전송에 대한 사용자의 지시를 확인한 뒤 실행한다. 기존 GLB의 `validate`에 `visual:false`를 주면 로컬 검사만 수행한다.
+- `enqueue`는 `items`에 카테고리와 프롬프트 또는 프로젝트 상대 이미지 경로, 시도 횟수 `count` 등을 지정한다. `start:false`로 넣으면 대기 상태로 저장한다. 실행 시에는 이미지 생성과 GPT 시각 검증에 ChatGPT 사용량이 발생한다. 외부 전송에 대한 사용자의 지시를 확인한 뒤 실행한다. 기존 GLB의 `validate`에 `visual:false`를 주면 로컬 검사만 수행한다. 검사는 버전을 추가하고 기본 버전을 유지한다. 사용자가 결과를 선택할 때 `activate`로 기본 버전을 바꾼다.
+- 작업 접수(`request.status=accepted`) 직후 프로세스가 종료되면 `failed`와 함께 복구 상태가 표시된다. `pending=false`와 `running=false`를 확인한 뒤 `asset_library`에서 원래 작업 ID를 조회한다. `paused=true`로 복구된 대기열은 새 요청을 만들지 말고 `run`으로 재개한다. 정상 종료(`finished`)에서도 `result.failed`와 후보별 품질을 확인한다.
 - 긴 작업은 요청을 접수한 뒤 추가 편집을 허용한다. `library.pending`은 요청 접수 중, `library.running`은 백그라운드 실행 중을 의미한다. `asset_request`는 요청 ID이며 개별 작업은 `request.result.jobs`로 얻는다. 상태 변경이 잦은 대기열은 최신 라이브러리 `revision`을 명령에 추가해 이전 목록 기준의 변경을 거부할 수 있다.
 - 장면 배치는 `{"op":"scene","field":"create_asset","value":{"asset_id":"<등록 UUID>","translation":[0,0,0]}}`을 사용한다. 장면 초안에서 실행 취소할 수 있다.
 

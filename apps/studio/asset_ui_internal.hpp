@@ -53,7 +53,7 @@ struct Metadata {
 struct QueueIndex {
     Json revision;
     std::vector<std::size_t> all, active, pending, failed, done;
-    bool review{};
+    bool generates{}, review{};
     void update(const Json& snapshot);
 };
 struct StyleDraft {

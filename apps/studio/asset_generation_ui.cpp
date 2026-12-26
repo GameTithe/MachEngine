@@ -35,11 +35,14 @@ const char* job_state(const std::string& status)
     return "대기";
 }
 
-void send_notice(bool review)
+void send_notice(bool generates, bool review)
 {
-    wrap(review
-         ? "실행하면 입력한 내용과 참고 이미지를 ChatGPT로 보내 원화를 만들고, 결과 이미지를 보내 품질을 검사합니다."
-         : "실행하면 입력한 내용과 참고 이미지를 ChatGPT로 보내 원화를 만듭니다. 품질 검사는 로컬에서 진행합니다.",muted);
+    if (!generates && !review) {
+        wrap("대기 중인 검사·등록은 이 PC에서 처리합니다. ChatGPT로 보내는 내용이 없습니다.",muted);
+        return;
+    }
+    if (generates) wrap("이미지 생성에는 프롬프트와 참고 이미지를 ChatGPT로 보냅니다.",muted);
+    if (review) wrap("GPT 시각 검사를 선택한 작업은 설명과 원화·검사 이미지를 ChatGPT로 보냅니다.",muted);
     tip("이 PC에 로그인한 Codex 계정과 해당 계정의 사용 한도를 이용합니다.");
 }
 
@@ -61,13 +64,17 @@ void QueueIndex::update(const Json& snapshot)
     pending.clear();
     failed.clear();
     done.clear();
-    review = false;
+    generates = review = false;
     for (std::size_t i=0; i<queue.size(); ++i) {
         const auto& status = text(queue[i],"status");
         if (status=="running") active.push_back(i);
         else if (status=="pending") {
             pending.push_back(i);
-            review |= flag(queue[i],"visual");
+            if (!flag(queue[i],"publish_retry")) {
+                const auto& kind = text(queue[i],"kind");
+                generates |= kind!="validate";
+                review |= kind!="style" && flag(queue[i],"visual");
+            }
         } else if (status=="failed") failed.push_back(i);
         else done.push_back(i);
     }
@@ -241,7 +248,7 @@ void Frame::generation_form()
     next(128*s);
     check("form.repair","자동 복구",form.repair);
     tip("시도마다 최대 두 번까지 문제가 발견된 부분을 복구합니다.");
-    if (!form.bulk) send_notice(form.visual);
+    if (!form.bulk) send_notice(true,form.visual);
     const bool valid = (!trim(form.prompt).empty() || !form.image.empty()) &&
                        !by_id(categories,form.category).is_null();
     const bool available = ready() && data.awaiting.is_null() && valid && (form.bulk || !running());
@@ -277,7 +284,7 @@ void Frame::history_queue(bool side)
     next(124*s);
     tint(muted,std::format("완료 {}   ·   실패 {}",complete,failures));
     const auto run = std::format("대기 {}건 {}",waiting,paused ? "재개" : "실행");
-    if (waiting && !running()) send_notice(jobs.review);
+    if (waiting && !running()) send_notice(jobs.generates,jobs.review);
     if (running()) {
         if (button("queue.pause",paused ? "정지 요청됨" : "일시 정지",!pending && !sent && !paused,
                    false,false,0,Glyph::pause)) send({{"action","pause"}});

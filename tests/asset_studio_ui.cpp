@@ -1,4 +1,4 @@
-#include "apps/studio/asset_ui.hpp"
+#include "apps/studio/asset_ui_internal.hpp"
 #include "apps/studio/editor.hpp"
 #include "apps/studio/model_preview.hpp"
 
@@ -381,6 +381,30 @@ void version_actions(TestUi& app)
             "image-only variation restored a removed prompt");
 }
 
+void pending_disclosure()
+{
+    asset_ui::QueueIndex jobs;
+    Json snapshot = {{"revision",1},{"queue",Json::array({
+        {{"status","pending"},{"kind","validate"},{"visual",false}},
+        {{"status","pending"},{"kind","generate"},{"visual",true},{"publish_retry",true}},
+        {{"status","done"},{"kind","generate"},{"visual",true}}
+    })}};
+    jobs.update(snapshot);
+    require(!jobs.generates && !jobs.review,"local audits and import retries must not imply account usage");
+    snapshot["queue"][0]["visual"] = true;
+    snapshot["revision"] = 2;
+    jobs.update(snapshot);
+    require(!jobs.generates && jobs.review,"audit only sends review material");
+    snapshot["queue"][1]["publish_retry"] = false;
+    snapshot["revision"] = 3;
+    jobs.update(snapshot);
+    require(jobs.generates && jobs.review,"mixed waiting requests need both disclosures");
+    snapshot["queue"] = Json::array({{{"status","pending"},{"kind","style"},{"visual",true}}});
+    snapshot["revision"] = 4;
+    jobs.update(snapshot);
+    require(jobs.generates && !jobs.review,"style test only generates an image");
+}
+
 void refresh_and_dialog(TestUi& app)
 {
     app.ui.reset();
@@ -421,6 +445,7 @@ int main()
         boundaries(app);
         metadata_edits(app);
         version_actions(app);
+        pending_disclosure();
         refresh_and_dialog(app);
         std::cout << "Asset library, version, placement, validation, generation, queue, style and layout checks passed\n";
         return 0;

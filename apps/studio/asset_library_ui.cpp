@@ -666,7 +666,7 @@ void Frame::quality(const Json& asset, const Json& version)
     check("review.visual","GPT 시각 검증",data.review_visual);
     next(129*s);
     check("review.repair","자동 복구",data.review_repair);
-    if (data.review_visual) wrap("검사 시작 시 원화와 여러 방향의 모델 이미지를 ChatGPT에 보냅니다.",muted);
+    if (data.review_visual) wrap("검사 시작 시 설명과 원화, 여러 방향의 모델 이미지를 ChatGPT에 보냅니다.",muted);
     if (data.review_repair) wrap("로컬에서 원본을 보존하고 안전하게 고칠 수 있는 문제만 보정합니다.",muted);
     wrap("검사 결과는 새 버전으로 저장합니다. 대기열에서 결과를 연 뒤 ‘등록 · 적용’을 눌러야 현재 버전이 바뀝니다.",muted);
     if (button("validate","검사 시작",ready() && !running(),true))

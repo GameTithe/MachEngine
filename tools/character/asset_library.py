@@ -200,8 +200,12 @@ class Library:
         with exclusive(self.store("index.lock"), 15):
             state = self.read()
             yield state
-            state["revision"] += 1
-            save_json(self.index, state)
+            self.savepoint(state)
+
+    def savepoint(self, state):
+        """Commit the current checkpoint under the lock held by edit()."""
+        state["revision"] += 1
+        save_json(self.index, state)
 
     def worker(self):
         return exclusive(self.store("worker.lock"))
@@ -308,11 +312,13 @@ class Library:
 
         entries = self.file(".maha/assets/records")
         with self.edit() as state:
-            known = {}
+            known, pending = {}, {}
             for asset in state["assets"]:
                 for item in asset["versions"]:
                     if item["asset_id"]:
                         known.setdefault(item["asset_id"], []).append((asset, item))
+                    elif item.get("pending_import"):
+                        pending.setdefault(item["sha256"], []).append((asset, item))
             warnings = []
             seen = set()
             for record in sorted(entries.glob("*.json")):
@@ -326,7 +332,10 @@ class Library:
                     if not source.is_file() or source.suffix.lower() not in {".glb", ".gltf"}:
                         raise ValueError("모델 원본 파일이 없습니다.")
                     prior = known.get(asset_id, [])
-                    if prior and all(v.get("key") == data["key"] for _, v in prior):
+                    generated = re.fullmatch(r"assets/generated/([0-9a-f]{64})(?:-restored-[0-9]+)?[.]glb",
+                                             Path(data["source"]).as_posix())
+                    interrupted = pending.get(generated[1], []) if generated else []
+                    if prior and not interrupted and all(v.get("key") == data["key"] for _, v in prior):
                         source_sha = digest(source)
                         dependencies = prior[0][1].get("dependencies", [])
                         if (any(v["sha256"] != source_sha for _, v in prior)
@@ -349,28 +358,39 @@ class Library:
                         continue
                     info = import_info(self, data, source)
                     seen.add(asset_id)
-                    if prior and all(v["sha256"] == info["sha256"] and
-                                     v.get("dependencies", []) == info["dependencies"] for _, v in prior):
-                        # A settings-only recook keeps the same source and audited version.
-                        for _, v in prior:
-                            v.update(key=data["key"], stale=False)
-                            if not v.get("job"):
-                                v.update(model=info["model"], thumbnail=info["thumbnail"], texture=info["texture"])
-                        continue
-                    if prior:
-                        # A manual reimport can change what this ID points at. Do not
-                        # silently place the new data when the user selects an old GLB.
-                        asset = prior[0][0]
-                        for _, old in prior:
-                            old["asset_id"] = ""
-                            old["stale"] = True
-                    else:
-                        asset = new_asset(info.pop("category"), source.stem[:120], "가져온 에셋")
+                    matched, changed = {}, {}
+                    for asset, old in prior:
+                        if (old["sha256"] == info["sha256"] and
+                                old.get("dependencies", []) == info["dependencies"]):
+                            old.update(key=data["key"], stale=False)
+                            if not old.get("job"):
+                                old.update(model=info["model"], thumbnail=info["thumbnail"], texture=info["texture"])
+                            matched[asset["id"]] = old
+                        else:
+                            old.update(asset_id="", stale=True)
+                            changed.setdefault(asset["id"], (asset, set()))[1].add(old["id"])
+                    # If Studio stopped between writing an AssetDB record and
+                    # saving its receipt, reattach it to the existing audit.
+                    if interrupted and generated[1] == info["sha256"]:
+                        for asset, version in interrupted:
+                            version.update(asset_id=asset_id, key=data["key"], stale=False)
+                            if version.pop("pending_import", None) == "manual":
+                                asset.update(current=version["id"], updated=timestamp())
+                            matched[asset["id"]] = version
+                        pending.pop(generated[1])
+                    category = info.pop("category", None)
+                    if not prior and not matched:
+                        asset = new_asset(category, source.stem[:120], "가져온 에셋")
                         state["assets"].append(asset)
-                    info.pop("category", None)
-                    current = version_record(asset, asset_id=asset_id, key=data["key"], **info)
-                    asset["versions"].append(current)
-                    asset.update(current=current["id"], updated=timestamp())
+                        changed[asset["id"]] = (asset, {""})
+                    for uid, (asset, replaced) in changed.items():
+                        current = matched.get(uid)
+                        if not current:
+                            current = version_record(asset, asset_id=asset_id, key=data["key"], **info)
+                            asset["versions"].append(current)
+                        if asset["current"] in replaced:
+                            asset["current"] = current["id"]
+                        asset["updated"] = timestamp()
                 except (OSError, KeyError, ValueError, TypeError, IndexError) as exc:
                     warnings.append(f"{record.stem} · {exc}")
             for uid, versions in known.items():

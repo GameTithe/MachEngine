@@ -4,7 +4,9 @@ from contextlib import nullcontext, redirect_stdout
 from copy import deepcopy
 import json
 from pathlib import Path
+import re
 import sys
+import tempfile
 from uuid import uuid4
 
 from asset_generation import Attempt, RejectedArt, issue
@@ -40,7 +42,7 @@ def command(library, state, request, assetcook):
         asset = lookup(state["assets"], request["asset"])
         if action == "activate":
             version = select_version(asset, request["version"])
-            activate(library, asset, version, assetcook)
+            activate(library, asset, version, assetcook, state=state)
             receipt["asset_id"] = version["asset_id"]
             message = f"이후 장면 배치에 v{version['number']}을 사용합니다."
         else:
@@ -131,12 +133,8 @@ def execute_one(library, job_id, assetcook):
                         job.update(status="failed", stage="품질 검토 필요",
                                    regenerate=job["kind"] == "generate" and not review,
                                    error=issue(candidate["quality"])["problem"])
-                try:
-                    rank_group(library, state, job["group"], assetcook)
-                    job.pop("publish_retry", None)
-                except Exception as error:
-                    job.update(status="failed", stage="등록 실패", error=str(error)[:500],
-                               publish_retry=True)
+                job.pop("publish_retry", None)
+                rank_group(library, state, job["group"], assetcook)
     except Exception as error:
         # One failed request must not discard successful attempts in the same batch.
         with library.edit() as state:
@@ -144,10 +142,7 @@ def execute_one(library, job_id, assetcook):
             job.update(status="failed", stage="실패", finished=timestamp(),
                        regenerate=isinstance(error, RejectedArt),
                        error=str(error)[:500] or type(error).__name__)
-            try:
-                rank_group(library, state, job["group"], assetcook)
-            except Exception as publish_error:
-                job.update(error=(job["error"] + " · " + str(publish_error))[:700], publish_retry=True)
+            rank_group(library, state, job["group"], assetcook)
     return True
 
 
@@ -165,7 +160,9 @@ def run_jobs(library, ids, assetcook):
                 if job["status"] == "running":
                     job.update(status="pending", stage="중단됨 · 재개 대기")
                     state["paused"] = True
-            failed = [j for j in jobs if j["status"] == "failed"]
+            groups = {j["group"] for j in jobs}
+            failed = [j for j in state["queue"] if j["status"] == "failed" and
+                      (j["id"] in selected or (j["group"] in groups and j.get("publish_retry")))]
             done = sum(j["status"] == "done" for j in jobs)
             prefix = "일시 정지" if state["paused"] else "작업 종료"
             state["message"] = f"{prefix} · 완료 {done} · 실패 {len(failed)}"
@@ -204,6 +201,30 @@ def handle(library, request, assetcook, acknowledge=None):
         return receipt
 
 
+def studio_channel(request, response):
+    if not request or not response or request.name != "request.json" or response.name != "reply.json":
+        raise ValueError("Invalid Studio IPC names")
+    folder = request.parent
+    if (response.parent != folder or folder.resolve(strict=True).parent != Path(tempfile.gettempdir()).resolve()
+            or not re.fullmatch(r"MachAssets-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", folder.name)
+            or folder.is_symlink() or getattr(folder, "is_junction", lambda: False)()
+            or request.is_symlink() or response.is_symlink()):
+        raise ValueError("Invalid Studio IPC directory")
+    return folder
+
+
+def release_channel(folder):
+    if not (folder / "detached").is_file():
+        return
+    try:
+        for name in ("reply.json", "detached"):
+            (folder / name).unlink(missing_ok=True)
+        folder.rmdir()
+    except OSError:
+        # The editor can observe the final receipt and release the same channel.
+        pass
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, required=True)
@@ -212,16 +233,22 @@ def main():
                         help="Permit absolute paths from a trusted native file picker")
     parser.add_argument("--request", type=Path, help="JSON request, defaults to stdin")
     parser.add_argument("--response", type=Path, help="Write an early acknowledgement for Studio")
+    parser.add_argument("--studio-ipc", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    channel = studio_channel(args.request, args.response) if args.studio_ipc else None
     acknowledged = False
 
     def acknowledge(receipt):
         nonlocal acknowledged
         if args.response:
-            save_json(args.response, dict(ok=True, result=receipt))
+            save_json(args.response, dict(ok=True, final=False, result=receipt))
             acknowledged = True
     try:
-        request = read_json(args.request) if args.request else json.load(sys.stdin)
+        try:
+            request = read_json(args.request) if args.request else json.load(sys.stdin)
+        finally:
+            if channel:
+                args.request.unlink(missing_ok=True)
         library = Library(args.project, external=args.external_images)
         with redirect_stdout(sys.stderr):
             result = handle(library, request, args.assetcook.resolve(), acknowledge)
@@ -230,7 +257,9 @@ def main():
         reply = dict(ok=False, error=str(error)[:650] or type(error).__name__)
     if args.response:
         if not acknowledged or args.response.parent.is_dir():
-            save_json(args.response, reply)
+            save_json(args.response, dict(reply, final=True))
+        if channel:
+            release_channel(channel)
     else:
         print(json.dumps(reply, ensure_ascii=False, allow_nan=False))
     return 0 if reply["ok"] and not reply["result"].get("failed") else 1

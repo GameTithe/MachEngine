@@ -1,6 +1,7 @@
 """Queue and provenance faults. Native integration is tested by studio_asset_studio.mjs."""
 from pathlib import Path
 import tempfile
+import sys
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -9,9 +10,9 @@ from PIL import Image
 
 from asset_generation import Attempt, GenerationError, MAX_FIXES
 from asset_jobs import activate
-from asset_library import Library, digest, read_json, save_json, select_version
+from asset_library import Library, digest, new_asset, read_json, save_json, select_version, version_record
 from asset_styles import styled_prompt
-from asset_worker import handle
+from asset_worker import handle, main, studio_channel
 from categories import CATEGORIES, COMMON
 
 
@@ -171,6 +172,118 @@ class AssetStudioTests(unittest.TestCase):
         self.lib.file(version["model"]).write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError,"변경"):
             self.ask("activate",asset=asset["id"],version=version["id"])
+
+    def test_publish_failure_belongs_to_winner_not_last_failed_attempt(self):
+        with patch("asset_jobs.publish_model",side_effect=[OSError("cook failed"),self.receipt()]) as cook, \
+                patch("asset_worker.Attempt.run",side_effect=[self.candidate(91),GenerationError("provider")]) as run:
+            result = self.ask("enqueue",items=self.rows,start=True)
+            self.assertEqual(result["failed"],2)
+            first, last = self.lib.read()["queue"]
+            self.assertTrue(first["publish_retry"])
+            self.assertFalse(last.get("publish_retry",False))
+            self.assertEqual(last["error"],"provider")
+            self.ask("retry",job=first["id"],start=True)
+            self.assertEqual((run.call_count,cook.call_count),(2,2))
+        saved = self.lib.read()
+        self.assertEqual([j["status"] for j in saved["queue"]],["done","failed"])
+        self.assertEqual(saved["assets"][0]["current"],first["version"])
+
+    def test_interrupted_cook_reattaches_receipt_without_regeneration(self):
+        candidate = self.candidate(91)
+        record = dict(self.receipt(),source="assets/generated/"+candidate["sha256"]+".glb")
+        asset_id = record["asset_id"]
+
+        def interrupt(*args, **kwargs):
+            cached = self.lib.read()
+            self.assertTrue(cached["queue"][0]["publish_retry"])
+            self.assertTrue(cached["assets"][0]["versions"][0]["pending_import"])
+            path = self.lib.file(record["source"])
+            path.parent.mkdir(parents=True)
+            path.write_bytes(self.lib.file(candidate["model"]).read_bytes())
+            save_json(self.lib.file(".maha/assets/records/"+asset_id+".json"),record)
+            raise KeyboardInterrupt
+
+        with patch("asset_worker.Attempt.run",return_value=candidate) as generate, \
+                patch("asset_jobs.publish_model",side_effect=interrupt) as publish:
+            with self.assertRaises(KeyboardInterrupt):
+                self.ask("enqueue",items=[dict(prompt="oak")],start=True)
+            with patch("asset_thumbnail.import_info",return_value=dict(candidate,category="prop")):
+                self.ask("sync")
+            self.ask("run")
+            self.assertEqual((generate.call_count,publish.call_count),(1,1))
+        saved = self.lib.read()
+        self.assertEqual(len(saved["assets"]),1)
+        self.assertEqual(len(saved["assets"][0]["versions"]),1)
+        self.assertEqual(select_version(saved["assets"][0])["asset_id"],asset_id)
+        self.assertEqual(saved["queue"][0]["status"],"done")
+
+    def test_reimport_updates_shared_bindings_without_changing_an_unrelated_default(self):
+        first = self.candidate(85)
+        updated = self.candidate(89)
+        other = self.candidate(92)
+        record = dict(self.receipt(), source="assets/replaced.glb")
+        shared = record["asset_id"]
+        source = self.lib.file(record["source"])
+        source.parent.mkdir(parents=True)
+        source.write_bytes(self.lib.file(updated["model"]).read_bytes())
+        save_json(self.lib.file(".maha/assets/records/"+shared+".json"),record)
+        with self.lib.edit() as state:
+            for n in range(2):
+                asset = new_asset("prop",f"Oak {n}")
+                asset["versions"].append(version_record(asset,asset_id=shared,key="b"*64,**first))
+                if n == 0:
+                    asset["versions"].append(version_record(asset,**other))
+                asset["current"] = asset["versions"][-1]["id"]
+                state["assets"].append(asset)
+            kept = state["assets"][0]["current"]
+        with patch("asset_thumbnail.import_info",return_value=dict(updated,category="prop",dependencies=[])):
+            self.ask("sync")
+        a, b = self.lib.read()["assets"]
+        for parent in (a,b):
+            old, new = parent["versions"][0], parent["versions"][-1]
+            self.assertTrue(old["stale"])
+            self.assertFalse(old["asset_id"])
+            self.assertEqual(new["asset_id"],shared)
+            self.assertEqual(new["sha256"],updated["sha256"])
+        self.assertEqual(a["current"],kept)
+        self.assertEqual(b["current"],b["versions"][-1]["id"])
+
+    def test_review_never_selects_and_explicit_empty_fields_stay_empty(self):
+        with patch("asset_worker.Attempt.run",side_effect=[self.candidate(83),self.candidate(96)]), \
+                patch("asset_jobs.publish_model",return_value=self.receipt()) as cook:
+            self.ask("enqueue",items=[dict(self.rows[0],count=1)],start=True)
+            asset = self.lib.read()["assets"][0]
+            args = dict(asset=asset["id"],version=asset["current"])
+            self.ask("validate",**args,repair=False,visual=False)
+            after = self.lib.read()["assets"][0]
+            self.assertEqual(cook.call_count,1)
+            self.assertEqual(after["current"],asset["current"])
+            self.assertFalse(after["versions"][-1]["asset_id"])
+            self.ask("enqueue",items=[dict(**args,variation=True,prompt=""),
+                                      dict(**args,variation=True,image="")])
+        queue = self.lib.read()["queue"]
+        self.assertEqual(queue[-2]["prompt"],"")
+        self.assertTrue(queue[-2]["image"])
+        self.assertEqual(queue[-1]["image"],"")
+        self.assertEqual(queue[-1]["prompt"],self.rows[0]["prompt"])
+
+    def test_ipc_receipts_are_final_and_owned_requests_are_released(self):
+        folder = Path(tempfile.gettempdir())/("MachAssets-"+str(uuid4()))
+        folder.mkdir()
+        request, reply = folder/"request.json", folder/"reply.json"
+        argv = ["asset_worker","--project",str(self.project),"--assetcook","cook",
+                "--request",str(request),"--response",str(reply),"--studio-ipc"]
+        with self.assertRaises(ValueError):
+            studio_channel(self.project/"request.json",self.project/"reply.json")
+        with patch.object(sys,"argv",argv):
+            save_json(request,dict(action="sync"))
+            self.assertEqual(main(),0)
+            self.assertFalse(request.exists())
+            self.assertTrue(read_json(reply)["final"])
+            (folder/"detached").touch()
+            save_json(request,dict(action="sync"))
+            self.assertEqual(main(),0)
+            self.assertFalse(folder.exists())
 
     def test_quality_retry_uses_fresh_attempt_without_losing_the_audit(self):
         with patch("asset_worker.Attempt.run",return_value=self.candidate(74)):
