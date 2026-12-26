@@ -322,13 +322,16 @@ void Frame::history_queue(bool side)
             const auto& id = text(job,"id");
             const auto& status = text(job,"status");
             const bool failed = status == "failed", done = status == "done";
-            const auto& asset = by_id(list(snapshot,"assets"),done ? text(job,"asset") : "");
+            const auto& binding = text(job,"version");
+            const auto& asset = by_id(list(snapshot,"assets"),done || !binding.empty() ? text(job,"asset") : "");
             const auto& versions = list(asset,"versions");
             const auto match = std::ranges::find_if(versions,[&](const Json& v) {
+                if (!binding.empty()) return text(v,"id")==binding;
                 return text(v,"job")==id || (!text(job,"group").empty() && text(v,"group")==text(job,"group")
                                              && number(v,"attempt")==number(job,"attempt"));
             });
             const auto& version = match==versions.end() ? current_version(asset) : *match;
+            const bool inspect = !version.is_null() && (done || (failed && match!=versions.end()));
             const bool style = text(job,"kind")=="style";
             const auto pos = ImGui::GetCursorScreenPos();
             const auto size = ImVec2(std::max(1.f,ImGui::GetContentRegionAvail().x),height);
@@ -341,24 +344,25 @@ void Frame::history_queue(bool side)
             ImGui::PushID(id.c_str());
             const float x = size.x > 320*s ? 90*s : 11*s;
             if (x > 11*s) {
-                const auto& thumb = text(version,"thumbnail").empty() ? text(job,"image") : text(version,"thumbnail");
+                const auto& thumb = style && done ? text(job,"preview") :
+                    (inspect && !text(version,"thumbnail").empty() ? text(version,"thumbnail") : text(job,"image"));
                 draw_image(path(thumb),pos+ImVec2(10*s,7*s),pos+ImVec2(83*s,80*s),256);
             }
             const auto buttons = failed ? 93*s : 62*s;
-            const auto label = job_title(job);
+            const auto label = text(asset,"name").empty() ? job_title(job) : text(asset,"name");
             const auto info = category_label(snapshot,text(job,"category")) + "  ·  " + style_label(field(job,"style"));
             std::string state = job_state(status);
             if (number(job,"count",1) > 1)
                 state += std::format("   ·   시도 {}/{}",number(job,"attempt",1),number(job,"count"));
             const auto& stage = text(job,failed ? "error" : "stage");
+            if (inspect) state += "   ·   " + score_label(version);
             if (!stage.empty() && stage != job_state(status)) state += "   ·   " + stage;
-            if (done && !version.is_null()) state += "   ·   " + score_label(version);
             clip_label(pos+ImVec2(x,5*s),{right-buttons,pos.y+31*s},label,ink);
             clip_label(pos+ImVec2(x,31*s),{right-5*s,pos.y+54*s},info,muted);
             clip_label(pos+ImVec2(x,54*s),{right-5*s,pos.y+80*s},state,status_color);
             ImGui::SetCursorScreenPos(pos);
-            const bool result = done && (style || !asset.is_null());
-            const auto hit = ImVec2(std::max(1.f,size.x-(result ? 0.f : buttons)),size.y);
+            const bool result = inspect || (done && style);
+            const auto hit = ImVec2(std::max(1.f,size.x-(done && result ? 0.f : buttons)),size.y);
             if (ImGui::InvisibleButton("##job",hit) && result) {
                 if (style) {
                     data.style.local_preview = text(job,"preview");
@@ -368,7 +372,7 @@ void Frame::history_queue(bool side)
                     select(asset,version);
                     data.tab = "library";
                     data.inspect = true;
-                    data.detail = "model";
+                    data.detail = failed ? "quality" : "model";
                     data.search.clear();
                     data.category.clear();
                     data.folder.clear();
@@ -382,7 +386,8 @@ void Frame::history_queue(bool side)
                 if (failed) {
                     if (button(prefix+".retry","재시도",ready(),false,false,54*s))
                         send({{"action","retry"},{"job",id},{"start",false}});
-                    tip("작업을 대기 상태로 되돌립니다.");
+                    tip(flag(job,"regenerate") ? "기존 후보를 보관하고 새 시드로 다시 생성하도록 대기합니다."
+                        : "완료한 단계부터 이어가도록 대기합니다.");
                     ImGui::SameLine(0,3*s);
                 } else ImGui::SetCursorScreenPos({right-37*s,pos.y+5*s});
                 if (button(prefix+".remove","",ready(),false,false,30*s,Glyph::cross))

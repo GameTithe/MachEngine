@@ -190,7 +190,14 @@ void generation(TestUi& app)
     app.can_edit = true;
     app.snapshot["running"] = false;
     app.snapshot["queue"][0]["status"] = "failed";
+    app.snapshot["queue"][0]["asset"] = "fox";
+    app.snapshot["queue"][0]["version"] = "older";
     app.snapshot["revision"] = 3;
+    app.click("job.first");
+    const auto details = app.ui.state();
+    require(details["tab"]=="library" && details["version"]=="older" && details["detail"]=="quality",
+            "quality review must open the exact failed candidate");
+    app.click("tab.queue");
     app.click("job.first.retry");
     require(app.command["action"]=="retry" && app.command["start"]==false,"retry silently ran");
     app.snapshot["queue"][0]["status"] = "pending";

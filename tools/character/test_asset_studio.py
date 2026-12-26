@@ -172,6 +172,28 @@ class AssetStudioTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"변경"):
             self.ask("activate",asset=asset["id"],version=version["id"])
 
+    def test_quality_retry_uses_fresh_attempt_without_losing_the_audit(self):
+        with patch("asset_worker.Attempt.run",return_value=self.candidate(74)):
+            reply = self.ask("enqueue",items=[dict(prompt="oak box")],start=True)
+        self.assertEqual(reply["failed"],1)
+        original = self.lib.read()["queue"][0]
+        before = Attempt(self.lib,original,lambda stage:None)
+        before.persist()
+        self.ask("retry",job=original["id"],start=False)
+        retried = self.lib.read()["queue"][0]
+        self.assertNotEqual(retried["seed"],original["seed"])
+        self.assertNotIn("version",retried)
+        self.assertNotEqual(Attempt(self.lib,retried,lambda stage:None).root,before.root)
+        with patch("asset_worker.Attempt.run",return_value=self.candidate(89)), \
+                patch("asset_jobs.publish_model",return_value=self.receipt()):
+            self.ask("run")
+        after = self.lib.read()
+        self.assertTrue(before.checkpoint.exists())
+        versions = after["assets"][0]["versions"]
+        self.assertEqual([v["score"] for v in versions],[74,89])
+        self.assertEqual(after["queue"][0]["version"],versions[1]["id"])
+        self.assertEqual(versions[0]["asset_id"],"")
+
     def test_cached_sheet_part_repair_is_bounded_and_survives_restart(self):
         self.ask("enqueue",items=[dict(category="character",prompt="original character")])
         job = self.lib.read()["queue"][0]

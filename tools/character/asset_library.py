@@ -190,7 +190,8 @@ class Library:
             raise ValueError("잘못된 에셋 목록입니다.")
         # IDs become directory names and command arguments during recovery.
         for item in state["queue"]:
-            if not re.fullmatch("[a-f0-9]{32}", item["id"]) or item["category"] not in CATEGORIES:
+            if (not re.fullmatch("[a-f0-9]{32}", item["id"]) or item["category"] not in CATEGORIES
+                    or not re.fullmatch("[a-f0-9]{32}", item.get("run_id", item["id"]))):
                 raise ValueError("잘못된 생성 작업입니다.")
         return state
 

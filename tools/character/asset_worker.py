@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 from uuid import uuid4
 
-from asset_generation import Attempt, issue
+from asset_generation import Attempt, RejectedArt, issue
 from asset_jobs import _job, activate, add_candidate, enqueue, flag, rank_group, validate_job
 from asset_library import Library, edit_asset, lookup, read_json, save_json, select_version, timestamp
 from asset_styles import cleaned, resolve_style, save_style
@@ -84,6 +84,12 @@ def command(library, state, request, assetcook):
         else:
             if job["status"] != "failed":
                 raise ValueError("실패한 작업만 재시도할 수 있습니다.")
+            # Only an explicit quality retry gets a fresh seed. Transient failures
+            # reuse the last successful checkpoints, and cook failures only reimport.
+            if job.get("regenerate") and not job.get("publish_retry"):
+                job.update(seed=int(uuid4().hex[:13], 16), run_id=uuid4().hex)
+                job.pop("version", None)
+                job.pop("regenerate", None)
             job.update(status="pending", stage="재시도 대기", error="", retry=True)
             receipt["jobs"] = [job["id"]]
             message = "재시도할 작업을 대기열에 추가했습니다."
@@ -121,7 +127,9 @@ def execute_one(library, job_id, assetcook):
                     candidate = add_candidate(library, state, job, result)
                     job["version"] = candidate["id"]
                     if not candidate["eligible"]:
+                        review = any(i.get("action") == "review" for i in candidate["quality"]["issues"])
                         job.update(status="failed", stage="품질 검토 필요",
+                                   regenerate=job["kind"] == "generate" and not review,
                                    error=issue(candidate["quality"])["problem"])
                 try:
                     rank_group(library, state, job["group"], assetcook)
@@ -134,6 +142,7 @@ def execute_one(library, job_id, assetcook):
         with library.edit() as state:
             job = lookup(state["queue"], job_id)
             job.update(status="failed", stage="실패", finished=timestamp(),
+                       regenerate=isinstance(error, RejectedArt),
                        error=str(error)[:500] or type(error).__name__)
             try:
                 rank_group(library, state, job["group"], assetcook)

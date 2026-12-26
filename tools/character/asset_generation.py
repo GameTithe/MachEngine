@@ -21,6 +21,10 @@ class GenerationError(RuntimeError):
     pass
 
 
+class RejectedArt(GenerationError):
+    """The cached image itself is the rejected input, not a transport failure."""
+
+
 def issue(report):
     errors = [item for item in report["issues"] if item["severity"] != "info"]
     return next((item for item in errors if item["severity"] == "critical"),
@@ -32,7 +36,7 @@ class Attempt:
         self.library, self.job, self.notify = library, job, notify
         self.category = job["category"]
         self.style = job["style"]
-        self.root = library.store("jobs/" + job["id"])
+        self.root = library.store("jobs/" + job.get("run_id", job["id"]))
         self.root.mkdir(exist_ok=True, parents=True)
         self.checkpoint = self.root / "attempt.json"
         self.state = (read_json(self.checkpoint) if self.checkpoint.exists() else
@@ -92,8 +96,10 @@ class Attempt:
                 self.persist()
                 return source
             problem = issue(report)
-            if problem["action"] == "review" or not self.repair("4면도 재생성" if sheet else "원화 수정"):
+            if problem["action"] == "review":
                 raise GenerationError(problem["problem"])
+            if not self.repair("4면도 재생성" if sheet else "원화 수정"):
+                raise RejectedArt(problem["problem"])
             source = self.art(stage, reference if sheet else source, correction=problem["problem"])
 
     def build(self, sheet):
@@ -154,7 +160,7 @@ class Attempt:
                 report = inspect_image(reference, self.category, turnaround=True, visual=False)
                 self.state["reports"].append(report)
                 if not report["eligible"]:
-                    raise GenerationError(issue(report)["problem"])
+                    raise RejectedArt(issue(report)["problem"])
                 self.state["details"][part] = self.library.relative(reference)
         else:
             if not self.repair("4면도와 모델 재생성"):
