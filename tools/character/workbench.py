@@ -1,4 +1,4 @@
-"""Single and bulk character jobs share one sequential, persistent queue."""
+"""Single and bulk model jobs share one sequential, persistent queue."""
 import json
 import os
 from pathlib import Path
@@ -9,6 +9,12 @@ from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
 from batch import Queue, commands
+from categories import CATEGORIES
+
+
+def category_label(item):
+    key = item.get("category", "character")
+    return CATEGORIES[key].label if key in CATEGORIES else key
 
 
 def lock_job(directory):
@@ -24,7 +30,7 @@ def lock_job(directory):
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         handle.close()
-        raise RuntimeError("이 프로젝트의 캐릭터 작업창이 이미 열려 있습니다.") from None
+        raise RuntimeError("이 프로젝트의 모델 생성 창이 이미 열려 있습니다.") from None
     return handle
 
 
@@ -40,24 +46,33 @@ class Studio:
         self.image = ""
         self.status = tk.StringVar(value="프롬프트와 이미지 중 하나 이상을 입력하세요.")
         self.count = tk.StringVar(value="1")
-        root.title("Mach · 캐릭터 생성 · 개별 / 벌크   /   " + self.job.name)
-        root.geometry("850x350")
-        root.minsize(700, 340)
+        root.title("Mach · 3D 모델 생성 · 개별 / 벌크   /   " + self.job.name)
         root.protocol("WM_DELETE_WINDOW", self.close)
         frame = ttk.Frame(root, padding=18)
         frame.pack(fill="both", expand=True)
         top = ttk.Frame(frame)
         top.pack(fill="x")
-        ttk.Label(top, text="캐릭터 생성", font=("Malgun Gothic", 16, "bold")).pack(side="left")
+        ttk.Label(top, text="3D 모델 생성", font=("Malgun Gothic", 16, "bold")).pack(side="left")
         self.mode = tk.StringVar(value="single")
         for key, label in [("bulk", "벌크"), ("single", "개별")]:
             ttk.Radiobutton(top, text=label, value=key, variable=self.mode,
                             command=self.layout).pack(side="right", padx=8)
+        options = ttk.Frame(frame)
+        options.pack(fill="x", pady=(12, 0))
+        ttk.Label(options, text="카테고리").pack(side="left")
+        self.category = ttk.Combobox(options, state="readonly", width=14,
+                                     values=[c.label for c in CATEGORIES.values()])
+        self.category.current(tuple(CATEGORIES).index("character"))
+        self.category.pack(side="left", padx=10)
+        self.category_hint = ttk.Label(options, text=CATEGORIES["character"].hint,
+                                       foreground="#526170", wraplength=430)
+        self.category_hint.pack(side="left")
+        self.category.bind("<<ComboboxSelected>>", self.choose_category)
         entry = ttk.Frame(frame)
-        entry.pack(fill="x", pady=(16, 10))
+        entry.pack(fill="x", pady=10)
         right = ttk.Frame(entry)
         right.pack(side="right", padx=(12, 0))
-        self.pick_button = ttk.Button(right, text="＋  이미지 선택", width=20, command=self.pick)
+        self.pick_button = ttk.Button(right, text="＋  이미지 선택", width=20, compound="top", command=self.pick)
         self.pick_button.pack(fill="x")
         self.clear = ttk.Button(right, text="이미지 제거", command=lambda: self.set_image(""))
         ttk.Label(entry, text="프롬프트").pack(anchor="w")
@@ -79,36 +94,52 @@ class Studio:
         ttk.Label(frame, textvariable=self.status, wraplength=660).pack(side="bottom", anchor="w", pady=5)
         self.results = ttk.Frame(frame)
         self.preview = tk.Label(self.results, bg="#202630", fg="white", text="생성 결과")
-        self.preview.pack(side="right", fill="both", expand=True)
-        left = ttk.Frame(self.results, width=445)
+        left = ttk.Frame(self.results, width=505)
         left.pack(side="left", fill="y", padx=(0, 10))
         left.pack_propagate(False)
+        self.preview.pack(side="right", fill="both", expand=True)
         bar = ttk.Frame(left)
         bar.pack(side="bottom", fill="x", pady=5)
         for label, fn in [("대기 삭제", self.remove), ("실패 재시도", self.retry), ("결과 폴더", self.open_folder)]:
             ttk.Button(bar, text=label, command=fn).pack(side="left", padx=2)
         scroll = ttk.Scrollbar(left)
         scroll.pack(side="right", fill="y")
-        self.tree = ttk.Treeview(left, columns=("input", "attempt", "state"), show="headings",
+        self.tree = ttk.Treeview(left, columns=("category", "input", "attempt", "state"), show="headings",
                                  selectmode="browse", yscrollcommand=scroll.set)
         scroll.config(command=self.tree.yview)
-        for key, name, width in [("input", "입력", 220), ("attempt", "시도", 60), ("state", "상태", 130)]:
+        for key, name, width in [("category", "카테고리", 118), ("input", "입력", 169),
+                                 ("attempt", "시도", 65), ("state", "상태", 120)]:
             self.tree.heading(key, text=name)
             self.tree.column(key, width=width)
         self.tree.pack(fill="both", expand=True)
         self.tree.bind("<<TreeviewSelect>>", self.inspect)
         for item in self.queue.items:
             self.render(item)
+        self.restored = False
         if self.queue.items:
             self.mode.set("bulk")
             self.select(self.queue.items[-1])
         elif (self.job / "design.json").exists():
             old = json.loads((self.job / "design.json").read_text(encoding="utf8"))
             if old.get("concept") and Path(old["concept"]).is_file():
-                self.set_image(old["concept"])
+                self.set_image(old["concept"], restored=True)
             else:
                 self.prompt.insert("1.0", old.get("prompt", ""))
+        self.has_results = None
+        self.root.update_idletasks()
+        self.form_height = max(390, self.root.winfo_reqheight() + 20)
         self.layout()
+
+    def category_key(self):
+        return tuple(CATEGORIES)[self.category.current()]
+
+    def choose_category(self, event=None):
+        key = self.category_key()
+        self.category_hint.configure(text=CATEGORIES[key].hint)
+        # Legacy designs were always characters. Do not silently send one with a prop.
+        if key != "character" and self.restored:
+            self.set_image("")
+            self.status.set("이전 캐릭터 원화를 해제했어요. 참고할 이미지가 있으면 선택하세요.")
 
     def layout(self):
         bulk = self.mode.get() == "bulk"
@@ -120,47 +151,52 @@ class Studio:
             self.add.pack(side="right", padx=6)
         if self.active:
             self.pause.pack(side="right")
-        if bulk or self.queue.items:
-            if not self.results.winfo_manager():
-                self.root.geometry("850x650")
-                self.root.minsize(700, 560)
+        show_results = bulk or bool(self.queue.items)
+        if show_results == self.has_results:
+            return
+        self.has_results = show_results
+        if show_results:
             self.results.pack(fill="both", expand=True, pady=6)
         else:
-            if self.results.winfo_manager():
-                self.root.minsize(700, 340)
-                self.root.geometry("850x350")
             self.results.pack_forget()
+        minimum = self.form_height + (190 if show_results else 0)
+        self.root.minsize(760, minimum)
+        self.root.geometry(f"880x{max(minimum, 700 if show_results else 405)}")
 
     def pick(self):
         path = filedialog.askopenfilename(filetypes=[("이미지", "*.png *.jpg *.jpeg *.webp")])
         if path:
             self.set_image(path)
 
-    def set_image(self, path):
+    def set_image(self, path, restored=False):
         if path:
             try:
                 with Image.open(path) as source:
-                    source.thumbnail((145, 90))
+                    source.thumbnail((145, 74))
                     self.thumb = ImageTk.PhotoImage(source)
             except (OSError, ValueError) as error:
                 self.status.set(str(error))
                 return
-            self.pick_button.configure(image=self.thumb)
+            label = "이전 원화 사용 중" if restored else "참고 이미지 변경"
+            self.pick_button.configure(image=self.thumb, text=label)
             self.clear.pack(fill="x")
         else:
-            self.pick_button.configure(image="")
+            self.pick_button.configure(image="", text="＋  이미지 선택")
             self.clear.pack_forget()
         self.image = path
+        self.restored = restored
 
     def enqueue(self):
         try:
-            added = self.queue.add(self.prompt.get("1.0", "end").strip(), self.image, int(self.count.get()))
+            added = self.queue.add(self.prompt.get("1.0", "end").strip(), self.image,
+                                   int(self.count.get()), category=self.category_key())
         except (OSError, ValueError) as error:
             self.status.set("프롬프트 또는 이미지와 1~99 사이 횟수를 확인하세요. " + str(error))
             return []
         for item in added:
             self.render(item)
-        self.select(added[0])
+        if not self.active:
+            self.select(added[0])
         if self.mode.get() == "bulk":
             self.prompt.delete("1.0", "end")
             self.set_image("")
@@ -171,7 +207,8 @@ class Studio:
     def render(self, item):
         label = item["prompt"] or item.get("name") or Path(item["image"]).name
         state = {"pending": "대기", "running": item["stage"], "failed": "실패", "done": "완료"}
-        values = (" ".join(label.split()), f"{item['attempt']}/{item['count']}", state[item["status"]])
+        values = (category_label(item), " ".join(label.split()), f"{item['attempt']}/{item['count']}",
+                  state[item["status"]])
         if self.tree.exists(item["id"]):
             self.tree.item(item["id"], values=values)
         else:
@@ -192,12 +229,13 @@ class Studio:
             return
         folder = self.queue.folder(item)
         label = item["prompt"] or item.get("name") or Path(item["image"]).name
-        self.status.set(item["error"] or f"{item['stage']} · {label[:105]}")
+        detail = item["error"] or f"{item['stage']} · {label[:105]}"
+        self.status.set(f"{category_label(item)} · {detail}")
         for path in [folder/"preview.png", folder/"concept.png", Path(item["image"] or ".")]:
             if path.is_file():
                 try:
                     with Image.open(path) as pic:
-                        pic.thumbnail((min(320, max(150, self.root.winfo_width()-510)), 235))
+                        pic.thumbnail((min(320, max(150, self.root.winfo_width()-560)), 235))
                         self.photo = ImageTk.PhotoImage(pic)
                     self.preview.configure(image=self.photo)
                     return
@@ -247,6 +285,7 @@ class Studio:
         self.status.set("현재 시도를 마친 뒤 멈춥니다.")
 
     def advance(self):
+        follow = not self.active or self.selected() in (None, self.active)
         self.active = None
         while self.todo:
             key = self.todo.pop(0)
@@ -254,7 +293,8 @@ class Studio:
             if item:
                 self.active = item
                 self.steps = commands(item, self.queue.folder(item), self.project, self.assetcook)
-                self.select(item)
+                if follow:
+                    self.select(item)
                 self.layout()
                 self.next_step()
                 return
@@ -298,9 +338,9 @@ class Studio:
                     stream.seek(max(self.log_start, self.log.stat().st_size - 1024))
                     lines = stream.read().decode("utf8", "replace").strip().splitlines()
                 if lines and "기다리는 중" in lines[-1]:
-                    self.status.set(lines[-1])
+                    self.status.set(f"{category_label(self.active)} · {lines[-1]}")
                 elif lines:
-                    self.status.set("3D 생성 · " + lines[-1][:95])
+                    self.status.set(f"{category_label(self.active)} · 3D 생성 · {lines[-1][:95]}")
             self.root.after(400, self.poll)
             return
         self.process = None
