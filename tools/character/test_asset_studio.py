@@ -333,6 +333,84 @@ class AssetStudioTests(unittest.TestCase):
         self.assertFalse(attempt.recover_model(problem,sheet))
         self.assertEqual(len(attempt.state["repairs"]),MAX_FIXES)
 
+    def test_rejected_art_is_visible_during_review_and_survives_fresh_retry(self):
+        self.ask("enqueue", items=[dict(category="weapon", prompt="기본칼")])
+        scores = iter([84, 83, 83, 72])
+        observations = []
+
+        def inspect(source, *_args, **_kwargs):
+            current = Library(self.project).read()["queue"][0]
+            observations.append((current["status"], current["artifacts"][-1], self.lib.relative(source)))
+            return dict(stage="image", eligible=False, score=next(scores),
+                        issues=[dict(severity="critical", problem="발광", action="revise_image")])
+
+        with patch("asset_generation.generate", return_value=self.reference.read_bytes()), \
+                patch("asset_generation.inspect_image", side_effect=inspect), \
+                patch.object(Attempt, "build") as build:
+            self.assertEqual(self.ask("run")["failed"], 1)
+            state = self.lib.read()
+            job = state["queue"][0]
+            self.assertEqual(job["status"], "failed")
+            self.assertEqual(state["assets"][0]["versions"], [])
+            self.assertEqual([a["score"] for a in job["artifacts"]], [84, 83, 83])
+            self.assertFalse(any(a["eligible"] for a in job["artifacts"]))
+            self.ask("retry", job=job["id"])
+            self.assertEqual(self.lib.read()["queue"][0]["artifacts"], job["artifacts"])
+            with patch("asset_generation.MAX_FIXES", 0):
+                self.assertEqual(self.ask("run")["failed"], 1)
+            build.assert_not_called()
+        self.assertEqual(len(observations), 4)
+        for status, item, source in observations:
+            self.assertEqual(status, "running")
+            self.assertEqual(item, dict(image=source, score=-1, eligible=False, stage="concept"))
+            self.assertTrue(self.lib.file(source).is_file())
+        images = self.lib.read()["queue"][0]["artifacts"]
+        self.assertEqual([a["score"] for a in images], [84, 83, 83, 72])
+        self.assertEqual(len({a["image"] for a in images}), 4)
+
+    def test_sync_backfills_legacy_checks_without_replaying_jobs(self):
+        self.ask("enqueue", items=[dict(category="character", prompt="시안")])
+        with self.lib.edit() as state:
+            job = state["queue"][0]
+            job.pop("artifacts")
+            job.update(status="failed", error="미통과", regenerate=True)
+        root = self.lib.store("jobs/" + job["id"])
+        root.mkdir(parents=True)
+        names = ["concept-0.png", "concept-1.png", "turnaround-1.png", "hands-2.png"]
+        for name in [*reversed(names), "extra.png", "preview-12.png"]:
+            (root / name).write_bytes(self.reference.read_bytes())
+        reports = [dict(stage=t, score=score, eligible=ok) for t, score, ok in [
+            ("image", 84, False), ("image", 90, True), ("sheet", 88, True), ("model", 75, False)]]
+        save_json(root / "attempt.json", {"reports": reports, "concept": "../invalid.png"})
+        with patch("asset_worker.Attempt.run") as run:
+            self.ask("sync")
+            self.ask("sync")
+            run.assert_not_called()
+        row = self.lib.read()["queue"][0]
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["error"], "미통과")
+        self.assertEqual([Path(a["image"]).name for a in row["artifacts"]], names)
+        self.assertEqual([a["stage"] for a in row["artifacts"]], ["concept", "concept", "sheet", "detail"])
+        self.assertEqual([a["score"] for a in row["artifacts"]], [84, 90, 88, -1])
+        self.assertEqual([a["eligible"] for a in row["artifacts"]], [False, True, True, False])
+        self.assertEqual(read_json(root / "attempt.json")["reports"], reports)
+
+    def test_interrupted_png_without_report_survives_reopen(self):
+        self.ask("enqueue", items=[dict(category="prop", prompt="소품")])
+        with self.lib.edit() as state:
+            job = state["queue"][0]
+            job["status"] = "running"
+            state["running"] = True
+        folder = self.lib.store("jobs/" + job["id"])
+        folder.mkdir(parents=True)
+        (folder / "concept-0.png").write_bytes(self.reference.read_bytes())
+        (folder / "attempt.json").write_bytes(b"{")
+        self.ask("sync")
+        restored = self.lib.read()["queue"][0]
+        self.assertEqual(restored["status"], "pending")
+        self.assertEqual(restored["artifacts"], [dict(stage="concept", score=-1, eligible=False,
+                         image=self.lib.relative(folder / "concept-0.png"))])
+
     def test_image_failure_never_reaches_modeling(self):
         self.ask("enqueue",items=[dict(image="original.png",category="character",visual=True)])
         report = dict(eligible=False,issues=[dict(severity="critical",problem="재로그인",action="review")])

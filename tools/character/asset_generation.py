@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 
-from asset_library import atomic, digest, lookup, read_json, save_json
+from asset_library import atomic, digest, lookup, read_json, record_artifact, save_json
 from asset_styles import styled_prompt
 from categories import CATEGORIES, PARTS
 from codex_art import generate
@@ -117,12 +117,16 @@ class Attempt:
         while True:
             self.state[key] = self.library.relative(source)
             self.persist()
-            self.notify(("4면도 검사" if sheet else "원화 검사") + self.label)
+            label = ("4면도 검사" if sheet else "원화 검사") + self.label
+            record_artifact(self.job, self.state[key], key)
+            self.notify(label)
             report = inspect_image(source, self.category, turnaround=sheet,
                                    reference=reference if source != reference else None,
                                    visual=self.job["visual"], expected_prompt=self.job["prompt"], style=self.style)
             self.state["reports"].append(report)
             self.persist()
+            record_artifact(self.job, self.state[key], key, report)
+            self.notify(label)
             if report["eligible"]:
                 self.state[key+"_valid"] = digest(source)
                 self.persist()
@@ -192,8 +196,14 @@ class Attempt:
             self.state["overrides"][part] = self.state["seed"] + 101 * len(self.state["repairs"])
             if detail or part == "hands":
                 reference = self.art("detail", sheet, correction=problem["problem"], part=part)
+                path = self.library.relative(reference)
+                record_artifact(self.job, path, "detail")
+                self.notify("부위 상세도 검사")
                 report = inspect_image(reference, self.category, turnaround=True, visual=False)
                 self.state["reports"].append(report)
+                self.persist()
+                record_artifact(self.job, path, "detail", report)
+                self.notify("부위 상세도 검사")
                 if not report["eligible"]:
                     raise RejectedArt(issue(report)["problem"])
                 self.state["details"][part] = self.library.relative(reference)
