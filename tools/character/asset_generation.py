@@ -22,13 +22,45 @@ class GenerationError(RuntimeError):
 
 
 class RejectedArt(GenerationError):
-    """The cached image itself is the rejected input, not a transport failure."""
+    """Retrying the same cached image or mesh cannot correct this rejection."""
 
 
 def issue(report):
     errors = [item for item in report["issues"] if item["severity"] != "info"]
     return next((item for item in errors if item["severity"] == "critical"),
                 errors[0] if errors else {"problem": "형상과 색상을 확인하세요.", "action": "regenerate"})
+
+
+def build_issue(message):
+    # Match errors emitted by the local pipeline. A failed /view request is a
+    # transport error and should resume the existing server job.
+    detail = message.removeprefix("ValueError: ").strip()
+    uv = re.fullmatch(r"Review (\w+) sheet before rebuilding(?:\. Previous model preserved\.)?", detail)
+    if uv:
+        return dict(part=uv[1], problem=detail, action="regenerate_part")
+    if detail.startswith(("Neck not visible", "Expected a horizontal four-view sheet",
+                          "Part generation requires a transparent four-view sheet",
+                          "Missing or undersized ", "Empty or too small ")):
+        return dict(part="sheet", problem=detail, action="regenerate_sheet")
+    if detail.startswith(("GLB has no mesh", "No exported primitives", "Expected indexed triangles",
+                          "Mesh is missing skin weights", "Missing shared skeleton or Head joint", "Unbound mesh",
+                          "Expected nonempty unrigged geometry", "Expected finite mesh positions",
+                          "Mesh needs a nonzero height", "Reduction produced an empty mesh", "No valid faces",
+                          "Static model has no extent", "Invalid coordinates for ", "Flat or empty part ",
+                          "Cut removed ", "No collar below the head", "Empty arm region",
+                          "Cannot identify isolated hands", "No reference points for ", "Hair is flat",
+                          "No contact between ")):
+        return dict(part="body", problem=detail, action="regenerate")
+    return None
+
+
+def assessed(candidate):
+    return candidate["quality"].get("visual", {}).get("status") != "unavailable"
+
+
+def candidate_rank(candidate):
+    # An unavailable visual check leaves a local-only score, even 100 points.
+    return candidate["eligible"], assessed(candidate), not candidate["critical"], candidate["score"]
 
 
 class Attempt:
@@ -126,13 +158,16 @@ class Attempt:
         with (self.root / "model.log").open("ab") as log:
             with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
-                error = ""
+                error = rejected = ""
                 for line in proc.stdout:
                     log.write(line)
                     log.flush()
                     text = line.decode("utf8", "replace").strip()
                     if text:
                         error = text
+                    # Blender's traceback is followed by a generic subprocess error.
+                    if text.startswith("ValueError: ") and build_issue(text):
+                        rejected = text
                     if text.startswith("Generating "):
                         part = text.removeprefix("Generating ").strip()
                         name = {"head":"머리", "upper":"상체", "lower":"하체", "hands":"손",
@@ -141,7 +176,7 @@ class Attempt:
                     elif text.startswith(("로컬 3D 서버", "다른 모델링 작업")):
                         self.notify("3D · " + text[:96])
                 if proc.wait():
-                    raise GenerationError(error[:400] or "모델 생성 실패")
+                    raise GenerationError((rejected or error)[:400] or "모델 생성 실패")
         self.state["built"] = dict(inputs=inputs, model=digest(source), manifest=digest(manifest))
         self.persist()
         return source, read_json(manifest)
@@ -162,6 +197,10 @@ class Attempt:
                 if not report["eligible"]:
                     raise RejectedArt(issue(report)["problem"])
                 self.state["details"][part] = self.library.relative(reference)
+        elif not detail and problem["action"] == "regenerate":
+            if not self.repair("모델 재생성"):
+                return False
+            self.state.update(seed=self.state["seed"] + 101, overrides={})
         else:
             if not self.repair("4면도와 모델 재생성"):
                 return False
@@ -184,7 +223,10 @@ class Attempt:
         self.state["reports"].append(report)
         self.persist()
         if not report["renders"]:
-            raise GenerationError(issue(report)["problem"])
+            problem = issue(report)
+            if self.job["kind"] == "generate" and problem["action"] != "review":
+                raise RejectedArt(problem["problem"])
+            raise GenerationError(problem["problem"])
         path, key = self.library.cache_source(chosen)
         if preview and preview.exists() and not report["repairs"]:
             display = self.root / ("preview-" + key[:16] + ".png")
@@ -248,27 +290,20 @@ class Attempt:
                 try:
                     model, build = self.build(sheet)
                 except GenerationError as error:
-                    uv = re.search(r"Review (\w+) sheet before rebuilding", str(error))
-                    message = str(error)
-                    if uv:
-                        problem = dict(part=uv[1], problem=message, action="regenerate_part")
-                    elif any(s in message for s in ("Neck not visible", "view", "four-view", "transparent")):
-                        problem = dict(part="sheet", problem=message, action="regenerate_sheet")
-                    else:
+                    problem = build_issue(str(error))
+                    if not problem:
                         raise
                     if not self.recover_model(problem, sheet):
-                        raise
+                        raise RejectedArt(problem["problem"]) from error
                     continue
                 result = self.assess(model, concept, sheet, build, model.with_name("preview.png"))
                 self.state.setdefault("candidates", []).append(result)
-                def rank(candidate):
-                    return candidate["eligible"], not candidate["critical"], candidate["score"]
-                if best is None or rank(result) >= rank(best):
+                if best is None or candidate_rank(result) >= candidate_rank(best):
                     self.state["best"] = best = result
                 self.persist()
                 if result["eligible"] or not self.recover_model(issue(result["quality"]), sheet, detail=True):
                     return self.finish(best)
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                if best is None:
+                if best is None or not assessed(best):
                     raise
                 return self.finish(best, str(error))
