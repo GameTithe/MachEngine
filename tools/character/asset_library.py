@@ -348,6 +348,14 @@ class Library:
                         continue
                     info = import_info(self, data, source)
                     seen.add(asset_id)
+                    if prior and all(v["sha256"] == info["sha256"] and
+                                     v.get("dependencies", []) == info["dependencies"] for _, v in prior):
+                        # A settings-only recook keeps the same source and audited version.
+                        for _, v in prior:
+                            v.update(key=data["key"], stale=False)
+                            if not v.get("job"):
+                                v.update(model=info["model"], thumbnail=info["thumbnail"], texture=info["texture"])
+                        continue
                     if prior:
                         # A manual reimport can change what this ID points at. Do not
                         # silently place the new data when the user selects an old GLB.

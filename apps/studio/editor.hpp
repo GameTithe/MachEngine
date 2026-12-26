@@ -1,6 +1,8 @@
 #pragma once
 
 #include "bridge.hpp"
+#include "asset_client.hpp"
+#include "asset_ui.hpp"
 #include "compositor.hpp"
 #include "document.hpp"
 #include "play_session.hpp"
@@ -78,7 +80,7 @@ private:
         {"console", "콘솔###console", "콘솔"},
         {"history", "히스토리###history", "히스토리"},
         {"script", "Luau###script", "Luau"},
-        {"character", "3D 모델###character", "3D 모델 생성"},
+        {"character", "AI 에셋###character", "AI 에셋 스튜디오"},
         {"assistant", "AI 어시스턴트###assistant", "AI 어시스턴트"},
     }};
     std::string focus_panel_, current_panel_, filter_, new_name_, open_path_, open_error_;
@@ -88,6 +90,11 @@ private:
         std::string preset() const;
     } new_choices_;
     std::string name_edit_, editing_id_, drag_id_, new_error_, asset_id_, character_asset_id_;
+    AssetClient asset_client_;
+    AssetUi asset_ui_;
+    bool advanced_assets_{}, sync_assets_{}, asset_popup_idle_{};
+    std::future<Json> asset_refresh_;
+    fs::path refresh_root_;
     void* character_process_{};
     std::string character_status_;
     float character_position_[3]{0, 0, 0.5f};
@@ -148,7 +155,7 @@ private:
     void poll_assistant();
     void start_play();
     void scan_projects();
-    void apply(const Json& command);
+    void apply(const Json& command, bool local = false);
     void submit(Json command);
     void submit_edit(std::string field, Json value);
     Json dispatch(const Json& message);

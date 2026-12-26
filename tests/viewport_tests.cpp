@@ -115,6 +115,17 @@ void run(const std::filesystem::path& root)
     w.frame();
     w.frame();
     const auto initial = viewport.state();
+    const auto rect = initial.at("bounds").get<std::array<float,4>>();
+    const ImVec2 floor{rect[0]+rect[2]*.58f, rect[1]+rect[3]*.62f};
+    const auto drop = viewport.ground_position(floor);
+    require(drop && drop->at(2) == 0 && !viewport.ground_position({-1,-1}),
+            "A model drop must hit the viewport floor");
+    viewport.snap = true;
+    const auto snapped = viewport.ground_position(floor);
+    require(snapped && snapped->at(0) == std::round(drop->at(0).get<double>() * 2) / 2 &&
+            snapped->at(1) == std::round(drop->at(1).get<double>() * 2) / 2,
+            "A model drop must use the same half-meter grid as the move tool");
+    viewport.snap = false;
     const auto& frame = viewport.snapshot();
     require(!frame.draws.empty() && !frame.mesh_draws.empty() && frame.mesh_draws.front().pose &&
             frame.project_revision == source.revision, "Missing primitive, skinned mesh, or revision");

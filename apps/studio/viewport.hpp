@@ -36,6 +36,7 @@ public:
         std::string_view tool, bool editable = true);
     void sync(std::string_view selected, std::string_view tool, bool editable, bool visible);
     nlohmann::json state(bool inspect_picks = false) const;
+    std::optional<nlohmann::json> ground_position(ImVec2 cursor) const;
     void set_camera(const nlohmann::json& camera);
     void focus(std::string_view id);
     void reset();

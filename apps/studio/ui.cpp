@@ -615,7 +615,7 @@ void Editor::draw()
         startup();
         dialog();
         if (local_) {
-            try { apply(*local_); }
+            try { apply(*local_, true); }
             catch (const std::exception& e) { fail(e); }
             local_.reset();
         }
@@ -662,13 +662,21 @@ void Editor::draw()
     dialog();
     if (popup()) game_ = {};
     if (local_) {
-        try { apply(*local_); }
+        try { apply(*local_, true); }
         catch (const std::exception& e) { fail(e); }
         local_.reset();
     }
     viewport_.sync(selected(), tool_, can_edit() && !popup(), edit_view_visible_);
     view_state_ = viewport_.state();
-    modifying_ = modifying_ || !view_state_.at("drag_axis").is_null() || !view_state_.at("preview").is_null() || popup();
+    modifying_ = modifying_ || !view_state_.at("drag_axis").is_null() || !view_state_.at("preview").is_null();
+    // An expanded asset browser is a persistent workspace. Its own guarded
+    // commands remain usable, while modal dialogs and text edits keep priority.
+    const auto& popups = ImGui::GetCurrentContext()->OpenPopupStack;
+    const auto* modal = popups.empty() ? nullptr : popups.back().Window;
+    asset_popup_idle_ = !modifying_ && !ImGui::IsAnyItemActive() && !ImGui::GetIO().WantTextInput && modal &&
+        (std::string_view(modal->Name) == "AI Asset Studio###asset_inspect" ||
+         std::string_view(modal->Name) == "##asset_preview");
+    modifying_ = modifying_ || popup();
     auto signature = view_state_.at("camera").dump() + view_state_.at("bounds").dump() + filter_ +
         (modifying_ ? "1" : "0");
     for (const auto& p : panels_) signature += std::format("{}{}{}{}{}{}{}", p.open,p.visible,p.focused,p.pos.x,p.pos.y,p.size.x,p.size.y);

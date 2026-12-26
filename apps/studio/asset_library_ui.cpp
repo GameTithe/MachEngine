@@ -566,6 +566,19 @@ void Frame::quality(const Json& asset, const Json& version)
     }
     for (const auto& repair : list(version,"repairs"))
         if (repair.is_string()) wrap("복구  ·  " + repair.get<std::string>(), aqua);
+    const auto& history = list(q,"history");
+    if (!history.empty() && ImGui::TreeNode("자동 복구 과정")) {
+        for (std::size_t i = 0; i < history.size(); ++i) {
+            const auto& item = history[i];
+            wrap(std::format("대안 {}   ·   {}점   ·   {}", i+1, number(item,"score",-1),
+                status_label(text(item,"status"))),score_color(item));
+            const auto& views = list(item,"renders");
+            if (!views.empty() && views.front().is_string())
+                picture("recovery." + std::to_string(i),views.front().get_ref<const std::string&>(),120*s);
+            issues(item);
+        }
+        ImGui::TreePop();
+    }
     const auto& images = list(q,"images");
     if (!images.empty() && ImGui::TreeNode("원화와 4면도 검사 기록")) {
         for (const auto& entry : images) {

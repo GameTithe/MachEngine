@@ -531,6 +531,8 @@ Json AssetUi::state() const
             {"compare_version",d.reference}, {"expanded",d.expanded}, {"search",d.search},
             {"category",d.category}, {"folder",d.folder}, {"favorites",d.favorites}, {"sort",d.sort},
             {"form",{{"category",d.generate.category},{"count",d.generate.attempts},{"bulk",d.generate.bulk},
+                     {"name",d.generate.name},{"prompt",d.generate.prompt},{"has_image",!d.generate.image.empty()},
+                     {"source_asset",d.generate.asset},{"source_version",d.generate.version},{"variation",d.generate.variation},
                      {"visual",d.generate.visual},{"repair",d.generate.repair},{"style_id",d.generate.style}}},
             {"style_id",d.style.id}, {"controls",d.controls}};
 }

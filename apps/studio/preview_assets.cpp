@@ -2,6 +2,7 @@
 #include "engine/assets/render_asset.hpp"
 #include "engine/modules/resolver.hpp"
 #include "modules/maha.assets/importers/gltf.hpp"
+#include <cgltf.h>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <set>
 #include <stdexcept>
 
@@ -46,8 +48,34 @@ Stamp source_file(const fs::path& path)
 {
     if (!path.is_absolute()) throw std::runtime_error("절대 경로가 필요합니다.");
     const auto file = path.lexically_normal();
-    const auto checked = assets::project_file(file.parent_path(), file, check_local_file);
+    check_local_file(file);
+    const auto checked = assets::project_file(file.parent_path(), file);
     return {checked, fs::last_write_time(checked), fs::file_size(checked)};
+}
+
+void check_model_inputs(const fs::path& source, std::string_view bytes)
+{
+    // Use the same parser before the importer opens sidecars. Preview-specific
+    // filesystem restrictions must not invalidate existing AssetDB cook keys.
+    cgltf_options options{};
+    options.type = _wcsicmp(source.extension().c_str(), L".glb") == 0 ? cgltf_file_type_glb : cgltf_file_type_gltf;
+    cgltf_data* parsed{};
+    if (cgltf_parse(&options, bytes.data(), bytes.size(), &parsed) != cgltf_result_success || !parsed)
+        throw std::runtime_error("glTF 모델 형식을 확인하세요.");
+    const std::unique_ptr<cgltf_data, decltype(&cgltf_free)> data(parsed, &cgltf_free);
+    const auto check_uri = [&](char* uri) {
+        if (!uri || std::string_view(uri).starts_with("data:")) return;
+        const auto length = cgltf_decode_uri(uri);
+        const std::string_view value(uri, length);
+        if (value.empty() || value.find('\0') != value.npos || value.find_first_of(":\\") != value.npos)
+            throw std::runtime_error("모델에 연결된 파일 경로를 확인하세요.");
+        const auto relative = fs::u8path(value).lexically_normal();
+        if (relative.empty() || relative.has_root_path() || *relative.begin() == "..")
+            throw std::runtime_error("모델 폴더 안의 파일만 참조할 수 있습니다.");
+        check_local_file(source.parent_path() / relative);
+    };
+    for (cgltf_size i = 0; i < data->buffers_count; ++i) check_uri(data->buffers[i].uri);
+    for (cgltf_size i = 0; i < data->images_count; ++i) check_uri(data->images[i].uri);
 }
 
 void check(HRESULT hr)
@@ -234,8 +262,8 @@ Model load_model(const fs::path& file, unsigned max_texture)
     info.sources.push_back(source);
     const auto& path = source.file;
     const auto bytes = assets::read_file(path, 64u << 20);
-    auto imported = assets::import_gltf(path.parent_path(), path, bytes, {{"materials", Json::array()}},
-                                       "pbr", check_local_file);
+    check_model_inputs(path, bytes);
+    auto imported = assets::import_gltf(path.parent_path(), path, bytes, {{"materials", Json::array()}}, "pbr");
     for (const auto& dep : imported.dependencies) {
         const auto buffer = path.parent_path() / fs::u8path(dep.at("path").get<std::string>());
         info.sources.push_back(source_file(buffer));

@@ -20,8 +20,7 @@ constexpr std::size_t max_elements = 1024 * 1024;
 
 class Inputs {
 public:
-    Inputs(const fs::path& root, const fs::path& source, FileCheck check)
-        : root_(root), source_(source), check_(check) {}
+    Inputs(const fs::path& root, const fs::path& source) : root_(root), source_(source) {}
 
     std::string_view uri(std::string_view raw, std::string_view* mime = nullptr);
     Json dependencies() const;
@@ -29,7 +28,6 @@ public:
 private:
     fs::path root_;
     fs::path source_;
-    FileCheck check_;
     std::map<fs::path, std::string> files_;
     std::list<std::string> embedded_;
     std::size_t total_{};
