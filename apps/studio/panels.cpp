@@ -762,15 +762,15 @@ void Editor::character_panel()
         GetExitCodeProcess(static_cast<HANDLE>(character_process_), &code);
         CloseHandle(static_cast<HANDLE>(character_process_));
         character_process_ = nullptr;
-        character_status_ = std::format("캐릭터 작업창 종료 · 코드 {}", code);
+        character_status_ = std::format("3D 모델 작업창 종료 · 코드 {}", code);
     }
 
-    strong(theme_, "캐릭터 생성 파이프라인");
-    ImGui::TextWrapped("원화 피드백과 승인, 부위별 품질 생성, 재개 및 미리보기는 기존 tools/character 작업창을 사용합니다.");
+    strong(theme_, "3D 모델 생성");
+    ImGui::TextWrapped("작업창에서 카테고리와 시도 횟수를 정하고 프롬프트나 이미지를 입력하세요. 여러 모델은 벌크 모드에서 큐에 추가할 수 있습니다.");
     tint(muted, "작업 폴더   " + utf8(job));
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", utf8(job).c_str());
-    if (dirty_) tint(amber, "캐릭터 등록은 디스크의 프로젝트를 사용합니다. 현재 장면 변경을 먼저 저장하세요.");
-    if (button("character.open", running ? "캐릭터 작업창 실행 중" : "생성 작업창 열기 · 기존 작업 재개",
+    if (dirty_) tint(amber, "모델 등록과 새로고침 전에 현재 장면 변경을 저장하세요.");
+    if (button("character.open", running ? "3D 모델 작업창 실행 중" : "모델 생성 작업창 열기",
         Glyph::sparkle, !running && !closing_ && !dirty_, {}, true)) {
         const auto script = source / "tools" / "character" / "studio.py";
         std::array<wchar_t, 32768> executable{};
@@ -803,7 +803,7 @@ void Editor::character_panel()
                     source.c_str(), &startup, &process)) {
                 CloseHandle(process.hThread);
                 character_process_ = process.hProcess;
-                character_status_ = "캐릭터 작업창을 열었습니다. 종료해도 설계와 진행 로그에서 재개할 수 있습니다.";
+                character_status_ = "3D 모델 작업창을 열었습니다. 다시 열면 이 프로젝트의 큐가 복원됩니다.";
             } else {
                 character_status_ = std::format("python.exe 실행 실패 · Win32 {}", GetLastError());
                 launch_error = true;
@@ -829,16 +829,18 @@ void Editor::character_panel()
     }
     if (!character_status_.empty()) {
         ImGui::TextWrapped("%s", character_status_.c_str());
-        record("character.status", "캐릭터 생성 진행 상태", true, {}, character_status_, "status");
+        record("character.status", "3D 모델 생성 진행 상태", true, {}, character_status_, "status");
     } else {
         tint(muted, "아직 생성 작업이 없습니다.");
     }
 
     ImGui::SeparatorText("등록 에셋 배치");
-    ImGui::TextWrapped("작업창에서 승인·등록한 GLB는 AssetDB에 저장됩니다. 에셋을 장면에 배치한 뒤 프리팹으로 만들 수 있으며, 변경은 실행 취소로 되돌릴 수 있습니다.");
+    ImGui::TextWrapped("완성된 모델은 이 프로젝트에 자동 등록됩니다. 등록 에셋을 새로고침한 뒤 모델과 위치를 선택하고 장면에 배치하세요.");
+    button("character.refresh", "등록 에셋 새로고침", Glyph::reload, can_edit() && !dirty_,
+        {{"op","refresh"}});
     const auto& assets = document_.saved.at("assets");
     if (assets.empty()) {
-        tint(muted, "등록된 모델이 없습니다. 캐릭터 작업창에서 미리보기를 확인한 뒤 프로젝트에 등록하세요.");
+        tint(muted, "아직 등록된 모델이 없습니다.");
     } else {
         if (!std::ranges::any_of(assets, [&](const Json& asset) { return asset.at("asset_id") == character_asset_id_; }))
             character_asset_id_ = assets.front().at("asset_id").get<std::string>();
@@ -857,7 +859,7 @@ void Editor::character_panel()
             }
             ImGui::EndCombo();
         }
-        record("character.asset", "등록할 캐릭터 에셋", true, {}, character_asset_id_, "combo");
+        record("character.asset", "배치할 모델 에셋", true, {}, character_asset_id_, "combo");
         ImGui::SetNextItemWidth(-1);
         ImGui::DragFloat3("##character.position", character_position_, .05f, -10000, 10000, "%.2f m");
         const Json position{character_position_[0], character_position_[1], character_position_[2]};
@@ -874,8 +876,6 @@ void Editor::character_panel()
                 can_edit() && selection() && selection()->at("components").contains("mesh_renderer"),
                 {{"op","prefab"},{"action","create"},{"entity",selected()}});
         }
-        button("character.refresh", "등록 에셋 새로고침", Glyph::reload, can_edit() && !dirty_,
-            {{"op","refresh"}});
     }
 
     ImGui::SeparatorText("툰 조명");

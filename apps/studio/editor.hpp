@@ -78,7 +78,7 @@ private:
         {"console", "콘솔###console", "콘솔"},
         {"history", "히스토리###history", "히스토리"},
         {"script", "Luau###script", "Luau"},
-        {"character", "캐릭터###character", "캐릭터 생성"},
+        {"character", "3D 모델###character", "3D 모델 생성"},
         {"assistant", "AI 어시스턴트###assistant", "AI 어시스턴트"},
     }};
     std::string focus_panel_, current_panel_, filter_, new_name_, open_path_, open_error_;

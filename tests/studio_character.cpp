@@ -39,13 +39,16 @@ void test()
     check(character_python({}, {}, L".;;").empty(), "Relative PATH entries should not run");
     auto catalog = modules::load_catalog(fs::u8path(MAHA_SOURCE_ROOT) / "modules");
     commands::create_project(project, preset_file("action.third_person.toon"), catalog);
+    const auto initial = Document::load(project, catalog);
     const auto fixtures = fs::u8path(MAHA_SOURCE_ROOT) / "tests/fixtures/assets";
     for (const auto& entry : fs::directory_iterator(fixtures))
         fs::copy(entry.path(), project / entry.path().filename(), fs::copy_options::overwrite_existing);
     const auto imported = commands::reimport_asset(project, {
         {"source", "triangle.gltf"}, {"variants", "variants.json"}, {"style", "toon"}, {"target", "windows-x64"}});
     const auto asset_id = imported.at("asset_id").get<std::string>();
-    auto document = Document::load(project, catalog);
+    auto document = Document::load(project, catalog, initial.current.selected);
+    check(document.saved.at("assets").size() == initial.saved.at("assets").size() + 1,
+          "Externally registered model was not visible after refresh");
 
     auto toon = document.current;
     toon.change(project, catalog, {{"op","toon_settings"},{"field","ambient"},{"value",0.6}});
@@ -70,6 +73,7 @@ void test()
     const auto* entity = find_entity(placed.scene, placed_id);
     check(entity && entity->at("components").at("mesh_renderer").at("asset_id") == asset_id,
           "Registered model was not placed into the draft scene");
+    check(entity->at("name") == "Model", "New model placement should not assume a character asset");
     document.accept(std::move(placed), "scene");
     auto reverted = document.past.back();
     document.accept(std::move(reverted), "undo");
