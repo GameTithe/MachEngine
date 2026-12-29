@@ -1,5 +1,6 @@
 #include "apps/player/asset_render_session.hpp"
 #include "engine/contracts/primitive_mesh.hpp"
+#include "engine/contracts/avatar_grip.hpp"
 
 #ifdef MAHA_PLAYER_HAS_ANIMATION
 #include "engine/contracts/animation_pose.hpp"
@@ -101,7 +102,22 @@ void AssetRenderSession::append_mesh_draws(contracts::RenderSnapshot& snapshot, 
     [[maybe_unused]] const CharacterPresentationFrame* character) const
 {
 #ifdef MAHA_PLAYER_HAS_CHARACTER_PRESENTATION
-    if (character) character->presentation.face_aim(snapshot.draws, character->yaw);
+    if (character && character->presentation.loadout()) {
+        const auto& slots = *character->presentation.loadout();
+        const kernel::Mat4* arm_pose = nullptr;
+        // Only the arena rig defines joint 1 as Attack arm. Never apply its clip to a generated rig.
+        if (slots.weapon && actor_pose && actor_pose->entity == slots.actor && actor_pose->skin == 0 &&
+            actor_pose->pose && actor_pose->pose->tick == snapshot.tick && actor_pose->pose->joint_palette.size() == 2) {
+            const auto arena = entries_.find(contracts::arena_avatar);
+            if (arena != entries_.end() && arena->second.bind_palettes.contains(0) &&
+                arena->second.bind_palettes.at(0).skeleton_sha256 == actor_pose->skeleton_sha256 &&
+                std::ranges::any_of(snapshot.draws, [&](const auto& draw) {
+                    return draw.entity == slots.actor && draw.mesh == contracts::arena_avatar;
+                }))
+                arm_pose = &actor_pose->pose->joint_palette[1];
+        }
+        character->presentation.face_aim(snapshot.draws, character->yaw, arm_pose);
+    }
 #endif
     std::erase_if(snapshot.draws, [&](const contracts::DrawInstance& draw) {
         if (contracts::primitive_mesh(draw.mesh)) return false;

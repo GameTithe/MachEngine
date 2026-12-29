@@ -65,7 +65,8 @@ kernel::Result<CharacterPresentation> CharacterPresentation::create(
     return result;
 }
 
-void CharacterPresentation::face_aim(std::span<contracts::DrawInstance> draws, double yaw) const
+void CharacterPresentation::face_aim(std::span<contracts::DrawInstance> draws, double yaw,
+                                     const kernel::Mat4* arm_pose) const
 {
     if (!loadout_ || !std::isfinite(yaw)) return;
     const auto actor = std::ranges::find_if(draws, [&](const auto& draw) { return draw.entity == loadout_->actor; });
@@ -79,11 +80,19 @@ void CharacterPresentation::face_aim(std::span<contracts::DrawInstance> draws, d
     delta.rows[0] = {c, s, 0, 0};
     delta.rows[1] = {-s, c, 0, 0};
     delta.rows[3] = {pivot[0] * (1-c) + pivot[1] * s, pivot[1] * (1-c) - pivot[0] * s, 0, 1};
-    actor->world = actor->world * delta;
+    const auto facing = actor->world * delta;
     if (loadout_->weapon) {
         const auto held = std::ranges::find_if(draws, [&](const auto& draw) { return draw.entity == loadout_->weapon; });
-        if (held != draws.end()) held->world = held->world * delta;
+        if (held != draws.end()) {
+            held->world = held->world * delta;
+            // Skin palettes apply the bind-to-animated delta in the owner's local space.
+            if (arm_pose) {
+                if (const auto local = kernel::inverse(facing))
+                    held->world = held->world * *local * *arm_pose * facing;
+            }
+        }
     }
+    actor->world = facing;
 }
 
 DrawVisibility CharacterPresentation::visibility(const kernel::Uuid& mesh_entity, std::size_t node,

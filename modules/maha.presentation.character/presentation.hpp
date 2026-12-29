@@ -43,7 +43,8 @@ public:
 
     std::span<const HeadSection> head_sections() const { return head_sections_; }
     const std::optional<Loadout>& loadout() const { return loadout_; }
-    void face_aim(std::span<contracts::DrawInstance> draws, double yaw) const;
+    void face_aim(std::span<contracts::DrawInstance> draws, double yaw,
+                  const kernel::Mat4* arm_pose = nullptr) const;
     DrawVisibility visibility(const kernel::Uuid& mesh_entity, std::size_t node, std::uint64_t world_epoch,
         const camera::ViewDescription* view, const OwnerHeadView* owner) const;
 

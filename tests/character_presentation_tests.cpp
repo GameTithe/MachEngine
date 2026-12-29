@@ -75,6 +75,11 @@ try {
           near(draws[1].world.rows[3][2],1.75) && near(draws[1].world.rows[0][1],1),
           "Weapon did not follow the actor's yaw around its foot pivot");
     check(draws[2].world.rows == kernel::Mat4::identity().rows, "Aim affected an unrelated draw");
+    auto swing = kernel::Mat4::identity();
+    swing.rows[3][0] = 0.4;
+    equipped->face_aim(draws, std::numbers::pi / 2, &swing);
+    check(near(draws[1].world.rows[3][0],1.5) && near(draws[1].world.rows[3][1],3.4),
+          "Attack arm offset was applied in world rather than actor space");
     loadout["loadout"]["weapon"] = actor_id;
     check(!presentation::CharacterPresentation::create(host, loadout), "Actor equipped itself");
     host.stop();

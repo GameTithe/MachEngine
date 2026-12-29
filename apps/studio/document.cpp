@@ -2,6 +2,7 @@
 #include "project_sections.hpp"
 
 #include "engine/assets/render_asset.hpp"
+#include "engine/contracts/avatar_grip.hpp"
 #include "engine/commands/launch.hpp"
 #include "engine/commands/module_settings.hpp"
 #include "engine/commands/assetdb.hpp"
@@ -97,7 +98,8 @@ void set_loadout(const fs::path& root, Json& scene, Json& settings, const std::s
         !held->at("components").contains("mesh_renderer") ||
         !commands::prefab_info(settings, held->at("id").get<std::string>()).is_null()))
         throw ValidationError("E_ENTITY", "/value/weapon", "장착된 무기의 연결 상태를 확인하세요.");
-    if (!model.is_null() && player->at("components").at("mesh_renderer").at("asset_id") != model) {
+    const auto previous = player->at("components").at("mesh_renderer").at("asset_id").get<std::string>();
+    if (!model.is_null() && previous != model) {
         const auto uuid = kernel::Uuid::parse(model.get<std::string>());
         const auto ready = uuid ? assets::read_ready_asset(root, *uuid) : std::nullopt;
         if (!ready) throw ValidationError("E_ASSET_STALE", "/value/model", "모델을 다시 가져오세요.");
@@ -112,14 +114,20 @@ void set_loadout(const fs::path& root, Json& scene, Json& settings, const std::s
         }
         player->at("components")["mesh_renderer"] = {{"asset_id",model},{"color",{1,1,1,1}}};
     }
+    const auto origin = contracts::weapon_origin(
+        player->at("components").at("mesh_renderer").at("asset_id").get_ref<const std::string&>());
+    if (held != entities.end()) {
+        auto& translation = held->at("components").at("transform").at("translation");
+        // A model switch can update the default grip without resetting manual placement.
+        if (translation == Json(contracts::weapon_origin(previous))) translation = origin;
+    }
     if (!weapon.is_null()) {
         const Json mesh{{"asset_id",weapon},{"color",{1,1,1,1}}};
         if (held != entities.end()) {
             held->at("components")["mesh_renderer"] = mesh;
         } else {
             loadout["weapon"] = kernel::Uuid::generate().str();
-            // Normalized 1.8 m A-pose, weapon origin at the base. Artists can adjust the child transform.
-            const Json grip{{"translation",{0.02,0.48,0.70}},{"rotation",{0,0.3826834324,0,0.9238795325}},
+            const Json grip{{"translation",origin},{"rotation",{0,0.3826834324,0,0.9238795325}},
                             {"scale",{1,1,1}}};
             entities.push_back({{"id",loadout.at("weapon")},{"parent",id},{"name","Right hand weapon"},
                 {"components",{{"transform",grip},{"mesh_renderer",mesh}}}});
