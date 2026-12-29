@@ -272,7 +272,7 @@ export function checkedProposal(value: unknown, state: RecordValue, allowScript 
             || state.dirty !== false || state.busy !== false) {
             throw new AgentError("E_UNSUPPORTED", "플레이를 멈추고 장면과 Luau 초안을 먼저 저장하세요.");
         }
-        if (command.source === script.source || (command.source === null && script.origin === "module")) {
+        if (!equip && (command.source === script.source || (command.source === null && script.origin === "module"))) {
             throw new AgentError("E_UNSUPPORTED", "기존 Luau 코드와 같습니다.");
         }
         command.expected_sha256 = script.sha256;

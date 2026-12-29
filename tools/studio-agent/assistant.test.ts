@@ -236,6 +236,9 @@ test("player code and equipment share the same guards, reject stale models and p
     const reply = await ask(run.studio, {...run.options,prompt:task});
     assert(reply.ok);
     assert.deepEqual(run.requests[1],{op:"action",...guard(snapshot),command:{...command,expected_sha256:gameplay.sha256}});
+    const equipOnly = session({command:{...command,source:gameplay.source}},snapshot);
+    assert((await ask(equipOnly.studio,{...equipOnly.options,prompt:task})).ok);
+    assert.equal(equipOnly.requests[1].op,"action");
     for (const changed of [{assets:[]},{assets:[{asset_id:asset,stale:true}]},{script_draft:"dirty"},{mode:"playing"},
         {settings:{arena:{enemy:entity}}}]) {
         const blocked = session({command},{...snapshot,...changed});

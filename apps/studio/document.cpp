@@ -99,6 +99,7 @@ void set_loadout(const fs::path& root, Json& scene, Json& settings, const std::s
         !commands::prefab_info(settings, held->at("id").get<std::string>()).is_null()))
         throw ValidationError("E_ENTITY", "/value/weapon", "장착된 무기의 연결 상태를 확인하세요.");
     const auto previous = player->at("components").at("mesh_renderer").at("asset_id").get<std::string>();
+    if (weapon.is_null() && model == previous) return;
     if (!model.is_null() && previous != model.get_ref<const std::string&>()) {
         const auto uuid = kernel::Uuid::parse(model.get<std::string>());
         const auto ready = uuid ? assets::read_ready_asset(root, *uuid) : std::nullopt;

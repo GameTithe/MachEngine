@@ -102,7 +102,8 @@ Json combat_script(const Json& project, const modules::Catalog& catalog)
     };
 }
 
-void edit_combat_script(Json& project, const modules::Catalog& catalog, const Json& command)
+void edit_combat_script(Json& project, const modules::Catalog& catalog, const Json& command,
+                        bool loadout_changed)
 {
     const bool player = command.is_object() && command.value("op", Json(nullptr)) == "gameplay";
     if (!command.is_object() || command.size() != 3 || (!player && command.value("op", Json(nullptr)) != "script") ||
@@ -119,6 +120,8 @@ void edit_combat_script(Json& project, const modules::Catalog& catalog, const Js
         check_source(source.get_ref<const std::string&>());
     }
     if (source == current.at("source") || (source.is_null() && current.at("origin") == "module")) {
+        // Keep the module default inherited when only the held mesh changes.
+        if (player && loadout_changed) return;
         throw ValidationError("E_UNCHANGED", location, "The combat rule is already current");
     }
     const auto lock = modules::resolve(catalog, project);
