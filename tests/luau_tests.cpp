@@ -73,6 +73,35 @@ void verify_registry()
         "empty selection exposed native bindings");
 }
 
+void verify_gameplay(const world::AuthoringWorld& authoring)
+{
+    auto play = authoring.create_play_world();
+    auto defaults = take(script::Runtime::create_gameplay(*play, gameplay::default_source));
+    const gameplay::Frame frame{5, 20, 0, 1, 0, true, true, false, false};
+    const auto standard = take(defaults->gameplay_update(frame));
+    check(standard.speed_scale == 1 && standard.attack && !standard.dash && !standard.slash,
+        "default gameplay changed controls");
+    auto logic = take(script::Runtime::create_gameplay(*play, R"(--!strict
+return {gameplay_update = function(frame: GameplayFrame): GameplayDecision
+    local ready = frame.attack_pressed and frame.cooldown_ticks == 0
+    return {speed_scale = if frame.health < 30 then 1.5 else 1, attack = ready,
+        dash = frame.move_x > 0 and frame.interact_pressed, slash = ready}
+end})"));
+    const auto swing = take(logic->gameplay_update(frame));
+    check(swing.speed_scale == 1.5 && swing.attack && !swing.dash && swing.slash, "missing low-health attack effect");
+    const auto wait = take(logic->gameplay_update({6, 80, 2, 1, 0, true, true, false, true}));
+    check(wait.speed_scale == 1 && !wait.attack && wait.dash && !wait.slash, "gameplay cooldown or dash was ignored");
+    for (const auto* body : {"return {}", "return {speed_scale=3, attack=true, dash=false, slash=true}",
+            "return {speed_scale=0/0, attack=true, dash=false, slash=true}",
+            "return {speed_scale=1, attack=true, dash=false, slash=1}",
+            "frame.health = 1", "if frame.attack_pressed then error('rejected') end", "while true do end"}) {
+        auto rejected = script::Runtime::create_gameplay(*play,
+            std::string("--!strict\nreturn {gameplay_update = function(frame: GameplayFrame) ") + body + " end}");
+        check(!rejected, "invalid gameplay candidate survived probes");
+    }
+    check(take(logic->gameplay_update(frame)).slash, "rejected candidate disturbed the previous gameplay VM");
+}
+
 void verify_analysis(const world::AuthoringWorld& authoring)
 {
     auto play = authoring.create_play_world();
@@ -416,6 +445,7 @@ int main(int argc, char** argv)
         const auto authoring = take(world::AuthoringWorld::load(argv[1]));
         verify_registry();
         verify_analysis(authoring);
+        verify_gameplay(authoring);
 #ifdef MAHA_HAS_INPUT_TYPES
         verify_selected_input_types(authoring);
 #endif

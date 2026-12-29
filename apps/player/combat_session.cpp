@@ -88,7 +88,7 @@ CombatSession::CombatSession(world::PlayWorld& world, const physics::QueryWorld&
     const std::filesystem::path& project, std::optional<Opponent> opponent)
     : player_(player)
 {
-    fields(config, {"actors", "rules", "script", "animation"});
+    fields(config, {"actors", "rules", "script", "gameplay", "animation"});
     if (!config.contains("actors")) invalid("Melee settings require actors");
     const auto roster = participants(config.at("actors"), player, controller, opponent);
     rules_ = config.contains("rules") ? rules_from(config.at("rules")) : combat::Rules{};

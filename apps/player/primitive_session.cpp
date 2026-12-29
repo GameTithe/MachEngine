@@ -27,6 +27,7 @@
 
 #ifdef MAHA_PLAYER_HAS_MELEE
 #include "apps/player/combat_session.hpp"
+#include "apps/player/gameplay_slash.hpp"
 #endif
 
 #ifdef MAHA_PLAYER_HAS_JOLT
@@ -469,6 +470,13 @@ struct CharacterSession {
         require(motor.open_candidate(authored, completed_tick));
         actor = require(motor.world()->resolve(player));
         require(motor.set_control_owner(actor, host.owner_of(provider)));
+#ifdef MAHA_PLAYER_HAS_MELEE
+        if (request.contains("combat") && request.at("combat").contains("gameplay")) {
+            const auto& source = request.at("combat").at("gameplay");
+            if (!source.is_string()) throw ValidationError("E_SCRIPT_TYPE", "gameplay.luau", "Expected gameplay source");
+            logic = require(script::Runtime::create_gameplay(*motor.world(), source.get_ref<const std::string&>()));
+        }
+#endif
     }
 
     bool record_pointer(contracts::AxisPair pixel, std::uint32_t width, std::uint32_t height)
@@ -561,11 +569,13 @@ struct CharacterSession {
             throw ValidationError("E_CAMERA_PROVIDER", "/bindings/camera.primary", "Unsupported selected camera provider");
         }
         // Use the control's world-space intent so a collision cannot reverse the requested heading.
+        loadout_yaw = look.yaw_rad;
         const auto speed = options.movement_aim ? std::hypot(movement.x, movement.y) : 0.0;
         aiming_along_move = frame.focused && !frame.ui_capture && !aim_provider.empty() && speed > 1e-6;
         interaction_yaw.reset();
         if (interact_pressed && uses_relative_mouse()) interaction_yaw = look.yaw_rad;
         if (aiming_along_move) {
+            loadout_yaw = std::atan2(movement.y, movement.x);
             if (interact_pressed) interaction_yaw = std::atan2(movement.y, movement.x);
             aim_ray = contracts::AimRay{require(motor.state(actor)).foot_position,
                                        {movement.x / speed, movement.y / speed, 0}};
@@ -580,7 +590,11 @@ struct CharacterSession {
         if (!aiming_along_move && aim_provider == "maha.aim.cursor_ground") {
             const auto aim = require(aim::cursor_ground_aim(host, motor, actor, look.owner, frame,
                 displayed_view ? &*displayed_view : nullptr, {}, previous_ground_point));
-            if (aim.point_m) previous_ground_point = aim.point_m;
+            if (aim.point_m) {
+                previous_ground_point = aim.point_m;
+                const auto feet = require(motor.state(actor)).foot_position;
+                loadout_yaw = std::atan2(aim.point_m->y - feet.y, aim.point_m->x - feet.x);
+            }
             aim_ray = aim.intent.ray;
             if (interact_pressed && aim_ray) {
                 // A vertical switch face is a valid pointer target even when ground aiming rejects it.
@@ -636,8 +650,24 @@ struct CharacterSession {
         camera_output = std::move(details);
     }
 
+#ifdef MAHA_PLAYER_HAS_MELEE
+    gameplay::Decision evaluate_input(const CombatSession& session, const input::ActionFrame& input)
+    {
+        const auto roster = session.fighters();
+        const auto self = std::ranges::find(roster, player, &combat::Status::entity);
+        if (self == roster.end() || !self->health || !input.focused || input.ui_capture) return {};
+        const auto remaining = self->cooldown_until > input.tick ? self->cooldown_until - input.tick : 0;
+        ++decisions;
+        return require(logic->gameplay_update({input.tick, self->health, remaining, input.move.x, input.move.y,
+            input.attack.pressed, input.attack.held, input.dodge.pressed, input.interact.pressed}));
+    }
+#endif
+
     void step(const modules::ModuleHost& host, std::uint64_t tick, platform::Window* display_window,
               std::uint32_t width, std::uint32_t height, std::span<const contracts::MoveIntent> scripted,
+#ifdef MAHA_PLAYER_HAS_MELEE
+              const CombatSession* session,
+#endif
               bool movement_enabled = true, std::string_view automated_move = {})
     {
         restart_pressed = false;
@@ -684,6 +714,11 @@ struct CharacterSession {
             if (camera_provider == "maha.camera.top_down") {
                 zoom_m += (static_cast<int>(zoom_out_held) - static_cast<int>(zoom_in_held)) * 0.1;
             }
+#ifdef MAHA_PLAYER_HAS_MELEE
+        } else if (logic && !display_window) {
+            // Headless candidate validation must exercise the callback even without a replay.
+            actions.set_context(true, false);
+#endif
         } else {
             const auto window = display_window ? static_cast<HWND>(display_window->native_handle()) : nullptr;
             const bool focused = window && GetForegroundWindow() == GetAncestor(window, GA_ROOT)
@@ -708,9 +743,23 @@ struct CharacterSession {
         auto frame = require(actions.next_tick(tick));
         interact_pressed = movement_enabled && frame.focused && !frame.ui_capture && frame.interact.pressed;
         if (!cursor_in_view) frame.cursor.reset();
+#ifdef MAHA_PLAYER_HAS_MELEE
+        bool trigger_slash = false;
+        if (logic && session && movement_enabled) {
+            const auto decision = evaluate_input(*session, frame);
+            frame.attack.pressed = decision.attack;
+            frame.dodge.pressed = decision.dash;
+            speed_scale = decision.speed_scale;
+            trigger_slash = decision.slash;
+        }
+#endif
         const auto intents = require(controls.evaluate(host, player, frame, orientation));
         orientation = {intents.look.yaw_rad, intents.look.pitch_rad};
         auto intent = intents.move;
+#ifdef MAHA_PLAYER_HAS_MELEE
+        intent.velocity_mps.x *= speed_scale;
+        intent.velocity_mps.y *= speed_scale;
+#endif
         if (movement_enabled && frame.dodge.pressed && dash_remaining == 0) {
             constexpr double dash_speed = 20.0;
             const auto& current = intent.velocity_mps;
@@ -734,6 +783,9 @@ struct CharacterSession {
             require(motor.step(tick, requests));
         }
         update_camera(host, frame, intents.look, width, height, movement_enabled ? intent.velocity_mps : kernel::Vec3{});
+#ifdef MAHA_PLAYER_HAS_MELEE
+        slash.advance(trigger_slash, loadout_yaw);
+#endif
     }
 
     Json snapshot() const
@@ -769,6 +821,10 @@ struct CharacterSession {
     input::ControlRoster controls;
 #ifdef MAHA_PLAYER_HAS_MELEE
     std::optional<contracts::AimIntent> combat_aim;
+    std::unique_ptr<script::Runtime> logic;
+    GameplaySlash slash;
+    std::uint64_t decisions{};
+    double speed_scale{1};
 #endif
     kernel::Uuid player;
     kernel::Handle actor;
@@ -776,6 +832,7 @@ struct CharacterSession {
     std::string camera_provider;
     std::string aim_provider;
     input::Orientation orientation;
+    double loadout_yaw{};
     std::optional<camera::CameraView> camera_view;
     RenderMotion motion;
     bool camera_obstructed{};
@@ -1254,7 +1311,7 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                 if (benchmark) automated_move = Benchmark::movement(arena_round->tick());
 #endif
                 character->step(host, arena_round->tick(), window, display && display->width ? display->width : 960,
-                    display && display->height ? display->height : 640, intents, arena_round->state() == arena::RoundState::playing,
+                    display && display->height ? display->height : 640, intents, &arena_round->combat(), arena_round->state() == arena::RoundState::playing,
                     automated_move);
 #ifdef MAHA_PLAYER_HAS_SWITCH
                 if (character->interact_pressed && character->interaction_yaw) {
@@ -1286,7 +1343,11 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                 auto* window = !headless && display ? &display->window : nullptr;
                 character->step(host, clock.ticks() - steps + index + 1, window,
                     display && display->width ? display->width : 960,
-                    display && display->height ? display->height : 640, script->movement_intents());
+                    display && display->height ? display->height : 640, script->movement_intents(),
+#ifdef MAHA_PLAYER_HAS_MELEE
+                    melee_session ? &*melee_session : nullptr,
+#endif
+                    true);
 #ifdef MAHA_PLAYER_HAS_MELEE
                 if (melee_session) {
                     const auto events = melee_session->step(clock.ticks() - steps + index + 1, character->actor, character->combat_aim);
@@ -1353,6 +1414,9 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                 }
 #endif
                 presentation_frame.emplace(CharacterPresentationFrame{*presentation_state, view, owner});
+#ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
+                if (character) presentation_frame->yaw = character->loadout_yaw;
+#endif
             }
 #endif
 #if defined(MAHA_PLAYER_HAS_SWITCH) && defined(MAHA_PLAYER_HAS_ARENA)
@@ -1371,6 +1435,11 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #endif
 #ifdef MAHA_PLAYER_HAS_VFX
             effects.append(snapshot);
+#endif
+#ifdef MAHA_PLAYER_HAS_MELEE
+            if (character && character->slash.visible()) {
+                character->slash.append(snapshot, require(character->motor.state(character->actor)).foot_position);
+            }
 #endif
             // The pacer owns the deadline independently of the desktop refresh rate.
             require(display->renderer.draw(snapshot, false));
@@ -1447,6 +1516,10 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #endif
 #ifdef MAHA_PLAYER_HAS_MELEE
     if (melee_session) result["combat"] = melee_session->snapshot();
+    if (character && character->logic) {
+        result["gameplay"] = {{"decisions", character->decisions}, {"speed_scale", character->speed_scale},
+            {"slashes", character->slash.triggers()}, {"visible", character->slash.visible()}};
+    }
 #endif
 #ifdef MAHA_PLAYER_HAS_CHARACTER_MOTOR
     if (character) {
