@@ -48,8 +48,9 @@ function session(reply: unknown, scene = state) {
 
 test("the provider receives visible state and one command applies with the original guards and usage", async () => {
     const run = session({ command: color });
-    const result = await ask(run.studio, run.options);
+    const result = await ask(run.studio, {...run.options,model:"example-1"});
     assert(result.ok);
+    assert.equal(result.result.provider.model,"example-1");
     assert.deepEqual(run.calls, ["login", "exec"]);
     assert.deepEqual(run.requests, [{ op: "state" }, { op: "action", ...guard(state), command: color }]);
     assert.deepEqual(run.schema(), proposalSchema);
@@ -221,4 +222,26 @@ test("unavailable ChatGPT login does not start a turn or echo credentials", asyn
     assert.equal(result.provider?.attempts, 0);
     assert(!JSON.stringify(result).includes("private token"));
     assert.deepEqual(run.requests, [{ op: "state" }]);
+});
+
+test("player code and equipment share the same guards, reject stale models and preserve drafts", async () => {
+    const asset = "74000000-0000-4000-8000-000000000001";
+    const gameplay = {id:"gameplay", origin:"module", sha256:"b".repeat(64), source:"--!strict\nreturn {}"};
+    const player = {...state.scene.entities[0], components:{character_motor:{}}};
+    const snapshot = {...state, scene:{entities:[player]}, busy:false, dirty:false, mode:"stopped", script:{}, gameplay,
+        assets:[{asset_id:asset, stale:false}]};
+    const command = {op:"gameplay",source:"--!strict\nreturn {gameplay_update=update}",loadout:{entity,model:null,weapon:asset}};
+    const task = "플레이어가 무기를 들고 좌클릭할 때마다 베기 이펙트를 보여줘";
+    const run = session({ command }, snapshot);
+    const reply = await ask(run.studio, {...run.options,prompt:task});
+    assert(reply.ok);
+    assert.deepEqual(run.requests[1],{op:"action",...guard(snapshot),command:{...command,expected_sha256:gameplay.sha256}});
+    for (const changed of [{assets:[]},{assets:[{asset_id:asset,stale:true}]},{script_draft:"dirty"},{mode:"playing"},
+        {settings:{arena:{enemy:entity}}}]) {
+        const blocked = session({command},{...snapshot,...changed});
+        const result = await ask(blocked.studio,{...blocked.options,prompt:task});
+        assert(!result.ok);
+        assert.equal(result.error.code,"E_UNSUPPORTED");
+        assert.equal(blocked.requests.length,1);
+    }
 });

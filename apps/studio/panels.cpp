@@ -450,6 +450,47 @@ void Editor::inspector()
         tint(muted,asset.starts_with("builtin.") ? asset : "Mesh   " + short_id(asset));
         tooltip(asset);
         color_row(mesh.at("color"));
+        const auto& settings = draft().project.at("settings");
+        if (components.contains("character_motor") && info.is_null() && settings.contains("character_presentation") &&
+            settings.contains("arena") && settings.at("arena").at("enemy") != selected()) {
+            ImGui::SeparatorText("플레이어 장비");
+            const auto& models = document_.saved.at("assets");
+            const auto slots = settings.at("character_presentation").value("loadout",Json::object());
+            std::string held;
+            if (slots.contains("weapon") && slots.at("weapon").is_string()) {
+                if (const auto* child = find_entity(draft().scene,slots.at("weapon").get<std::string>()))
+                    held = child->at("components").at("mesh_renderer").at("asset_id").get<std::string>();
+            }
+            auto choose = [&](const char* slot, const char* label, const std::string& current) {
+                ImGui::PushID(slot);
+                ImGui::AlignTextToFramePadding();
+                tint(muted,label);
+                ImGui::SameLine(76*s);
+                ImGui::SetNextItemWidth(-1);
+                std::string caption = current.empty() ? "미장착" : short_id(current);
+                for (const auto& row : models)
+                    if (row.at("asset_id") == current) caption = row.at("source").get<std::string>();
+                const bool open = ImGui::BeginCombo("##model",caption.c_str());
+                record(std::string("loadout.") + slot,label,can_edit(),{},current,"choice");
+                if (open) {
+                    for (const auto& row : models) {
+                        const auto& id = row.at("asset_id").get_ref<const std::string&>();
+                        ImGui::PushID(id.c_str());
+                        if (ImGui::Selectable(row.at("source").get_ref<const std::string&>().c_str(),current == id,
+                                              row.value("stale",false) ? ImGuiSelectableFlags_Disabled : 0) && current != id) {
+                            Json value{{"model",nullptr},{"weapon",nullptr}};
+                            value[slot] = id;
+                            submit_edit("loadout",value);
+                        }
+                        ImGui::PopID();
+                    }
+                    ImGui::EndCombo();
+                }
+                ImGui::PopID();
+            };
+            choose("model","캐릭터",asset);
+            choose("weapon","오른손",held);
+        }
     }
     if (components.contains("collider")) {
         const auto& c = components.at("collider");
@@ -1057,19 +1098,28 @@ void Editor::console()
 
 void Editor::apply_script()
 {
-    start_work("script",{},{},{{"op","script"},{"expected_sha256",document_.saved.at("script").at("sha256")},
+    const auto op = gameplay_tab_ ? "gameplay" : "script";
+    start_work(op,{},{},{{"op",op},{"expected_sha256",document_.saved.at(op).at("sha256")},
                                {"source",script_text_}});
 }
 
 void Editor::script_panel()
 {
     const auto s = theme_.scale;
-    const auto& script = document_.saved.at("script");
+    if (button("script.switch",gameplay_tab_ ? "근접 전투 보기" : "플레이어 로직 보기",
+               Glyph::none,!busy() && !script_changed_)) {
+        gameplay_tab_ = !gameplay_tab_;
+        script_text_ = document_.saved.at(gameplay_tab_ ? "gameplay" : "script").at("source").get<std::string>();
+        touch();
+    }
+    ImGui::SameLine();
+    const auto op = gameplay_tab_ ? "gameplay" : "script";
+    const auto& script = document_.saved.at(op);
     const bool custom = script.at("origin") == "project";
     const bool enabled = !busy() && !play_.active() && !dirty_ && !closing_;
     const auto& original = script.at("source").get_ref<const std::string&>();
     ImGui::AlignTextToFramePadding();
-    strong(theme_,"melee.luau");
+    strong(theme_,gameplay_tab_ ? "gameplay.luau" : "melee.luau");
     ImGui::SameLine();
     badge(script_changed_ ? "수정 중" : custom ? "프로젝트" : "모듈 기본값",script_changed_ ? amber : accent);
     if (available() > 480*s) ImGui::SameLine();
@@ -1082,9 +1132,9 @@ void Editor::script_panel()
     }
     ImGui::SameLine();
     button("script.reset","기본값 복원",Glyph::reload,enabled && !script_changed_ && custom,
-        {{"op","script"},{"expected_sha256",script.at("sha256")},{"source",nullptr}});
+        {{"op",op},{"expected_sha256",script.at("sha256")},{"source",nullptr}});
     if (!enabled && !busy()) tint(amber,"게임을 정지하고 장면을 저장한 뒤 스크립트를 편집할 수 있습니다.");
-    if (job_.value("op","") == "script" && job_.at("status") == "failed") {
+    if ((job_.value("op","") == "script" || job_.value("op","") == "gameplay") && job_.at("status") == "failed") {
         ImGui::PushStyleColor(ImGuiCol_Text,red);
         ImGui::TextWrapped("%s  %s",job_.at("code").get_ref<const std::string&>().c_str(),
             job_.at("detail").get_ref<const std::string&>().c_str());
@@ -1102,12 +1152,12 @@ void Editor::script_panel()
         touch();
     }
     if (ImGui::IsItemActive()) modifying_ = true;
-    record("script.source","combat_update",enabled,{},{{"bytes",script_text_.size()},{"changed",script_changed_}},"code");
+    record("script.source",gameplay_tab_ ? "gameplay_update" : "combat_update",enabled,{},{{"bytes",script_text_.size()},{"changed",script_changed_}},"code");
     ImGui::EndDisabled();
     if (guide) {
         ImGui::SameLine();
         ImGui::BeginChild("api",{0,0});
-        tint(aqua,"CombatFrame  →  CombatDecision");
+        tint(aqua,gameplay_tab_ ? "GameplayFrame → GameplayDecision" : "CombatFrame  →  CombatDecision");
         ImGui::TextWrapped("Luau 타입과 실제 Player에서 180틱을 검사한 뒤 프로젝트에 저장합니다.");
         for (const auto& [name,value] : script.at("types").items()) {
             if (ImGui::TreeNode(name.c_str())) {

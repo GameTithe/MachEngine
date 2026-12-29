@@ -42,7 +42,7 @@ export function modelContext(state: RecordValue, includeSource = false): RecordV
         const mesh = object(parts.mesh_renderer) ? parts.mesh_renderer : {};
         return {
             id: item.id, name: item.name, parent: item.parent ?? undefined,
-            mesh: mesh.asset_id, color: mesh.color,
+            mesh: mesh.asset_id, color: mesh.color, character_motor: Boolean(parts.character_motor),
             position: projected.get(item.id)?.position, visible: projected.get(item.id)?.visible,
         };
     });
@@ -72,6 +72,11 @@ export function modelContext(state: RecordValue, includeSource = false): RecordV
             },
             preview: pick(studio.preview, ["mode","style","loaded","loading","triangles","joints","zoom","autorotate"]),
         },
+        gameplay: includeSource ? pick(state.gameplay, ["id","origin","callback","types","max_bytes","source"]) : undefined,
+        models: state.registered_models,
+        enemy: object(state.settings) ? pick(state.settings.arena, ["enemy"]).enemy : undefined,
+        equipment: object(state.settings) ? pick(state.settings.character_presentation, ["loadout"]).loadout : undefined,
+        script_tab: state.script_tab,
         script_draft_changed: typeof state.script_draft === "string",
         script_draft: includeSource && typeof state.script_draft === "string" ? state.script_draft : undefined,
         script: includeSource ? pick(state.script, ["id", "origin", "callback", "types", "rules", "max_bytes", "source"])

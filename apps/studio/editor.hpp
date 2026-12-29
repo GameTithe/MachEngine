@@ -116,7 +116,7 @@ private:
     struct ReloadGate;
     std::shared_ptr<ReloadGate> gate_;
     std::string script_text_;
-    bool script_changed_{};
+    bool script_changed_{}, gameplay_tab_{};
     std::future<Document> work_;
     std::shared_ptr<Query> capture_, observation_;
     std::future<std::vector<std::byte>> encoding_;
@@ -124,7 +124,7 @@ private:
     std::uint32_t capture_id_{};
     std::chrono::steady_clock::time_point capture_start_{}, started_{};
     std::string prompt_, last_prompt_, answer_, assistant_error_;
-    std::string assistant_model_;
+    std::string assistant_model_, assistant_script_job_;
     bool model_save_failed_{};
     bool valid_model() const;
     void save_model();
