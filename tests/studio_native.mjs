@@ -318,6 +318,13 @@ async function test() {
     const restored = await job({op:"undo"});
     assert.equal(restored.gameplay.sha256,redone.gameplay.sha256);
     assert.equal(entity(restored,held),undefined);
+    const equipOnly = await job({...request,source:restored.gameplay.source});
+    assert.equal(equipOnly.gameplay.origin,"module");
+    assert.equal(equipOnly.gameplay.sha256,restored.gameplay.sha256);
+    assert.equal(entity(equipOnly,equipOnly.settings.character_presentation.loadout.weapon).parent,player);
+    const noop = await job({...request,source:restored.gameplay.source},"failed");
+    assert.equal(noop.job.code,"E_UNCHANGED");
+    assert.equal(noop.revision,equipOnly.revision);
     save("gameplay",applied);
     child.stdin.write("q");
     const [status] = await Promise.race([closed,delay(10_000,[null],{ref:false})]);

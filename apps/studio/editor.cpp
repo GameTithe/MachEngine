@@ -474,7 +474,7 @@ void Editor::start_work(std::string op, const fs::path& path, const std::string&
                         {"entity",entity},{"value",slots}});
                 }
             }
-            commands::edit_combat_script(doc.current.project, catalog_, arguments);
+            commands::edit_combat_script(doc.current.project, catalog_, arguments, doc.dirty());
         }
         if (op == "create" || op == "open") {
             if (op == "create") commands::create_project(path, preset_file(preset), catalog_, arguments,
