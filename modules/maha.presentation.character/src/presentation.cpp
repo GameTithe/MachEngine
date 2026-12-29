@@ -3,6 +3,7 @@
 #include "engine/modules/module_host.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <set>
 #include <utility>
@@ -26,11 +27,25 @@ kernel::Result<CharacterPresentation> CharacterPresentation::create(
         || !host.invoke(host.owner_of("maha.animation"), "animation.pose")) {
         return invalid("Character presentation requires active presentation and animation providers");
     }
-    if (!settings.is_object() || settings.size() != 1 || !settings.contains("head_sections")
+    if (!settings.is_object() || settings.size() != (settings.contains("loadout") ? 2u : 1u) || !settings.contains("head_sections")
         || !settings["head_sections"].is_array() || settings["head_sections"].size() > 256) {
         return invalid("Expected a bounded head_sections array");
     }
     CharacterPresentation result;
+    if (settings.contains("loadout")) {
+        const auto& slots = settings.at("loadout");
+        if (!slots.is_object() || slots.size() != 2 || !slots.contains("actor") || !slots.at("actor").is_string()
+            || !slots.contains("weapon") || !(slots.at("weapon").is_null() || slots.at("weapon").is_string()))
+            return invalid("Expected a player UUID and optional weapon entity UUID");
+        const auto actor = kernel::Uuid::parse(slots.at("actor").get<std::string>());
+        if (!actor) return invalid("Invalid loadout actor");
+        result.loadout_ = Loadout{*actor, std::nullopt};
+        if (!slots.at("weapon").is_null()) {
+            const auto weapon = kernel::Uuid::parse(slots.at("weapon").get<std::string>());
+            if (!weapon || *weapon == *actor) return invalid("Invalid held weapon entity");
+            result.loadout_->weapon = *weapon;
+        }
+    }
     std::set<std::pair<std::array<std::uint8_t, 16>, std::uint32_t>> keys;
     for (const auto& section : settings["head_sections"]) {
         if (!section.is_object() || section.size() != 3 || !section.contains("actor")
@@ -48,6 +63,27 @@ kernel::Result<CharacterPresentation> CharacterPresentation::create(
         result.head_sections_.push_back({*actor, *mesh, node});
     }
     return result;
+}
+
+void CharacterPresentation::face_aim(std::span<contracts::DrawInstance> draws, double yaw) const
+{
+    if (!loadout_ || !std::isfinite(yaw)) return;
+    const auto actor = std::ranges::find_if(draws, [&](const auto& draw) { return draw.entity == loadout_->actor; });
+    if (actor == draws.end()) return;
+    // The motor owns translation. Rotate both interpolated visuals around the same foot pivot.
+    const auto& forward = actor->world.rows[0];
+    const auto turn = yaw - std::atan2(forward[1], forward[0]);
+    const auto c = std::cos(turn), s = std::sin(turn);
+    const auto& pivot = actor->world.rows[3];
+    auto delta = kernel::Mat4::identity();
+    delta.rows[0] = {c, s, 0, 0};
+    delta.rows[1] = {-s, c, 0, 0};
+    delta.rows[3] = {pivot[0] * (1-c) + pivot[1] * s, pivot[1] * (1-c) - pivot[0] * s, 0, 1};
+    actor->world = actor->world * delta;
+    if (loadout_->weapon) {
+        const auto held = std::ranges::find_if(draws, [&](const auto& draw) { return draw.entity == loadout_->weapon; });
+        if (held != draws.end()) held->world = held->world * delta;
+    }
 }
 
 DrawVisibility CharacterPresentation::visibility(const kernel::Uuid& mesh_entity, std::size_t node,

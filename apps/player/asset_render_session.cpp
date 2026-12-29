@@ -58,6 +58,19 @@ void AssetRenderSession::validate_head_sections(
             return entity.at("id").get_ref<const std::string&>() == id;
         });
     };
+    if (const auto& slots = presentation.loadout()) {
+        const auto actor = find_entity(slots->actor.str());
+        constexpr auto path = "/settings/character_presentation/loadout";
+        if (actor == entities.end() || !actor->at("components").contains("character_motor") ||
+            !actor->at("components").contains("mesh_renderer"))
+            throw modules::ValidationError("E_CHARACTER_PRESENTATION", path, "Loadout needs a visible character");
+        if (slots->weapon) {
+            const auto held = find_entity(slots->weapon->str());
+            if (held == entities.end() || held->at("parent") != actor->at("id") ||
+                !held->at("components").contains("mesh_renderer"))
+                throw modules::ValidationError("E_CHARACTER_PRESENTATION", path, "Weapon must be a child mesh of its owner");
+        }
+    }
     for (const auto& section : presentation.head_sections()) {
         const auto actor = find_entity(section.actor.str());
         const auto mesh = find_entity(section.mesh_entity.str());
@@ -87,6 +100,9 @@ void AssetRenderSession::validate_head_sections(
 void AssetRenderSession::append_mesh_draws(contracts::RenderSnapshot& snapshot, const contracts::ActorRenderPose* actor_pose,
     [[maybe_unused]] const CharacterPresentationFrame* character) const
 {
+#ifdef MAHA_PLAYER_HAS_CHARACTER_PRESENTATION
+    if (character) character->presentation.face_aim(snapshot.draws, character->yaw);
+#endif
     std::erase_if(snapshot.draws, [&](const contracts::DrawInstance& draw) {
         if (contracts::primitive_mesh(draw.mesh)) return false;
         const auto entry = entries_.find(draw.mesh);

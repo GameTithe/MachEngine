@@ -91,6 +91,46 @@ void test()
         invalid = error.code == "E_ASSET_STALE";
     }
     check(invalid, "Unregistered model was accepted");
+    constexpr auto player = "73000000-0000-4000-8000-000000000001";
+    const auto equip = [&](const Json& model, const Json& weapon) {
+        return Json{{"op","scene"},{"field","loadout"},{"entity",player},{"value",{{"model",model},{"weapon",weapon}}}};
+    };
+    auto equipped = document.current;
+    invalid = false;
+    try {
+        equipped.change(project, catalog, equip(asset_id,id));
+    } catch (const modules::ValidationError& error) {
+        invalid = error.code == "E_ASSET_STALE";
+    }
+    check(invalid && equipped.same_data(document.current), "Invalid weapon changed the player model");
+    equipped.change(project, catalog, equip(asset_id,asset_id));
+    const auto& presentation = equipped.project.at("settings").at("character_presentation");
+    const auto weapon = presentation.at("loadout").at("weapon").get<std::string>();
+    const auto* hand = find_entity(equipped.scene, weapon);
+    check(hand && hand->at("parent") == player && hand->at("components").at("mesh_renderer").at("asset_id") == asset_id,
+          "Weapon was not attached to the player");
+    const auto& body = find_entity(equipped.scene, player)->at("components");
+    check(body.contains("character_motor") && body.contains("collider") && body.at("mesh_renderer").at("asset_id") == asset_id,
+          "Changing the player model lost gameplay components");
+    check(presentation.at("head_sections").empty(), "New avatar inherited a foreign head node");
+    document.accept(std::move(equipped), "scene");
+    auto replace = document.current;
+    replace.change(project,catalog,{{"op","scene"},{"field","translation"},{"entity",weapon},{"value",{1,2,3}}});
+    replace.change(project,catalog,equip(nullptr,"74000000-0000-4000-8000-000000000001"));
+    const auto& attached = find_entity(replace.scene,weapon)->at("components");
+    check(replace.scene.at("entities").size() == document.current.scene.at("entities").size() &&
+          attached.at("transform").at("translation") == Json::array({1,2,3}) &&
+          attached.at("mesh_renderer").at("asset_id") == "74000000-0000-4000-8000-000000000001",
+          "Weapon swap duplicated an attachment or reset its authored grip");
+    replace.change(project,catalog,{{"op","scene"},{"field","delete"},{"entity",weapon},{"value",true}});
+    check(!find_entity(replace.scene,weapon) &&
+          replace.project.at("settings").at("character_presentation").at("loadout").at("weapon").is_null(),
+          "Removing the held model left a dangling attachment");
+    auto unequipped = document.past.back();
+    document.accept(std::move(unequipped), "undo");
+    check(!find_entity(document.current.scene,weapon) &&
+          !document.current.project.at("settings").at("character_presentation").contains("loadout"),
+          "Undo left a partial loadout");
     fs::remove_all(root);
 }
 }
