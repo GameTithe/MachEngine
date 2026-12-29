@@ -100,9 +100,11 @@ void test()
     try {
         equipped.change(project, catalog, equip(asset_id,id));
     } catch (const modules::ValidationError& error) {
-        invalid = error.code == "E_ASSET_STALE";
+        if (error.code != "E_ASSET_STALE") throw;
+        invalid = true;
     }
-    check(invalid && equipped.same_data(document.current), "Invalid weapon changed the player model");
+    check(invalid, "Accepted an unregistered weapon");
+    check(equipped.same_data(document.current), "Invalid weapon changed the player model");
     equipped.change(project, catalog, equip(asset_id,asset_id));
     const auto& presentation = equipped.project.at("settings").at("character_presentation");
     const auto weapon = presentation.at("loadout").at("weapon").get<std::string>();
@@ -114,6 +116,12 @@ void test()
           "Changing the player model lost gameplay components");
     check(presentation.at("head_sections").empty(), "New avatar inherited a foreign head node");
     document.accept(std::move(equipped), "scene");
+    auto seed = document.current;
+    seed.change(project,catalog,equip("74000000-0000-4000-8000-000000000001",nullptr));
+    check(find_entity(seed.scene,weapon)->at("components").at("transform").at("translation") ==
+              Json::array({0.375,0.32,0.925}), "Switching to the arena avatar did not adjust its default grip");
+    check(seed.project.at("settings").at("character_presentation").at("head_sections").size() == 1,
+          "Arena avatar did not recover its first-person head section");
     auto replace = document.current;
     replace.change(project,catalog,{{"op","scene"},{"field","translation"},{"entity",weapon},{"value",{1,2,3}}});
     replace.change(project,catalog,equip(nullptr,"74000000-0000-4000-8000-000000000001"));
