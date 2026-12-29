@@ -1,6 +1,8 @@
 #include "document.hpp"
 #include "project_sections.hpp"
 
+#include "engine/assets/render_asset.hpp"
+#include "engine/contracts/avatar_grip.hpp"
 #include "engine/commands/launch.hpp"
 #include "engine/commands/module_settings.hpp"
 #include "engine/commands/assetdb.hpp"
@@ -61,6 +63,79 @@ std::string entity_name(const Json& entity)
 bool Draft::same_data(const Draft& other) const
 {
     return project == other.project && scene == other.scene;
+}
+
+namespace {
+
+void set_loadout(const fs::path& root, Json& scene, Json& settings, const std::string& id, const Json& value)
+{
+    if (!value.is_object() || value.size() != 2 || !value.contains("model") || !value.contains("weapon") ||
+        (value.at("model").is_null() && value.at("weapon").is_null()))
+        throw ValidationError("E_ARGUMENT", "/value", "캐릭터 모델이나 무기 중 하나 이상을 지정하세요.");
+    auto& entities = scene.at("entities");
+    const auto player = std::ranges::find_if(entities, [&](const Json& e) { return e.at("id") == id; });
+    if (player == entities.end() || !player->at("components").contains("character_motor") ||
+        !player->at("components").contains("mesh_renderer") || settings.at("arena").at("enemy") == id ||
+        !settings.contains("character_presentation") || !commands::prefab_info(settings, id).is_null())
+        throw ValidationError("E_ENTITY", "/entity", "플레이어 캐릭터만 장비를 설정할 수 있습니다.");
+
+    const auto registry = commands::list_assets(root).at("assets");
+    for (const auto& [slot, asset] : value.items()) {
+        if (asset.is_null()) continue;
+        if (!asset.is_string() || std::ranges::none_of(registry, [&](const Json& record) {
+                return record.at("asset_id") == asset && !record.value("stale", false);
+            }))
+            throw ValidationError("E_ASSET_STALE", "/value/" + slot, "등록된 최신 3D 모델을 선택하세요.");
+    }
+    auto& presentation = settings.at("character_presentation");
+    auto loadout = presentation.value("loadout", Json{{"actor",id},{"weapon",nullptr}});
+    if (loadout.at("actor") != id)
+        throw ValidationError("E_ENTITY", "/entity", "다른 캐릭터에 연결된 장비입니다.");
+    const auto& model = value.at("model");
+    const auto& weapon = value.at("weapon");
+    const auto held = std::ranges::find_if(entities, [&](const Json& e) { return e.at("id") == loadout.at("weapon"); });
+    if (!loadout.at("weapon").is_null() && (held == entities.end() || held->at("parent") != id ||
+        !held->at("components").contains("mesh_renderer") ||
+        !commands::prefab_info(settings, held->at("id").get<std::string>()).is_null()))
+        throw ValidationError("E_ENTITY", "/value/weapon", "장착된 무기의 연결 상태를 확인하세요.");
+    const auto previous = player->at("components").at("mesh_renderer").at("asset_id").get<std::string>();
+    if (!model.is_null() && previous != model.get_ref<const std::string&>()) {
+        const auto uuid = kernel::Uuid::parse(model.get<std::string>());
+        const auto ready = uuid ? assets::read_ready_asset(root, *uuid) : std::nullopt;
+        if (!ready) throw ValidationError("E_ASSET_STALE", "/value/model", "모델을 다시 가져오세요.");
+        const auto render = assets::load_render_asset(*ready);
+        auto& heads = presentation.at("head_sections").get_ref<Json::array_t&>();
+        std::erase_if(heads, [&](const Json& head) { return head.at("mesh_entity") == id; });
+        // Node numbers are local to a cooked mesh. Never reuse the previous avatar's head index.
+        for (std::size_t i = 0; i < render.geometry->node_head_masks.size(); ++i) {
+            if (render.geometry->node_head_masks[i].whole_mesh &&
+                std::ranges::find(render.parts, i, &assets::RenderPart::node) != render.parts.end())
+                heads.push_back({{"actor",id},{"mesh_entity",id},{"node",i}});
+        }
+        player->at("components")["mesh_renderer"] = {{"asset_id",model},{"color",{1,1,1,1}}};
+    }
+    const auto origin = contracts::weapon_origin(
+        player->at("components").at("mesh_renderer").at("asset_id").get_ref<const std::string&>());
+    if (held != entities.end()) {
+        auto& translation = held->at("components").at("transform").at("translation");
+        // A model switch can update the default grip without resetting manual placement.
+        if (translation == Json(contracts::weapon_origin(previous))) translation = origin;
+    }
+    if (!weapon.is_null()) {
+        const Json mesh{{"asset_id",weapon},{"color",{1,1,1,1}}};
+        if (held != entities.end()) {
+            held->at("components")["mesh_renderer"] = mesh;
+        } else {
+            loadout["weapon"] = kernel::Uuid::generate().str();
+            const Json grip{{"translation",origin},{"rotation",{0,0.3826834324,0,0.9238795325}},
+                            {"scale",{1,1,1}}};
+            entities.push_back({{"id",loadout.at("weapon")},{"parent",id},{"name","Right hand weapon"},
+                {"components",{{"transform",grip},{"mesh_renderer",mesh}}}});
+        }
+    }
+    presentation["loadout"] = std::move(loadout);
+}
+
 }
 
 void Draft::change(const fs::path& root, const modules::Catalog& catalog, const Json& command)
@@ -138,6 +213,13 @@ void Draft::change(const fs::path& root, const modules::Catalog& catalog, const 
         return;
     }
     const auto field = command.at("field").get<std::string>();
+    if (field == "loadout") {
+        const auto id = command.at("entity").get<std::string>();
+        set_loadout(root, scene, project.at("settings"), id, command.at("value"));
+        selected = id;
+        label = "플레이어 모델과 장비";
+        return;
+    }
     if (field == "create_asset") {
         const auto& value = command.at("value");
         if (!value.is_object() || value.size() != 2 || !value.contains("asset_id") || !value.contains("translation") ||
@@ -170,7 +252,14 @@ void Draft::change(const fs::path& root, const modules::Catalog& catalog, const 
         scene = commands::edit_scene(root, scene, project.at("settings"), id, field, value);
         selected = id;
     } else {
-        selected = commands::edit_prefab(root, scene, project.at("settings"), id, field, value);
+        auto& settings = project.at("settings");
+        if ((field == "delete" || field == "parent") && settings.contains("character_presentation")) {
+            auto& presentation = settings.at("character_presentation");
+            if (presentation.contains("loadout") && presentation.at("loadout").at("weapon") == id &&
+                (field == "delete" || value != presentation.at("loadout").at("actor")))
+                presentation.at("loadout")["weapon"] = nullptr;
+        }
+        selected = commands::edit_prefab(root, scene, settings, id, field, value);
     }
     label = (original_name.empty() ? entity_name(*find_entity(scene, id)) : original_name) + "  /  " + field;
 }

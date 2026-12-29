@@ -439,6 +439,55 @@ int invoke_combat(lua_State* vm)
     return 0;
 }
 
+struct GameplayCall {
+    const LoadedModule& module;
+    const gameplay::Frame& frame;
+    gameplay::Decision decision;
+};
+
+int invoke_gameplay(lua_State* vm)
+{
+    auto& call = *static_cast<GameplayCall*>(lua_touserdata(vm, 1));
+    push_export_field(vm, call.module, "gameplay_update");
+    if (!lua_isfunction(vm, -1)) luaL_error(vm, "Script must export gameplay_update");
+    const auto& frame = call.frame;
+    lua_createtable(vm, 0, 9);
+    const auto number = [&](const char* key, double value) {
+        lua_pushnumber(vm, value);
+        lua_rawsetfield(vm, -2, key);
+    };
+    const auto flag = [&](const char* key, bool value) {
+        lua_pushboolean(vm, value);
+        lua_rawsetfield(vm, -2, key);
+    };
+    number("tick", static_cast<double>(frame.tick));
+    number("health", frame.health);
+    number("cooldown_ticks", static_cast<double>(frame.cooldown_ticks));
+    number("move_x", frame.move_x);
+    number("move_y", frame.move_y);
+    flag("attack_pressed", frame.attack_pressed);
+    flag("attack_held", frame.attack_held);
+    flag("dash_pressed", frame.dash_pressed);
+    flag("interact_pressed", frame.interact_pressed);
+    lua_setreadonly(vm, -1, true);
+    lua_call(vm, 1, 1);
+    if (!lua_istable(vm, -1)) luaL_error(vm, "gameplay_update must return a GameplayDecision table");
+    const auto decision = [&](const char* key) {
+        lua_rawgetfield(vm, -1, key);
+        if (!lua_isboolean(vm, -1)) luaL_error(vm, "gameplay_update requires a boolean %s", key);
+        const bool value = lua_toboolean(vm, -1);
+        lua_pop(vm, 1);
+        return value;
+    };
+    lua_rawgetfield(vm, -1, "speed_scale");
+    if (lua_type(vm, -1) != LUA_TNUMBER) luaL_error(vm, "gameplay_update requires a numeric speed_scale");
+    const double speed = lua_tonumber(vm, -1);
+    lua_pop(vm, 1);
+    if (!std::isfinite(speed) || speed < 0 || speed > 2) luaL_error(vm, "speed_scale must be in [0, 2]");
+    call.decision = {speed, decision("attack"), decision("dash"), decision("slash")};
+    return 0;
+}
+
 struct ArenaCall {
     const LoadedModule& module;
     const arena::Frame& frame;
@@ -901,6 +950,41 @@ std::vector<contracts::MoveIntent> Runtime::movement_intents() const
 }
 
 std::span<const NavigationTrace> Runtime::navigation_trace() const { return impl_->navigation_trace; }
+
+kernel::Result<std::unique_ptr<Runtime>> Runtime::create_gameplay(world::PlayWorld& world, std::string_view source)
+{
+    if (source.size() > 8192 || !(source.starts_with("--!strict\n") || source.starts_with("--!strict\r\n")) ||
+        source.contains("--!nocheck") || source.contains("--!nonstrict") || source.contains('\0')) {
+        return std::unexpected(kernel::Diagnostic{"E_SCRIPT_TYPE", "Expected strict gameplay Luau up to 8192 bytes", "gameplay.luau"});
+    }
+    const std::array<std::string, 2> selected{"maha.script.luau", std::string(combat::module_id)};
+    const std::array modules{ModuleSource{"gameplay", std::string(source), "gameplay.luau", {}}};
+    auto probe = create(world, modules, selected);
+    if (!probe) return std::unexpected(std::move(probe.error()));
+    constexpr std::array<gameplay::Frame, 4> frames{{
+        {1, 100, 0}, {2, 100, 0, 1, 0, true, true}, {3, 20, 4, 0, -1, false, true, true, true}, {4, 0, 0}
+    }};
+    for (const auto& frame : frames) {
+        auto result = (*probe)->gameplay_update(frame);
+        if (!result) return std::unexpected(std::move(result.error()));
+    }
+    // Probe state must never leak into a play session.
+    return create(world, modules, selected);
+}
+
+kernel::Result<gameplay::Decision> Runtime::gameplay_update(const gameplay::Frame& frame)
+{
+    const auto found = impl_->modules.find("gameplay");
+    if (!impl_->combat_enabled || impl_->started || impl_->stopped || found == impl_->modules.end()) {
+        return std::unexpected(kernel::Diagnostic{"E_SCRIPT_API", "Invalid gameplay session", "gameplay.luau"});
+    }
+    GameplayCall call{*found->second, frame, {}};
+    if (auto result = protected_call(*impl_, call.module.thread, invoke_gameplay, &call,
+            call.module.file(), "E_SCRIPT_RUNTIME"); !result) {
+        return std::unexpected(std::move(result.error()));
+    }
+    return call.decision;
+}
 
 kernel::Result<combat::CombatDecision> Runtime::combat_update(std::string_view module, const combat::CombatFrame& frame)
 {

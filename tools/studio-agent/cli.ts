@@ -21,31 +21,32 @@ async function stdin() {
 
 function options() {
     const usage = new AgentError("E_ARGUMENT",
-        "Expected --pipe ID state|commands|asset_library|screenshot|action|ask [--revision N --context ID]");
+        "Expected --pipe ID state|commands|asset_library|screenshot|action|ask [--revision N --context ID] [--model ID]");
     try {
         const { values, positionals } = parseArgs({
-            options: { pipe: { type: "string" }, revision: { type: "string" }, context: { type: "string" } },
+            options: { model: { type: "string" }, pipe: { type: "string" }, revision: { type: "string" }, context: { type: "string" } },
             allowPositionals: true,
         });
         const [op] = positionals;
         if (positionals.length !== 1) throw usage;
-        const { pipe, revision, context } = values;
-        if (revision === undefined && context === undefined) return { pipe, op };
+        const { pipe, revision, context, model } = values;
+        if (model !== undefined && (op !== "ask" || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(model))) throw usage;
+        if (revision === undefined && context === undefined) return { pipe, op, model };
         if (op !== "ask" || !revision || !/^\d+$/.test(revision) || !context) throw usage;
-        return { pipe, op, expected: guard({ revision: Number(revision), context }) };
+        return { pipe, op, model, expected: guard({ revision: Number(revision), context }) };
     } catch {
         throw usage;
     }
 }
 
 async function run() {
-    const { pipe, op, expected } = options();
+    const { pipe, op, model, expected } = options();
     const studio = editor(pipe ?? process.env.MAHA_STUDIO_PIPE);
     const stop = new AbortController();
     process.once("SIGINT", () => stop.abort());
     process.once("SIGTERM", () => stop.abort());
     if (op === "ask") {
-        return ask(studio, { prompt: (await stdin()).trim(), expected, signal: stop.signal });
+        return ask(studio, { prompt: (await stdin()).trim(), expected, model, signal: stop.signal });
     }
     if (op === "action" || op === "asset_library") {
         const input = op === "asset_library" && process.stdin.isTTY ? "{}" : await stdin();

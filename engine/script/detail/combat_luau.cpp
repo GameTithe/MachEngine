@@ -1,5 +1,6 @@
 #include "engine/script/detail/combat_luau.hpp"
 #include "engine/contracts/combat_luau.hpp"
+#include "engine/contracts/gameplay_luau.hpp"
 
 #include <lualib.h>
 #include <nlohmann/json.hpp>
@@ -17,6 +18,13 @@ void add_combat_contract(nlohmann::json& metadata, std::string& declarations)
         {"parameters", "frame: CombatFrame"}, {"returns", "CombatDecision"},
         {"types", {{"CombatFrame", frame}, {"CombatDecision", decision}}},
     }});
+    declarations += "export type GameplayFrame = " + std::string(gameplay::luau_frame) + "\n";
+    declarations += "export type GameplayDecision = " + std::string(gameplay::luau_decision) + "\n";
+    metadata["callbacks"].push_back({
+        {"provider", combat::module_id}, {"name", "gameplay_update"}, {"phase", "pre_physics"},
+        {"parameters", "frame: GameplayFrame"}, {"returns", "GameplayDecision"},
+        {"types", {{"GameplayFrame", gameplay::luau_frame}, {"GameplayDecision", gameplay::luau_decision}}},
+    });
 }
 
 void push_combat_frame(lua_State* vm, const combat::CombatFrame& frame)

@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <atomic>
 #include <format>
+#include <fstream>
 #include <string_view>
 
 namespace maha::studio {
@@ -84,8 +85,9 @@ Json command_list()
     Json list = Json::array();
     for (const auto& [op, detail] : std::initializer_list<std::pair<const char*, const char*>>{
         {"select", "Select entity UUID or null"}, {"focus", "Frame an entity UUID in the Scene view"},
-        {"scene", "Edit an entity field. translation/scale XYZ, rotation XYZW, color RGBA, name, parent UUID or null, delete true. create takes XYZ. create_asset takes {asset_id,translation}. duplicate copies a visual mesh."},
+        {"scene", "Edit an entity field. translation/scale XYZ, rotation XYZW, color RGBA, name, parent UUID or null, delete true. create takes XYZ. create_asset takes {asset_id,translation}. duplicate copies a visual mesh. loadout on the player takes {model,weapon} asset IDs, null retains that slot."},
         {"asset_studio", "Navigate the character panel, preview a model, sync, edit, enqueue, run, pause, remove, retry, validate, activate, save_style, select_style or preview_style. Read asset_library for state, queue and versions."},
+        {"gameplay", "Replace player gameplay Luau with expected_sha256 and source (null resets). Optional loadout is null or {entity,model,weapon}."},
         {"script", "Validate and replace the active combat Luau source on a clean stopped project. Supply expected_sha256 and source or null to reset."},
         {"asset_settings", "Show or hide import settings by asset_id and visible"},
         {"asset_reimport", "Reimport asset_id with expected_key. Optional project-relative source and variants, style and target"},
@@ -142,6 +144,13 @@ void validate_shape(const Json& command)
         const auto fields = command.contains("preset") + command.contains("damage") + command.contains("movement_speed") +
                             command.contains("fields");
         require(fields && command.size() == 1u + fields);
+    } else if (op == "gameplay") {
+        if (command.contains("loadout")) {
+            exact({"expected_sha256","source","loadout"});
+            const auto& slots = command.at("loadout");
+            if (!slots.is_null()) require(slots.is_object() && slots.size() == 3 && slots.contains("model") &&
+                slots.contains("weapon") && slots.contains("entity") && slots.at("entity").is_string());
+        } else exact({"expected_sha256","source"});
     } else if (op == "script") {
         exact({"expected_sha256","source"});
     } else if (op == "asset_settings") {
@@ -165,7 +174,7 @@ void validate_shape(const Json& command)
         else exact({"entity", "action"});
     } else if (op == "scene") {
         const auto field = command.at("field").get<std::string>();
-        require(field == "create" || field == "create_asset" || field == "duplicate" || field == "parent" || field == "translation" ||
+        require(field == "create" || field == "create_asset" || field == "loadout" || field == "duplicate" || field == "parent" || field == "translation" ||
                 field == "rotation" || field == "scale" || field == "name" || field == "delete" || field == "color");
         if (field == "create" || field == "create_asset") exact({"field", "value"});
         else if (field == "duplicate") exact({"field", "entity"});
@@ -223,12 +232,42 @@ struct Editor::ReloadGate {
     }
 };
 
+namespace {
+const fs::path assistant_model_path = fs::u8path(MAHA_SOURCE_ROOT) / "out" / "studio" / "assistant-model.txt";
+}
+
+bool Editor::valid_model() const
+{
+    auto alnum = [](char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+    };
+    return assistant_model_.empty() || (assistant_model_.size() <= 96 && alnum(assistant_model_.front()) &&
+        std::ranges::all_of(assistant_model_, [=](char c) { return alnum(c) || c == '-' || c == '_' || c == '.'; }));
+}
+
+void Editor::save_model()
+{
+    if (!valid_model()) return;
+    std::error_code ec;
+    fs::create_directories(assistant_model_path.parent_path(),ec);
+    std::ofstream out(assistant_model_path);
+    out << assistant_model_;
+    out.close();
+    model_save_failed_ = !out;
+}
+
 Editor::Editor(void* window, fs::path workspace, fs::path project, std::string pipe, Theme& theme,
     render::Dx12Renderer& renderer, Compositor& compositor, modules::Catalog catalog)
     : window_(window), workspace_(std::move(workspace)), pipe_id_(std::move(pipe)), theme_(theme),
       renderer_(renderer), compositor_(compositor), catalog_(std::move(catalog)),
       bridge_(pipe_id_), context_id_(kernel::Uuid::generate().str())
 {
+    std::ifstream model_file(assistant_model_path);
+    char stored[97]{};
+    if (model_file.getline(stored, sizeof(stored))) {
+        assistant_model_ = stored;
+        if (!valid_model()) assistant_model_.clear();
+    }
     document_.saved = commands::inspect_project({}, catalog_);
     scan_projects();
     job_ = {{"status", "idle"}};
@@ -336,7 +375,8 @@ void Editor::load_view(const Document& doc, const Draft& next)
 
 void Editor::install(Document next)
 {
-    auto script = next.saved.at("script").at("source").get<std::string>();
+    next.saved["gameplay"] = commands::gameplay_script(next.current.project);
+    auto script = next.saved.at(gameplay_tab_ ? "gameplay" : "script").at("source").get<std::string>();
     auto parameters = modules::module_parameters(catalog_, next.current.project, next.current.activation_order);
     const bool dirty = next.dirty();
     load_view(next, next.current);
@@ -422,7 +462,20 @@ void Editor::start_work(std::string op, const fs::path& path, const std::string&
                 gate->verify(project, lock, receipt);
             }, progress);
         }
-        if (op == "script") commands::edit_combat_script(doc.current.project, catalog_, arguments);
+        if (op == "script" || op == "gameplay") {
+            // Both edits stay in the private draft until the same Player smoke test succeeds.
+            if (op == "gameplay" && arguments.contains("loadout")) {
+                auto slots = arguments.at("loadout");
+                arguments.erase("loadout");
+                if (!slots.is_null()) {
+                    const auto entity = slots.at("entity");
+                    slots.erase("entity");
+                    doc.current.change(doc.root, catalog_, {{"op","scene"},{"field","loadout"},
+                        {"entity",entity},{"value",slots}});
+                }
+            }
+            commands::edit_combat_script(doc.current.project, catalog_, arguments);
+        }
         if (op == "create" || op == "open") {
             if (op == "create") commands::create_project(path, preset_file(preset), catalog_, arguments,
                 [&] { progress(commands::BuildStep::publish); });
@@ -486,6 +539,12 @@ void Editor::poll_work()
         auto result = work_.get();
         if (gate_) play_.commit_reload();
         install(std::move(result));
+        if (op == "gameplay" || op == "script") {
+            gameplay_tab_ = op == "gameplay";
+            script_text_ = document_.saved.at(op).at("source").get<std::string>();
+            panel("script").open = true;
+            focus_panel_ = "script";
+        }
         if (op == "create" || op == "open") {
             job_["project"] = document_.saved.at("name");
             scan_projects();
@@ -583,9 +642,9 @@ void Editor::apply(const Json& command, bool local)
         if (busy()) reject("E_BUSY", "Wait for the current job");
         require(!asset_options_.is_null() && asset_options_.at("asset_id") == command.at("asset_id"));
         asset_options_ = nullptr;
-    } else if (op == "script") {
+    } else if (op == "script" || op == "gameplay") {
         if (!can_edit() || dirty_) reject("E_UNSAVED", "Finish editing and stop the Game before changing scripts");
-        start_work("script", {}, {}, command);
+        start_work(op, {}, {}, command);
     } else if (op == "profile" && play_.active()) {
         if (!can_configure()) reject("E_BUSY", "Another Game operation is in progress");
         start_work("reload", {}, {}, command);
@@ -757,7 +816,19 @@ Json Editor::state() const
     auto history = document_.history();
     if (auto& list = history.at("entries"); list.size() > 32)
         list.erase(list.begin(), list.end() - 32);
-    return {{"renderer",std::move(renderer)},{"startup",false},{"project_path",utf8(document_.root)},
+    Json models = Json::array();
+    for (const auto& item : asset_client_.snapshot().at("assets")) {
+        Json ids = Json::array();
+        for (const auto& version : item.at("versions")) {
+            if (!version.is_object() || !version.contains("asset_id") || !version.at("asset_id").is_string()
+                || version.at("asset_id") == "" || version.value("stale", false)) continue;
+            ids.push_back(version.at("asset_id"));
+        }
+        models.push_back({{"name",item.value("name","")},{"category",item.value("category","")},
+                          {"registered",std::move(ids)}});
+        if (models.size() == 100) break;
+    }
+    return {{"registered_models",std::move(models)},{"renderer",std::move(renderer)},{"startup",false},{"project_path",utf8(document_.root)},
         {"settings",project.at("settings")},
         {"project", project.at("name")}, {"project_id", project.at("project_id")},
         {"preset", project.at("preset").at("id")}, {"revision", revision()}, {"edit_revision", edit_revision_},
@@ -773,6 +844,7 @@ Json Editor::state() const
             {"activation_order", draft().activation_order}, {"unavailable", document_.saved.at("unavailable")}}},
         {"assets",document_.saved.at("assets")}, {"vfx",document_.saved.at("vfx")},
         {"verification", verification()}, {"build",document_.saved.at("build")},
+        {"gameplay",document_.saved.at("gameplay")},{"script_tab",gameplay_tab_ ? "gameplay" : "script"},
         {"script",document_.saved.at("script")},{"script_draft",script_changed_ ? Json(script_text_) : Json(nullptr)},
         {"mode", runtime_.at("mode")}, {"runtime", std::move(runtime)}, {"history", std::move(history)},
         {"busy", busy() || modifying_}, {"dirty", unsaved()},
@@ -847,6 +919,8 @@ void Editor::poll_assistant()
             } else {
                 const auto& command = result.at("command");
                 const std::string op = command.at("op").get<std::string>();
+                if ((op == "gameplay" || op == "script") && result.contains("job"))
+                    assistant_script_job_ = result.at("job").get<std::string>();
                 const auto name = op == "scene" ? command.at("field").get<std::string>() : op;
                 answer_ = name + (result.at("status") == "accepted" ? " 작업을 시작했습니다." :
                     dirty_ ? " 변경을 적용했습니다. 아직 저장하지 않았습니다." : " 명령을 실행했습니다.");
@@ -857,7 +931,23 @@ void Editor::poll_assistant()
             log("Codex  /  " + error_code(e), error_code(e));
         }
     }
+    if (!assistant_script_job_.empty()) {
+        const auto job = find_job(assistant_script_job_);
+        const auto status = job.is_object() ? job.value("status","") : "unknown";
+        if (status == "running") {
+            answer_ = "Player에서 게임 로직을 검증하고 있습니다.";
+        } else {
+            assistant_script_job_.clear();
+            if (status == "succeeded") {
+                answer_ = "검증 후 저장했습니다. Luau 탭에서 코드를 보고 플레이로 확인하세요. 실행 취소로 되돌릴 수 있습니다.";
+            } else {
+                answer_ = job.is_null() ? "검증 이력을 확인하세요." : "변경을 적용하지 않았습니다.";
+                if (job.is_object()) assistant_error_ = job.value("code","") + "  " + job.value("detail","");
+            }
+        }
+    }
     if (!send_ || assistant_.valid()) return;
+    assistant_script_job_.clear();
     send_ = false;
     last_prompt_ = std::exchange(prompt_, {});
     answer_.clear();
@@ -865,7 +955,7 @@ void Editor::poll_assistant()
     provider_ = nullptr;
     ask_stop_ = {};
     assistant_ = std::async(std::launch::async, commands::ask_studio,
-        pipe_id_, last_prompt_, revision(), context(), ask_stop_.get_token());
+        pipe_id_, last_prompt_, revision(), context(), ask_stop_.get_token(), assistant_model_);
 }
 
 void Editor::update(bool minimized)

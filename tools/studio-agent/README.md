@@ -82,6 +82,27 @@ maha asset reimport --project .\MyProject --id $hero.asset_id --source assets/he
 
 처음 가져올 때는 `--source`만으로 ID를 발급받을 수 있다. `--id`로 다시 가져오면 생략한 설정은 이전 기록을 유지한다. `--clear-variants`는 기존 재질 설정 파일 연결을 해제한다. 이전 변환기가 설정 파일 경로를 기록하지 않았고 해시로 찾을 수 없으면 `--variants`로 지정한다. `asset list`에서 `stale`과 `reason`으로 원본·외부 텍스처·설정·변환기 변경을 확인한다. 대상 에셋만 다시 변환하므로 같은 외부 파일을 쓰는 다른 에셋은 별도로 가져온다.
 
+## AI 모델과 플레이어 게임 로직
+
+**AI 어시스턴트 → AI 모델**에 로그인한 계정이 지원하는 Codex 모델 ID를 입력한다. 포커스를 옮기면 PC의 `out/studio/assistant-model.txt`에 저장된다. **기본값**을 누르면 `MAHA_CODEX_MODEL` 또는 내장 기본값을 사용한다. 터미널에서는 `node tools/studio-agent/cli.ts ask --model <ID>`에 요청문을 표준 입력으로 보낸다. 이 설정은 에디터의 대화에만 적용된다.
+
+플레이를 정지하고 변경 내용을 저장한 뒤 아래처럼 요청한다.
+
+- “좌클릭할 때마다 검 베기 이펙트를 보여줘. 체력이 30 이하면 이동 속도를 1.5배로 바꿔줘.”
+- “플레이어를 등록된 용사 모델로 바꾸고 오른손에 기본칼을 장착해. 좌클릭 시 베기 효과를 넣어줘.”
+
+두 번째 요청에는 해당 이름으로 식별할 수 있는 3D 에셋이 필요하다. 원화만 있는 경우 장착할 수 없다. **Player → 인스펙터 → 플레이어 장비**에서도 캐릭터와 오른손 모델을 선택할 수 있다. 무기는 자식 오브젝트로 배치되며 생성한 리그는 손잡이 위치와 크기를 직접 조정할 수 있다. 장비만 바꾸면 장면 초안으로 남는다.
+
+플레이어 로직은 **Luau → 플레이어 로직 보기**에서 확인한다. `action.*` 프로젝트에서 근접 전투와 Luau 모듈을 켜야 한다. `gameplay_update(frame: GameplayFrame): GameplayDecision`은 60Hz 틱마다 체력, 공격 대기 틱, 이동 축, 공격 누름·유지, 대시와 상호작용 입력을 받는다. 반환값은 이동 배율 `speed_scale`(0~2), `attack`, `dash`, 검격 효과 `slash`이다. 장면 파일이나 외부 API에 직접 접근하는 코드는 지원하지 않는다.
+
+`studio_action`에서 코드와 장비를 함께 바꾸려면 기존 리비전과 컨텍스트 가드에 다음 명령을 넣는다.
+
+```json
+{"op":"gameplay","expected_sha256":"<state.gameplay.sha256>","source":"<전체 strict Luau 모듈>","loadout":{"entity":"<player UUID>","model":"<모델 UUID>","weapon":"<무기 UUID>"}}
+```
+
+`loadout`의 null은 장비 유지, 슬롯의 null은 해당 슬롯 유지, `source`의 null은 기본 코드 복원이다. 저장 위치는 `settings.combat.gameplay`다. `accepted`는 검증 시작을 의미한다. 작업의 최종 상태와 오류를 확인한다. 실제 Player의 180틱 검사에 실패하면 기존 코드와 장비를 보존하며, 성공하면 한 번에 저장한다. 실행 취소로 이전 버전을 복원할 수 있다. 검증에 포함되지 않은 입력과 시간대는 직접 플레이로 확인한다.
+
 ## Luau 근접 전투 규칙
 
 `action.*` 프로젝트의 모든 전투 캐릭터는 자신의 체력과 공격 상태를 같은 `combat_update` 함수에 전달한다. 예를 들어 ‘체력이 30 이하인 캐릭터는 근접 공격을 시작하거나 타격할 수 없게 Luau 규칙을 바꿔 줘’라고 요청할 수 있다. 피해량만 바꿀 때는 `profile` 명령을 사용한다.

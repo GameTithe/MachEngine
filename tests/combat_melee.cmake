@@ -121,6 +121,19 @@ file(SHA256 "${project}/project.maha.json" profile_hash)
 file(SHA256 "${project}/modules.lock.json" lock_hash)
 file(SHA256 "${project}/.maha/build.json" receipt_hash)
 file(READ "${project}/project.maha.json" authored)
+# Exercise the actual left-click replay through gameplay, before melee consumes the decision.
+set(gameplay [=["--!strict\nreturn {gameplay_update = function(frame: GameplayFrame): GameplayDecision\n return {speed_scale = 0.5, attack = false, dash = false, slash = frame.attack_pressed}\nend}"]=])
+string(JSON adjusted SET "${authored}" settings combat gameplay "${gameplay}")
+file(WRITE "${bundle}/gameplay.json" "${adjusted}")
+call(gameplay_run "${MAHA_CLI}" 0 run --project "${project}" --candidate "${bundle}/gameplay.json" --headless
+    --ticks 15 --gpu-debug --capture "${bundle}/slash-15.bmp" --json)
+field("${gameplay_run}" 15 result gameplay decisions)
+field("${gameplay_run}" 2 result gameplay slashes)
+field("${gameplay_run}" ON result gameplay visible)
+field("${gameplay_run}" 0.5 result gameplay speed_scale)
+field("${gameplay_run}" 30 result combat actors 1 health)
+field("${gameplay_run}" 0 result gpu errors)
+
 set(broken "\"--!strict\\nreturn { combat_update = function(frame: CombatFrame): CombatDecision\\n error('invalid melee candidate')\\nend }\"")
 string(JSON authored SET "${authored}" settings combat script "${broken}")
 set(candidate_file "${bundle}/candidate.json")
@@ -186,9 +199,10 @@ set(report "{
   \"player_combat\": ${original_combat},
   \"checks\": {\"normal_player\": \"passed\", \"candidate_rejected\": \"passed\", \"previous_revision_reexecuted\": \"passed\",
     \"typed_navigation_and_combat\": \"passed\", \"gpu_pose_actor_isolated\": \"passed\",
-    \"gpu_pose_skeleton_mismatch_falls_back\": \"passed\"},
+    \"gameplay_click_and_attack_gate\": \"passed\", \"gpu_pose_skeleton_mismatch_falls_back\": \"passed\"},
   \"artifacts\": {\"normal_run\": \"original.json\", \"failed_candidate\": \"rejected.json\", \"failure_log\": \"rejected-player.log\",
     \"recovery_run\": \"repeated.json\", \"combat_capture\": \"combat-60.bmp\", \"mismatched_rig\": \"mismatched.json\",
+    \"gameplay_run\": \"gameplay_run.json\", \"slash_capture\": \"slash-15.bmp\",
     \"mismatched_rig_capture\": \"mismatched-rig-12.bmp\"}
 }
 ")

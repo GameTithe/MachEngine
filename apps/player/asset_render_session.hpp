@@ -15,6 +15,7 @@ struct CharacterPresentationFrame {
     const presentation::CharacterPresentation& presentation;
     const camera::ViewDescription* view{};
     const presentation::OwnerHeadView* owner{};
+    double yaw{};
 };
 
 class AssetRenderSession {

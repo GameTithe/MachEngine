@@ -1,6 +1,7 @@
 #include "engine/commands/combat_script.hpp"
 
 #include "engine/contracts/combat_luau.hpp"
+#include "engine/contracts/gameplay_luau.hpp"
 #include "engine/contracts/melee_combat.hpp"
 #include "engine/modules/player_profile.hpp"
 #include "engine/modules/resolver.hpp"
@@ -71,6 +72,16 @@ std::string read_combat_script(const fs::path& path)
     return source;
 }
 
+Json gameplay_script(const Json& project)
+{
+    const auto& settings = combat_settings(project);
+    const auto source = settings.value("gameplay", std::string(gameplay::default_source));
+    return {{"id", "gameplay"}, {"language", "Luau"}, {"origin", settings.contains("gameplay") ? "project" : "module"},
+        {"callback", "gameplay_update"}, {"types", {{"GameplayFrame", gameplay::luau_frame},
+        {"GameplayDecision", gameplay::luau_decision}}}, {"max_bytes", max_bytes},
+        {"sha256", modules::sha256(source)}, {"source", source}};
+}
+
 Json combat_script(const Json& project, const modules::Catalog& catalog)
 {
     const auto& settings = combat_settings(project);
@@ -93,11 +104,12 @@ Json combat_script(const Json& project, const modules::Catalog& catalog)
 
 void edit_combat_script(Json& project, const modules::Catalog& catalog, const Json& command)
 {
-    if (!command.is_object() || command.size() != 3 || command.value("op", Json(nullptr)) != "script" ||
+    const bool player = command.is_object() && command.value("op", Json(nullptr)) == "gameplay";
+    if (!command.is_object() || command.size() != 3 || (!player && command.value("op", Json(nullptr)) != "script") ||
         !command.contains("expected_sha256") || !command.contains("source")) {
         throw ValidationError("E_ARGUMENT", location, "Expected one guarded combat rule replacement");
     }
-    const auto current = combat_script(project, catalog);
+    const auto current = player ? gameplay_script(project) : combat_script(project, catalog);
     if (command.at("expected_sha256") != current.at("sha256")) {
         throw ValidationError("E_STALE_SCRIPT", location, "The combat rule changed since inspection");
     }
@@ -118,8 +130,9 @@ void edit_combat_script(Json& project, const modules::Catalog& catalog, const Js
     }
     // This changes only the private candidate. Player checks types, budgets and decisions before journal publication.
     auto& settings = project.at("settings").at("combat");
-    if (source.is_null()) settings.erase("script");
-    else settings["script"] = source;
+    const auto key = player ? "gameplay" : "script";
+    if (source.is_null()) settings.erase(key);
+    else settings[key] = source;
 }
 
 }

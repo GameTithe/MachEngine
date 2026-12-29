@@ -459,6 +459,8 @@ bool same_combat_script_base(Json active, Json candidate)
         || !after.contains("combat") || !after.at("combat").is_object()) return false;
     before.at("combat").erase("script");
     after.at("combat").erase("script");
+    before.at("combat").erase("gameplay");
+    after.at("combat").erase("gameplay");
     return active == candidate;
 }
 
@@ -845,7 +847,7 @@ Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const
 }
 
 Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active, const Json& lock, const modules::Catalog& catalog,
-                           const VerifiedPlayer& player, const RunOptions& options, DWORD timeout = INFINITE, bool check_script = false)
+                           const VerifiedPlayer& player, const RunOptions& options, DWORD timeout = INFINITE, const char* script_path = nullptr)
 {
     const auto lock_sha256 = modules::sha256(lock.dump());
     const auto& receipt = player.receipt;
@@ -883,7 +885,7 @@ Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active,
     try {
         require_success(player.executable, arguments, root, log, error_log, timeout, options.studio);
     } catch (const ValidationError& error) {
-        if (check_script && error.code == "E_PROCESS" && fs::is_regular_file(error_log)) {
+        if (script_path && error.code == "E_PROCESS" && fs::is_regular_file(error_log)) {
             const auto diagnostic = Json::parse(read_all(error_log), nullptr, false);
             if (diagnostic.is_object() && diagnostic.contains("code") && diagnostic.at("code").is_string() &&
                 diagnostic.contains("message") && diagnostic.at("message").is_string()) {
@@ -891,7 +893,7 @@ Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active,
                 if (code.starts_with("E_SCRIPT_") || code.starts_with("E_COMBAT_")) {
                     auto detail = diagnostic.at("message").get<std::string>();
                     if (detail.starts_with(": ")) detail.erase(0,2);
-                    throw ValidationError(code, "/settings/combat/script", detail.substr(0,2048));
+                    throw ValidationError(code, script_path, detail.substr(0,2048));
                 }
             }
         }
@@ -1026,7 +1028,7 @@ Json run_player(const fs::path& project, const modules::Catalog& catalog, const 
         if ((!combat_preview && player.receipt.at("movement_base_sha256") != movement_base_sha256(candidate))
             || !same_native_selection(lock, modules::resolve(catalog, candidate))) {
             throw ValidationError("E_CANDIDATE", path_text(options.candidate),
-                                  "A candidate may change only the primitive movement speed or selected melee script");
+                                  "A candidate may change only the primitive movement speed or selected melee and gameplay scripts");
         }
         active.document = std::move(candidate);
     }
@@ -1088,13 +1090,15 @@ PreparedChange prepare_action_change(const fs::path& project, const modules::Cat
     const auto capture = verified.directory / "candidate.bmp";
     // The project lease still protects the old document until the preparation callback returns.
     const auto original = modules::read_document(root / "project.maha.json", modules::DocumentKind::project);
-    const auto script = [](const Json& doc) {
-        return doc.at("settings").value("combat", Json::object()).value("script", Json(nullptr));
+    const auto script = [](const Json& doc, const char* key) {
+        return doc.at("settings").value("combat", Json::object()).value(key, Json(nullptr));
     };
-    const bool check_script = script(original) != script(candidate);
-    const std::uint64_t smoke_ticks = check_script ? 180 : 2;
+    const char* script_path = nullptr;
+    if (script(original, "gameplay") != script(candidate, "gameplay")) script_path = "/settings/combat/gameplay";
+    else if (script(original, "script") != script(candidate, "script")) script_path = "/settings/combat/script";
+    const std::uint64_t smoke_ticks = script_path ? 180 : 2;
     auto player = launch_prepared_player(root, active, lock, catalog, verified,
-        {.headless = true, .software_dx12 = software_dx12, .ticks = smoke_ticks, .capture = capture}, check_script ? 90'000 : 30'000, check_script);
+        {.headless = true, .software_dx12 = software_dx12, .ticks = smoke_ticks, .capture = capture}, script_path ? 90'000 : 30'000, script_path);
     const auto& log = player.at("run_log").get_ref<const std::string&>();
     const auto gpu = player.value("gpu", Json::object());
     const auto shared = gpu.value("shared_scene", Json::object());
@@ -1262,7 +1266,7 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
 }
 
 Json ask_studio(std::string_view pipe, std::string_view prompt, std::uint64_t revision,
-                std::string_view context, std::stop_token stop)
+                std::string_view context, std::stop_token stop, std::string_view model)
 {
     const auto node = fs::u8path(MAHA_NODE_COMMAND);
     if (!node.is_absolute() || !fs::is_regular_file(node))
@@ -1272,8 +1276,9 @@ Json ask_studio(std::string_view pipe, std::string_view prompt, std::uint64_t re
     const AgentFiles files;
     const auto output = files.directory / "reply.json";
     const auto script = source_root / "tools" / "studio-agent" / "cli.ts";
-    const std::vector<std::wstring> args{script.native(), L"--pipe", fs::u8path(pipe).native(), L"ask",
+    std::vector<std::wstring> args{script.native(), L"--pipe", fs::u8path(pipe).native(), L"ask",
         L"--revision", std::to_wstring(revision), L"--context", fs::u8path(context).native()};
+    if (!model.empty()) args.insert(args.end(), {L"--model", fs::u8path(model).native()});
     const auto status = run_process(node, args, source_root, output, {}, prompt, 180'000, nullptr, stop);
     const auto reply = Json::parse(read_all(output), nullptr, false);
     if (!reply.is_object() || !reply.contains("ok") || reply.at("ok") != (status == 0) ||

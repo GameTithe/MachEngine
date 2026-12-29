@@ -297,6 +297,28 @@ async function test() {
     assert.equal(finalBuild.static_crt,false);
     assert.equal(finalBuild.cmake_config,"Release");
     save("final", redone);
+    // Reuse the registered fixture as a held mesh. Invalid logic must not publish either edit.
+    const player = redone.scene.entities.find(e => e.name === "Player").id;
+    const loadout = {entity:player, model:null, weapon:asset.asset_id};
+    const request = {op:"gameplay", expected_sha256:redone.gameplay.sha256, loadout};
+    const source = redone.gameplay.source.replace("slash = false","slash = frame.attack_pressed");
+    const invalid = await job({...request,source:source.replace("speed_scale = 1","speed_scale = 3")},"failed");
+    assert.equal(invalid.revision,5);
+    assert.equal(invalid.settings.character_presentation.loadout,undefined);
+    assert.equal(invalid.gameplay.sha256,redone.gameplay.sha256);
+    assert.equal(inspect().build.build_id,finalBuild.build_id);
+    const applied = await job({...request,source});
+    assert.equal(applied.gameplay.source,source);
+    assert.equal(applied.script_tab,"gameplay");
+    const held = applied.settings.character_presentation.loadout.weapon;
+    assert.equal(entity(applied,held).parent,player);
+    assert.equal(entity(applied,held).components.mesh_renderer.asset_id,asset.asset_id);
+    const stale = await job({...request,source:null,loadout:null},"failed");
+    assert.equal(stale.job.code,"E_STALE_SCRIPT");
+    const restored = await job({op:"undo"});
+    assert.equal(restored.gameplay.sha256,redone.gameplay.sha256);
+    assert.equal(entity(restored,held),undefined);
+    save("gameplay",applied);
     child.stdin.write("q");
     const [status] = await Promise.race([closed,delay(10_000,[null],{ref:false})]);
     assert.equal(status,0,"Studio shutdown or GPU validation failure");

@@ -54,7 +54,7 @@ PreparedChange prepare_action_change(const std::filesystem::path& project, const
 modules::Json package_player(const std::filesystem::path& project, const modules::Catalog& catalog,
                              const std::filesystem::path& output, bool software_dx12 = false);
 Json ask_studio(std::string_view pipe, std::string_view prompt, std::uint64_t revision,
-                std::string_view context, std::stop_token stop);
+                std::string_view context, std::stop_token stop, std::string_view model);
 modules::Json ask_player(const std::filesystem::path& project, std::wstring_view prompt,
                          std::string_view request_id, bool software_dx12 = false,
                          std::wstring_view expected_revision = {});

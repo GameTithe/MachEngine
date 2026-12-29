@@ -123,6 +123,19 @@ test("CLI emits one JSON envelope and refuses malformed or stale IPC commands", 
     ]);
 });
 
+test("CLI accepts a model ID only on ask and retains its revision guard", async t => {
+    const { id, requests } = await pipe(t);
+    for (const args of [["ask", "--model=--help"], ["ask", "--model", "a bad id"], ["ask", "--model", "a".repeat(97)],
+        ["state", "--model", "example-1"]]) {
+        const result = await app("cli.ts", id, args, "현재 선택은?");
+        assert.equal(result.rows[0].error.code, "E_ARGUMENT");
+    }
+    assert.equal(requests.length, 0);
+    const stale = await app("cli.ts", id, ["ask", "--model", "example-1.2_test", "--revision", "11", "--context", "old"], "현재 선택은?");
+    assert.equal(stale.rows[0].error.code, "E_STALE_REVISION");
+    assert.deepEqual(requests, [{ op: "state" }]);
+});
+
 test("CLI sends guarded quick save and load without accepting slot paths", async t => {
     const { id, requests } = await pipe(t);
     const commands = [{ op: "quick_save" }, { op: "quick_load" }];

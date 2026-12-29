@@ -1,5 +1,6 @@
 #include "apps/player/asset_render_session.hpp"
 #include "engine/contracts/primitive_mesh.hpp"
+#include "engine/contracts/avatar_grip.hpp"
 
 #ifdef MAHA_PLAYER_HAS_ANIMATION
 #include "engine/contracts/animation_pose.hpp"
@@ -58,6 +59,19 @@ void AssetRenderSession::validate_head_sections(
             return entity.at("id").get_ref<const std::string&>() == id;
         });
     };
+    if (const auto& slots = presentation.loadout()) {
+        const auto actor = find_entity(slots->actor.str());
+        constexpr auto path = "/settings/character_presentation/loadout";
+        if (actor == entities.end() || !actor->at("components").contains("character_motor") ||
+            !actor->at("components").contains("mesh_renderer"))
+            throw modules::ValidationError("E_CHARACTER_PRESENTATION", path, "Loadout needs a visible character");
+        if (slots->weapon) {
+            const auto held = find_entity(slots->weapon->str());
+            if (held == entities.end() || held->at("parent") != actor->at("id") ||
+                !held->at("components").contains("mesh_renderer"))
+                throw modules::ValidationError("E_CHARACTER_PRESENTATION", path, "Weapon must be a child mesh of its owner");
+        }
+    }
     for (const auto& section : presentation.head_sections()) {
         const auto actor = find_entity(section.actor.str());
         const auto mesh = find_entity(section.mesh_entity.str());
@@ -87,6 +101,24 @@ void AssetRenderSession::validate_head_sections(
 void AssetRenderSession::append_mesh_draws(contracts::RenderSnapshot& snapshot, const contracts::ActorRenderPose* actor_pose,
     [[maybe_unused]] const CharacterPresentationFrame* character) const
 {
+#ifdef MAHA_PLAYER_HAS_CHARACTER_PRESENTATION
+    if (character && character->presentation.loadout()) {
+        const auto& slots = *character->presentation.loadout();
+        const kernel::Mat4* arm_pose = nullptr;
+        // Only the arena rig defines joint 1 as Attack arm. Never apply its clip to a generated rig.
+        if (slots.weapon && actor_pose && actor_pose->entity == slots.actor && actor_pose->skin == 0 &&
+            actor_pose->pose && actor_pose->pose->tick == snapshot.tick && actor_pose->pose->joint_palette.size() == 2) {
+            const auto arena = entries_.find(contracts::arena_avatar);
+            if (arena != entries_.end() && arena->second.bind_palettes.contains(0) &&
+                arena->second.bind_palettes.at(0).skeleton_sha256 == actor_pose->skeleton_sha256 &&
+                std::ranges::any_of(snapshot.draws, [&](const auto& draw) {
+                    return draw.entity == slots.actor && draw.mesh == contracts::arena_avatar;
+                }))
+                arm_pose = &actor_pose->pose->joint_palette[1];
+        }
+        character->presentation.face_aim(snapshot.draws, character->yaw, arm_pose);
+    }
+#endif
     std::erase_if(snapshot.draws, [&](const contracts::DrawInstance& draw) {
         if (contracts::primitive_mesh(draw.mesh)) return false;
         const auto entry = entries_.find(draw.mesh);

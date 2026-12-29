@@ -90,7 +90,10 @@ const assetStudio = literals("asset_studio");
 const assetTab = literals("library", "generate", "queue", "styles");
 const assetMode = literals("lit", "wireframe", "normal", "texture", "uv", "skeleton");
 const assetView = literals("front", "back", "left", "right", "top", "bottom", "reset");
+const slots = { model: nullableId, weapon: nullableId };
+const gameplay = { op: literals("gameplay"), source, loadout: nullable(shape({ entity, ...slots })) };
 const commands = [
+    shape({ field: literals("loadout"), op: scene, entity, value: shape(slots) }),
     shape({ action: literals("navigate"), op: assetStudio, tab: assetTab }),
     shape({ action: literals("preview"), op: assetStudio, options: oneOf(shape({ mode: assetMode }), shape({ view: assetView })) }),
     shape({ field: literals("create_asset"), op: scene, value: shape({asset_id: entity, translation: vector(3)}) }),
@@ -202,6 +205,7 @@ const action = shape({
     expected_revision: { schema: { type: "integer", minimum: 0 }, accepts: revision },
     expected_context: context, command: oneOf(...commands, ...assetActions, camera(true),
         shape({ op: script, expected_sha256: digest, source }),
+        shape({ ...gameplay, expected_sha256: digest }),
         shape({ op: profile, damage }), shape({ op: profile, preset }), shape({ op: profile, preset, damage })),
 });
 export const actionSchema = action.schema;
@@ -230,7 +234,7 @@ export function guard(state: RecordValue): Guard {
 const choices = [...commands, camera(false), shape({ op: profile, damage: nullable(damage), preset: nullable(preset) }),
     shape({ op: literals("answer"), text: text(512) }), shape({ op: literals("reject") })];
 const proposal = shape({ command: oneOf(...choices) });
-const proposalWithScript = shape({ command: oneOf(...choices, shape({ op: script, source })) });
+const proposalWithScript = shape({ command: oneOf(...choices, shape(gameplay), shape({ op: script, source })) });
 export const proposalSchema = proposal.schema;
 export const scriptProposalSchema = proposalWithScript.schema;
 
@@ -246,15 +250,30 @@ export function checkedProposal(value: unknown, state: RecordValue, allowScript 
             throw new AgentError("E_UNSUPPORTED", "Quick save and load require a running or paused game with an idle slot");
         }
     }
-    if (command.op === "script") {
-        const script = state.script;
-        if (!object(script) || script.id !== "melee_rules" || !hashString(script.sha256)
+    const equip = command.op === "gameplay" ? command.loadout : command.field === "loadout" ? command.value : null;
+    if (object(equip)) {
+        const target = command.op === "gameplay" ? equip.entity : command.entity;
+        const actors = object(state.scene) ? state.scene.entities : null;
+        if ((object(state.settings) && object(state.settings.arena) && target === state.settings.arena.enemy) ||
+            !Array.isArray(actors) || !actors.some(a => object(a) && a.id === target && object(a.components)
+            && a.components.character_motor) || (!equip.model && !equip.weapon)) {
+            throw new AgentError("E_UNSUPPORTED", "플레이어와 장착할 모델을 지정하세요.");
+        }
+        for (const id of [equip.model, equip.weapon]) {
+            if (id && (!Array.isArray(state.assets) || !state.assets.some(a => object(a) && a.asset_id === id && !a.stale))) {
+                throw new AgentError("E_UNSUPPORTED", "프로젝트에 등록된 3D 모델이 필요합니다. 원화는 장착할 수 없습니다.");
+            }
+        }
+    }
+    if (command.op === "script" || command.op === "gameplay") {
+        const script = state[command.op];
+        if (!object(script) || script.id !== (command.op === "script" ? "melee_rules" : "gameplay") || !hashString(script.sha256)
             || typeof state.script_draft === "string" || state.mode !== "stopped"
             || state.dirty !== false || state.busy !== false) {
-            throw new AgentError("E_UNSUPPORTED", "Stop play and save the draft before changing a combat rule");
+            throw new AgentError("E_UNSUPPORTED", "플레이를 멈추고 장면과 Luau 초안을 먼저 저장하세요.");
         }
         if (command.source === script.source || (command.source === null && script.origin === "module")) {
-            throw new AgentError("E_UNSUPPORTED", "The proposed combat rule is unchanged");
+            throw new AgentError("E_UNSUPPORTED", "기존 Luau 코드와 같습니다.");
         }
         command.expected_sha256 = script.sha256;
     }
@@ -268,7 +287,7 @@ export function checkedProposal(value: unknown, state: RecordValue, allowScript 
         || !state.assets.some(a => object(a) && object(command.value) && a.asset_id === command.value.asset_id && !a.stale))) {
         throw new AgentError("E_ARGUMENT", "Select a registered model in this project");
     }
-    if ((command.op === "prefab" || (command.op === "scene" && !["create","create_asset"].includes(String(command.field))))
+    if ((command.op === "prefab" || (command.op === "scene" && !["create","create_asset","loadout"].includes(String(command.field))))
         && (!state.selected || command.entity !== state.selected)) {
         throw new AgentError("E_SELECTION", "Select the object to edit first");
     }

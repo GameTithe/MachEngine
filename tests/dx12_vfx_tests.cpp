@@ -1,3 +1,4 @@
+#include "apps/player/gameplay_slash.hpp"
 #include "engine/platform/win32/window.hpp"
 #include "engine/render/dx12_renderer.hpp"
 
@@ -63,6 +64,26 @@ Rgb pixel(Dx12Renderer& renderer, std::string_view name, unsigned x = 64, unsign
 void expect_rgb(Rgb actual, Rgb expected, std::string_view message)
 {
     for (int i = 0; i < 3; ++i) require(std::abs(actual[i] - expected[i]) <= 2, message);
+}
+
+void check_gameplay_slash(Dx12Renderer& renderer)
+{
+    maha::runtime::GameplaySlash slash;
+    RenderSnapshot scene;
+    checked(renderer.draw(scene, false));
+    const auto baseline = pixel(renderer, "slash-idle");
+    for (int tick = 0; tick < 6; ++tick) slash.advance(tick == 0, 0);
+    slash.append(scene, {-1.27, 0, -0.5});
+    require(scene.vfx.size() == 1 && slash.triggers() == 1, "expected one attack trail");
+    checked(renderer.draw(scene, false));
+    const auto color = pixel(renderer, "slash-sweep");
+    require(color[2] > baseline[2] + 20, "attack trail was not visible in the DX12 target");
+    for (int tick = 6; tick <= 12; ++tick) slash.advance(false, 0);
+    scene.vfx.clear();
+    slash.append(scene, {});
+    require(scene.vfx.empty() && !slash.visible(), "attack trail did not expire");
+    checked(renderer.draw(scene, false));
+    expect_rgb(pixel(renderer, "slash-finished"), baseline, "expired trail left stale pixels");
 }
 
 void check_blending(Dx12Renderer& renderer)
@@ -248,6 +269,7 @@ int main()
 try {
     auto window = checked(maha::platform::Window::create(L"MachEngine VFX verification", 128, 128, false));
     auto renderer = checked(Dx12Renderer::create(window.native_handle(), 128, 128, true));
+    check_gameplay_slash(renderer);
     check_blending(renderer);
     check_material(renderer);
     check_depth(renderer, false);
