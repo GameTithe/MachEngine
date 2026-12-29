@@ -1131,6 +1131,27 @@ void Editor::assistant()
     strong(theme_, "Codex");
     ImGui::SameLine();
     tint(muted, e ? "  /   " + entity_name(*e) : "  /   현재 장면");
+    static const auto model_hint = [] {
+        auto env = utf8(environment(L"MAHA_CODEX_MODEL"));
+        return "기본값 · " + (env.empty() ? std::string("gpt-6-luna") : env);
+    }();
+    ImGui::BeginDisabled(running);
+    ImGui::AlignTextToFramePadding();
+    tint(muted, "AI 모델");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(std::max(70*s,available() - 74*s));
+    ImGui::InputTextWithHint("##assistant-model",model_hint.c_str(),&assistant_model_);
+    if (ImGui::IsItemDeactivatedAfterEdit()) save_model();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("계정에서 사용 가능한 Codex 모델 ID를 입력하세요. 빈칸은 환경 설정을 따릅니다.");
+    record("assistant.model","AI 모델",!running,{},assistant_model_,"text");
+    ImGui::SameLine();
+    if (button("assistant.default_model","기본값",Glyph::none,!running && !assistant_model_.empty(),{},false,64)) {
+        assistant_model_.clear();
+        save_model();
+    }
+    ImGui::EndDisabled();
+    if (!valid_model()) ImGui::TextWrapped("모델 ID는 영문이나 숫자로 시작하며 영문, 숫자, 점, - 및 _만 96자까지 사용할 수 있어요.");
+    else if (model_save_failed_) ImGui::TextWrapped("모델 설정을 저장할 수 없어 이번 실행에만 적용합니다.");
     const auto remaining = ImGui::GetContentRegionAvail().y;
     const auto top_height = std::max(45*s,remaining - 117*s);
     ImGui::BeginChild("chat",{0,top_height});
@@ -1175,7 +1196,7 @@ void Editor::assistant()
     if (running) {
         if (button("assistant.cancel","취소",Glyph::cross,true,{},false,92)) ask_stop_.request_stop();
     } else {
-        const bool enabled = !busy() && !prompt_.empty() && !closing_;
+        const bool enabled = !busy() && !prompt_.empty() && !closing_ && valid_model();
         if (button("assistant.send","보내기",Glyph::arrow,enabled,{},true,92) ||
             (enabled && focused && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Enter))) send_ = true;
     }

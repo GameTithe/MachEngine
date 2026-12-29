@@ -124,6 +124,10 @@ private:
     std::uint32_t capture_id_{};
     std::chrono::steady_clock::time_point capture_start_{}, started_{};
     std::string prompt_, last_prompt_, answer_, assistant_error_;
+    std::string assistant_model_;
+    bool model_save_failed_{};
+    bool valid_model() const;
+    void save_model();
     Json provider_;
     bool send_{};
     std::stop_source ask_stop_;

@@ -1262,7 +1262,7 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
 }
 
 Json ask_studio(std::string_view pipe, std::string_view prompt, std::uint64_t revision,
-                std::string_view context, std::stop_token stop)
+                std::string_view context, std::stop_token stop, std::string_view model)
 {
     const auto node = fs::u8path(MAHA_NODE_COMMAND);
     if (!node.is_absolute() || !fs::is_regular_file(node))
@@ -1272,8 +1272,9 @@ Json ask_studio(std::string_view pipe, std::string_view prompt, std::uint64_t re
     const AgentFiles files;
     const auto output = files.directory / "reply.json";
     const auto script = source_root / "tools" / "studio-agent" / "cli.ts";
-    const std::vector<std::wstring> args{script.native(), L"--pipe", fs::u8path(pipe).native(), L"ask",
+    std::vector<std::wstring> args{script.native(), L"--pipe", fs::u8path(pipe).native(), L"ask",
         L"--revision", std::to_wstring(revision), L"--context", fs::u8path(context).native()};
+    if (!model.empty()) args.insert(args.end(), {L"--model", fs::u8path(model).native()});
     const auto status = run_process(node, args, source_root, output, {}, prompt, 180'000, nullptr, stop);
     const auto reply = Json::parse(read_all(output), nullptr, false);
     if (!reply.is_object() || !reply.contains("ok") || reply.at("ok") != (status == 0) ||

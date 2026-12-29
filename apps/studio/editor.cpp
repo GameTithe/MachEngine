@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <atomic>
 #include <format>
+#include <fstream>
 #include <string_view>
 
 namespace maha::studio {
@@ -84,7 +85,7 @@ Json command_list()
     Json list = Json::array();
     for (const auto& [op, detail] : std::initializer_list<std::pair<const char*, const char*>>{
         {"select", "Select entity UUID or null"}, {"focus", "Frame an entity UUID in the Scene view"},
-        {"scene", "Edit an entity field. translation/scale XYZ, rotation XYZW, color RGBA, name, parent UUID or null, delete true. create takes XYZ. create_asset takes {asset_id,translation}. duplicate copies a visual mesh."},
+        {"scene", "Edit an entity field. translation/scale XYZ, rotation XYZW, color RGBA, name, parent UUID or null, delete true. create takes XYZ. create_asset takes {asset_id,translation}. duplicate copies a visual mesh. loadout on a fighter takes {model,weapon} asset IDs, null retains that slot."},
         {"asset_studio", "Navigate the character panel, preview a model, sync, edit, enqueue, run, pause, remove, retry, validate, activate, save_style, select_style or preview_style. Read asset_library for state, queue and versions."},
         {"script", "Validate and replace the active combat Luau source on a clean stopped project. Supply expected_sha256 and source or null to reset."},
         {"asset_settings", "Show or hide import settings by asset_id and visible"},
@@ -165,7 +166,7 @@ void validate_shape(const Json& command)
         else exact({"entity", "action"});
     } else if (op == "scene") {
         const auto field = command.at("field").get<std::string>();
-        require(field == "create" || field == "create_asset" || field == "duplicate" || field == "parent" || field == "translation" ||
+        require(field == "create" || field == "create_asset" || field == "loadout" || field == "duplicate" || field == "parent" || field == "translation" ||
                 field == "rotation" || field == "scale" || field == "name" || field == "delete" || field == "color");
         if (field == "create" || field == "create_asset") exact({"field", "value"});
         else if (field == "duplicate") exact({"field", "entity"});
@@ -223,12 +224,40 @@ struct Editor::ReloadGate {
     }
 };
 
+namespace {
+const fs::path assistant_model_path = fs::u8path(MAHA_SOURCE_ROOT) / "out" / "studio" / "assistant-model.txt";
+}
+
+bool Editor::valid_model() const
+{
+    auto alnum = [](char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+    };
+    return assistant_model_.empty() || (assistant_model_.size() <= 96 && alnum(assistant_model_.front()) &&
+        std::ranges::all_of(assistant_model_, [=](char c) { return alnum(c) || c == '-' || c == '_' || c == '.'; }));
+}
+
+void Editor::save_model()
+{
+    if (!valid_model()) return;
+    std::ofstream out(assistant_model_path);
+    out << assistant_model_;
+    out.close();
+    model_save_failed_ = !out;
+}
+
 Editor::Editor(void* window, fs::path workspace, fs::path project, std::string pipe, Theme& theme,
     render::Dx12Renderer& renderer, Compositor& compositor, modules::Catalog catalog)
     : window_(window), workspace_(std::move(workspace)), pipe_id_(std::move(pipe)), theme_(theme),
       renderer_(renderer), compositor_(compositor), catalog_(std::move(catalog)),
       bridge_(pipe_id_), context_id_(kernel::Uuid::generate().str())
 {
+    std::ifstream model_file(assistant_model_path);
+    char stored[97]{};
+    if (model_file.getline(stored, sizeof(stored))) {
+        assistant_model_ = stored;
+        if (!valid_model()) assistant_model_.clear();
+    }
     document_.saved = commands::inspect_project({}, catalog_);
     scan_projects();
     job_ = {{"status", "idle"}};
@@ -865,7 +894,7 @@ void Editor::poll_assistant()
     provider_ = nullptr;
     ask_stop_ = {};
     assistant_ = std::async(std::launch::async, commands::ask_studio,
-        pipe_id_, last_prompt_, revision(), context(), ask_stop_.get_token());
+        pipe_id_, last_prompt_, revision(), context(), ask_stop_.get_token(), assistant_model_);
 }
 
 void Editor::update(bool minimized)
