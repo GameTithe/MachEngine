@@ -85,6 +85,33 @@ test("a PNG is staged only for Codex exec and removed after the turn", async t =
     assert.deepEqual(invalid.calls, []);
 });
 
+test("the assistant consults the selected game's Wiki without a tool request and rechecks it before acting", async () => {
+    for (const mode of ["shared", "private", "changed", "other"]) {
+        const here = { ...state, project_id:entity, wiki:{share:mode !== "private"} };
+        const run = session({command:color}, here);
+        let reads = 0;
+        const bridge: Studio = async (request, signal) => {
+            if (request.op !== "wiki") return run.studio(request, signal);
+            assert.deepEqual(request, { op:"wiki", query:{op:"context",query:prompt}, ...guard(state) });
+            reads++;
+            return { project:mode === "other" ? "elsewhere" : entity, revision:state.revision,
+                notes:[{id:"전투",excerpt:"마법 유리검"}], digest:(mode === "changed" && reads === 2 ? "2" : "1").repeat(64) };
+        };
+        const result = await ask(bridge,run.options);
+        assert.equal(reads, mode === "private" ? 0 : mode === "other" ? 1 : 2);
+        if (mode === "other" || mode === "changed") {
+            assert(!result.ok);
+            assert.equal(result.error.code, "E_WIKI_STALE");
+            assert(!run.requests.some(r => r.op === "action"));
+            if (mode === "other") assert.equal(run.calls.length,0);
+        } else {
+            assert(result.ok);
+            assert.equal(JSON.stringify(run.input()).includes("마법 유리검"), mode === "shared");
+            assert.deepEqual(result.result.wiki_sources, mode === "shared" ? ["전투"] : undefined);
+        }
+    }
+});
+
 test("art-only prompts expose creation tools without sending or changing any script", async () => {
     const hero = { id:entity, name:"Player", components:{character_motor:{}} };
     const project = { ...state, mode:"stopped", dirty:false, busy:false, scene:{ entities:[hero] },

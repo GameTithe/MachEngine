@@ -1336,6 +1336,21 @@ void Editor::assistant()
     strong(theme_, "Codex");
     ImGui::SameLine();
     tint(muted, e ? "  /   " + entity_name(*e) : "  /   현재 장면");
+    if (ImGui::GetContentRegionAvail().x > 84*s) {
+        ImGui::SameLine();
+        const bool linked = wiki_.value("share", false);
+        if (ImGui::SmallButton(linked ? "Wiki 연동" : "Wiki")) {
+            panel("wiki").open = true;
+            focus_panel_ = "wiki";
+        }
+        record("assistant.wiki","프로젝트 Wiki",true,{{"op","panel"},{"panel","wiki"},{"visible",true}});
+        if (ImGui::IsItemHovered()) {
+            ImGui::BeginTooltip();
+            ImGui::TextUnformatted(linked ? "기획서와 시스템 노트에서 관련 내용을 참조합니다." : "프로젝트 Wiki 연결과 설정");
+            for (const auto& id : wiki_sources_) ImGui::TextUnformatted(id.get_ref<const std::string&>().c_str());
+            ImGui::EndTooltip();
+        }
+    }
     ImGui::BeginDisabled(running || busy());
     model_picker(!running && !busy());
     if (ImGui::Checkbox("원화·맞춤 효과에 추가 ChatGPT 사용", &allow_art_)) touch();

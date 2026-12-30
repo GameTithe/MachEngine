@@ -74,7 +74,7 @@ private:
     std::uint64_t serial_{}, edit_revision_{};
     bool done_{}, close_requested_{}, closing_{}, reset_layout_{}, reveal_{}, pending_new_{};
     bool modifying_{}, invalid_preview_{}, dirty_{}, play_after_job_{}, close_after_job_{};
-    std::array<Panel, 11> panels_{{
+    std::array<Panel, 12> panels_{{
         {"hierarchy", "계층 구조###hierarchy", "계층 구조"},
         {"scene", "장면###scene", "장면"},
         {"inspector", "인스펙터###inspector", "인스펙터"},
@@ -85,6 +85,7 @@ private:
         {"script", "Luau###script", "Luau"},
         {"character", "AI 에셋###character", "AI 에셋 스튜디오"},
         {"vfx", "이펙트###vfx", "이펙트 제작"},
+        {"wiki", "프로젝트 Wiki###wiki", "프로젝트 Wiki"},
         {"assistant", "AI 어시스턴트###assistant", "AI 어시스턴트"},
     }};
     std::string focus_panel_, current_panel_, filter_, new_name_, open_path_, open_error_;
@@ -93,6 +94,36 @@ private:
         std::string style{"maha.render.toon"}, camera{"maha.camera.third_person"};
         std::string preset() const;
     } new_choices_;
+    struct WikiOptions {
+        bool enabled{}, external{}, automatic{true}, share{}, git{};
+        std::string directory;
+        Json attachment() const;
+    } new_wiki_, link_wiki_, pending_creation_;
+    struct WikiTask {
+        Json input;
+        std::shared_ptr<Query> query;
+        std::uint64_t session;
+    };
+    std::deque<WikiTask> wiki_tasks_;
+    std::future<Json> wiki_worker_;
+    std::uint64_t wiki_session_{};
+    std::chrono::steady_clock::time_point next_wiki_poll_{};
+    Json wiki_ = Json::object(), game_project_ = Json::object();
+    Json wiki_hits_, wiki_note_, wiki_graph_, wiki_sources_;
+    std::string wiki_error_, wiki_search_, wiki_filter_;
+    bool wiki_focus_note_{}, wiki_focus_audit_{}, wiki_scroll_top_{}, private_wiki_frame_{};
+    enum class WikiTab { audit, notes, settings } wiki_tab_{WikiTab::audit};
+    int wiki_first_{};
+    bool wiki_restore_tab_{};
+    void wiki_panel();
+    void wiki_contents(bool expanded);
+    void wiki_options(WikiOptions& options, bool creating);
+    void wiki_browse(WikiOptions& options);
+    void wiki_queue(Json action, std::string_view event, std::shared_ptr<Query> query = {});
+    void wiki_query(const std::shared_ptr<Query>& query);
+    void wiki_poll();
+    void wiki_installed(const std::string& op);
+    Json wiki_state() const;
     std::string name_edit_, editing_id_, drag_id_, new_error_, asset_id_, character_asset_id_;
     AssetClient asset_client_;
     AssetUi asset_ui_;
@@ -167,7 +198,7 @@ private:
     void load_view(const Document& document, const Draft& next);
     void install(Document next);
     void start_work(std::string op, const fs::path& path = {}, const std::string& preset = {}, Json arguments = {},
-                    std::string id = {});
+                    std::string id = {}, const WikiOptions* options = nullptr);
     void begin_job(const std::string& id, const std::string& op, const char* detail);
     bool cancellable() const;
     Json find_job(const std::string& id) const;

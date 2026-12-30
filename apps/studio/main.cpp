@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <dwmapi.h>
 #include <objbase.h>
 #include "editor.hpp"
@@ -21,7 +22,7 @@ using namespace maha::studio;
 using namespace std::chrono_literals;
 
 struct Options {
-    fs::path workspace = fs::u8path(MAHA_SOURCE_ROOT) / "out" / "projects";
+    fs::path workspace;
     fs::path project;
     std::string pipe = std::to_string(GetCurrentProcessId());
     bool hidden{}, debug{}, reset_layout{};
@@ -42,6 +43,13 @@ void parse(Options& options)
         else if (arg == L"--project" && i + 1 < argc) options.project = fs::absolute(argv[++i]);
         else if (arg == L"--pipe" && i + 1 < argc) options.pipe = utf8(argv[++i]);
         else throw std::invalid_argument("MachStudio [--workspace DIR] [--project DIR] [--pipe ID] [--gpu-debug] [--reset-layout]");
+    }
+    if (options.workspace.empty()) {
+        PWSTR docs{};
+        if (FAILED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docs)))
+            throw std::runtime_error("Use --workspace to select a game workspace");
+        std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> free_docs(docs, CoTaskMemFree);
+        options.workspace = fs::path(docs) / L"MachProjects";
     }
 }
 

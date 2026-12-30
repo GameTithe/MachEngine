@@ -370,6 +370,9 @@ void Editor::project_setup()
         new_name_.clear();
         new_error_.clear();
         new_choices_ = {};
+        new_wiki_ = {};
+        new_wiki_.enabled = true;
+        new_wiki_.share = true;
         new_overrides_.clear();
         preview_preset_.clear();
         field_edits_.clear();
@@ -397,6 +400,7 @@ void Editor::project_setup()
     if (!new_error_.empty()) tint(red, new_error_);
     else tint(muted, utf8(workspace_ / fs::u8path(new_name_)));
     ImGui::PopTextWrapPos();
+    wiki_options(new_wiki_, true);
     ImGui::Separator();
     module_choices(ChoiceArea::project);
     const auto selection = new_choices_.preset();
@@ -451,11 +455,13 @@ void Editor::project_setup()
                                issue->at("message").get_ref<const std::string&>().c_str());
     }
     ImGui::Separator();
-    const bool valid = ready && preview_overrides_ == new_overrides_ && !new_name_.empty() && new_error_.empty() && can_edit() && !dirty_ && !assistant_.valid();
+    const bool wiki_ready = !new_wiki_.enabled || !new_wiki_.external ||
+        (!new_wiki_.directory.empty() && fs::u8path(new_wiki_.directory).is_absolute());
+    const bool valid = wiki_ready && ready && preview_overrides_ == new_overrides_ && !new_name_.empty() && new_error_.empty() && can_edit() && !dirty_ && !assistant_.valid();
     if (button("project.create", "프로젝트 만들기", Glyph::plus, valid, {}, true)) {
         new_error_ = name_error(workspace_, new_name_);
         if (new_error_.empty()) {
-            start_work("create", workspace_ / fs::u8path(new_name_), selection, new_preview_.at("changes"));
+            start_work("create", workspace_ / fs::u8path(new_name_), selection, new_preview_.at("changes"), {}, &new_wiki_);
             ImGui::CloseCurrentPopup();
         }
     }

@@ -3,6 +3,7 @@
 #include "creation.hpp"
 
 #include "engine/assets/render_asset.hpp"
+#include "engine/assets/ready.hpp"
 #include "engine/contracts/avatar_grip.hpp"
 #include "engine/commands/launch.hpp"
 #include "engine/commands/module_settings.hpp"
@@ -311,6 +312,11 @@ Document Document::load(const fs::path& root, const modules::Catalog& catalog, s
         doc.migrated_base->at("settings")["project_sections"] = std::move(sections);
     }
     doc.saved = commands::inspect_project(doc.root, catalog);
+    // The journal fingerprints canonical JSON. The Wiki worker compares the actual bytes, including line endings.
+    const auto manifest = assets::read_file(doc.root / "project.maha.json", 32ull * 1024 * 1024);
+    if (Json::parse(manifest) != doc.base.document)
+        throw ValidationError("E_STALE_REVISION", "", "Project changed while opening it");
+    doc.saved["wiki_project_sha256"] = modules::sha256(manifest);
     doc.saved["takes"] = motion_takes(doc.root);
     doc.saved["script"] = commands::combat_script(doc.base.document, catalog);
     auto registry = commands::list_assets(doc.root);

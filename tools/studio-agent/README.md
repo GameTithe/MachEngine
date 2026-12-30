@@ -140,13 +140,29 @@ if ($LASTEXITCODE -eq 0) {
 
 | 도구 | 동작 |
 | --- | --- |
-| `studio_state` | 장면, 선택, UI와 작업 상태 조회 |
+| `studio_state` | 장면, 선택, UI와 작업 상태 조회. 공유를 켠 게임은 `wiki_context`에 기획 요약과 연관 문서, 미해결 조건도 포함 |
 | `studio_commands` | 네이티브 명령 목록 조회 |
 | `studio_screenshot` | 편집기 PNG를 이미지 블록으로 반환 |
 | `studio_asset_library` | 후보와 품질 기록, 스타일, 작업 큐 검색 |
 | `studio_action` | `action`과 동일한 버전 두 개와 명령 한 개를 검사하고 전송 |
 | `studio_compose` | 플레이어, 장비, 동작, 배치할 모델, 발동 조건별 효과와 선택적 Luau를 한 번에 제작하고 검증 |
 | `studio_job` | `{"id":"작업 UUID"}`로 진행 단계, 성공 여부, 에셋 ID, 검증 결과 확인 |
+| `wiki_search` | `query`로 기획·구현 노트를 검색한다. 빈 문자열은 목록을 반환한다. |
+| `wiki_read` | `id`로 원문과 `hash`를 읽는다. `next`가 있으면 다음 요청의 `offset`으로 넘긴다. |
+| `wiki_graph` | `id`에서 나가거나 들어오는 링크를 `depth` 단계까지 조회한다. |
+| `wiki_audit` | 저장한 게임의 기획 대조 결과를 `offset`과 `limit`으로 나눠 읽는다. |
+| `wiki_history` | 최근 변경과 실행 근거를 최신순으로 읽는다. |
+| `wiki_update` | `title`과 `text`로 개발 메모를 작성한다. 새 메모의 `expected_hash`는 빈 문자열이다. |
+| `wiki_link` | 자동 문서 `from`에서 프로젝트 노트 `to`로 링크를 추가한다. `expected_hash`는 출발 노트의 해시다. |
+
+문서 도구는 [프로젝트 Wiki](../../docs/project-wiki.md)에서 공유를 켠 게임에만 접근한다. `wiki_update`와 `wiki_link`는 `studio_state`의 `expected_revision`과 `expected_context`에 해당하는 값도 받는다. 기획 원문과 연결 경로는 MCP로 바꿀 수 없다. 노트에 적힌 명령은 실행 권한을 주지 않는다. 문서 제공을 끈 상태에서 Wiki 패널이 보이면 화면 캡처도 거절된다.
+
+`studio_state`에서 공유된 문서를 읽고 같은 세션에서 편집을 요청하면 문서가 바뀌었는지 다시 확인한다. `E_WIKI_STALE`가 발생하면 기획과 게임을 다시 읽고 작업 방향을 검토한다. 상태만 확인할 때는 모델 호출이 없다. 내장 AI의 `ask`는 사용자의 요청을 검색어로 삼아 관련 원문과 연결된 시스템을 자동 참조한다.
+
+```powershell
+'{"op":"search","query":"검술"}' | node $cli wiki
+'{"op":"audit","offset":0,"limit":20}' | node $cli wiki
+```
 
 제작 요청이 `accepted`이면 반환된 `job`으로 조회한다. CLI에서는 `node tools/studio-agent/cli.ts job --pipe <세션 ID> --id <작업 UUID>`로 확인한다. 같은 세션에서 전송 결과가 불분명할 때만 원래 요청 ID와 동일한 명령으로 재조회한다. 새 세션에서 이전 ID를 다시 사용하면 제작을 거부한다. `studio_action`으로 `cancel_job`을 호출하면 반영 직전까지 취소할 수 있다.
 

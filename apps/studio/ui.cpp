@@ -230,7 +230,7 @@ void divider(float s)
     ImGui::SameLine(0,12*s);
 }
 
-std::optional<fs::path> choose_folder(HWND owner)
+std::optional<fs::path> choose_folder(HWND owner, const wchar_t* title = L"project.maha.json이 있는 프로젝트 폴더 선택")
 {
     Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
     const auto check = [](HRESULT hr) {
@@ -238,7 +238,7 @@ std::optional<fs::path> choose_folder(HWND owner)
     };
     check(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)));
     check(dialog->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR));
-    check(dialog->SetTitle(L"project.maha.json이 있는 프로젝트 폴더 선택"));
+    check(dialog->SetTitle(title));
     const auto result = dialog->Show(owner);
     if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return std::nullopt;
     check(result);
@@ -249,6 +249,14 @@ std::optional<fs::path> choose_folder(HWND owner)
     std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> guard(name, CoTaskMemFree);
     return fs::path(name);
 }
+}
+
+void Editor::wiki_browse(WikiOptions& options)
+{
+    try {
+        if (auto folder = choose_folder(static_cast<HWND>(window_), L"이 게임의 기획서만 들어 있는 폴더 선택"))
+            options.directory = utf8(*folder);
+    } catch (const std::exception& e) { log(e.what(), "E_WIKI_FOLDER"); }
 }
 
 void Editor::project_browser()
@@ -289,6 +297,26 @@ void Editor::project_browser()
     gap(8*s);
     ImGui::SeparatorText("작업 폴더");
     if (button("project.scan", "", Glyph::reload, available, {}, false, 0, "목록 새로 고침")) scan_projects();
+    ImGui::SameLine();
+    if (button("project.workspace", "폴더 변경", Glyph::folder, available)) {
+        try {
+            if (auto folder = choose_folder(static_cast<HWND>(window_), L"게임을 만들 작업 폴더 선택")) {
+                workspace_ = *folder;
+                scan_projects();
+                touch();
+            }
+        } catch (const std::exception& e) { open_error_ = e.what(); }
+    }
+    const auto previous = fs::u8path(MAHA_SOURCE_ROOT) / "out" / "projects";
+    std::error_code ec;
+    if (workspace_.filename() == L"MachProjects" && fs::is_directory(previous, ec)) {
+        ImGui::SameLine();
+        if (button("project.legacy", "이전 프로젝트", Glyph::folder, available, {}, false, 0, "이전 out/projects 폴더 보기")) {
+            workspace_ = previous;
+            scan_projects();
+            touch();
+        }
+    }
     ImGui::SameLine();
     ImGui::PushTextWrapPos(0);
     tint(muted, utf8(workspace_));
@@ -374,6 +402,7 @@ void Editor::toolbar()
             if (ImGui::MenuItem("새 프로젝트", "Ctrl+N", false, available)) pending_new_ = true;
             if (ImGui::MenuItem("기존 프로젝트 열기", "Ctrl+O", false, available)) pending_open_ = true;
             if (ImGui::MenuItem("프로젝트 설정", "Ctrl+,")) submit({{"op","panel"},{"panel","modules"},{"visible",true}});
+            if (ImGui::MenuItem("프로젝트 Wiki")) submit({{"op","panel"},{"panel","wiki"},{"visible",true}});
             if (ImGui::MenuItem("디스크에서 다시 읽기", "Ctrl+Shift+R", false, available)) submit({{"op","refresh"}});
             if (unsaved()) tint(amber,"전환하기 전에 저장하세요.");
             ImGui::SeparatorText("프로젝트");
@@ -511,7 +540,7 @@ void Editor::dockspace()
         ImGui::DockBuilderDockWindow(panel("hierarchy").title, left);
         ImGui::DockBuilderDockWindow(panel("inspector").title, right);
         ImGui::DockBuilderDockWindow(panel("assistant").title, ai);
-        for (auto tab : {"assets","modules","script","console","history","character","vfx"})
+        for (auto tab : {"assets","modules","script","console","history","character","vfx","wiki"})
             ImGui::DockBuilderDockWindow(panel(tab).title, lower);
         ImGui::DockBuilderFinish(id);
         reset_layout_ = false;
@@ -613,6 +642,7 @@ void Editor::dialog()
 
 void Editor::draw()
 {
+    private_wiki_frame_ = false;
     controls_ = Json::array();
     if (document_.root.empty()) {
         startup();
@@ -640,6 +670,10 @@ void Editor::draw()
             ImGui::SetNextWindowFocus();
             focus_panel_.clear();
         }
+        if (current_panel_ == "wiki") {
+            if (const auto* tab = ImGui::FindWindowByName(panel("history").title); tab && tab->DockId)
+                ImGui::SetNextWindowDockID(tab->DockId, ImGuiCond_FirstUseEver);
+        }
         ImGui::SetNextWindowSize({360*theme_.scale, 380*theme_.scale}, ImGuiCond_FirstUseEver);
         if (current_panel_ == "scene") ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0,0});
         p.visible = ImGui::Begin(p.title, &p.open, ImGuiWindowFlags_NoCollapse |
@@ -657,6 +691,7 @@ void Editor::draw()
             if (current_panel_ == "script") script_panel();
             if (current_panel_ == "character") character_panel();
             if (current_panel_ == "vfx") vfx_panel();
+            if (current_panel_ == "wiki") wiki_panel();
             if (current_panel_ == "console") console();
             if (current_panel_ == "history") history();
             if (current_panel_ == "assistant") assistant();

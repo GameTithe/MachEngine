@@ -4,9 +4,10 @@ MachEngine은 C++23과 DX12로 만든 Windows 게임 엔진입니다. 카메라�
 
 ## MachStudio로 시작하기
 
-Windows x64, Visual Studio C++ 데스크톱 개발 도구, CMake와 Windows SDK가 필요합니다. **MachStudio.cmd**를 실행하면 개발용 Release 편집기와 CLI를 빌드하고 DX12 편집기가 열립니다. AI 패널과 MCP는 Node.js 24 이상을 사용합니다.
+Windows x64, Visual Studio C++ 데스크톱 개발 도구, CMake와 Windows SDK가 필요합니다. **MachStudio.cmd**를 실행하면 개발용 Release 편집기와 CLI를 빌드하고 DX12 편집기가 열립니다. AI 패널, MCP와 프로젝트 Wiki는 Node.js 24 이상을 사용합니다.
 
-1. **새 프로젝트**를 만들거나 **기존 프로젝트 열기**에서 폴더를 고르세요. 작업 폴더 목록에서 바로 열거나 `project.maha.json`의 전체 경로를 붙여 넣어도 됩니다. 장기 프로젝트에는 `.\MachStudio.cmd -Workspace D:\Games`처럼 기본 작업 폴더 `out/projects` 밖의 경로를 지정하세요.
+1. **새 프로젝트**를 만들거나 **기존 프로젝트 열기**에서 폴더를 고르세요. 새 게임은 기본적으로 Windows 문서 폴더의 `MachProjects`에 저장됩니다. `.\MachStudio.cmd -Workspace D:\Games`로 경로를 바꿀 수 있습니다. 기존 `out/projects`의 게임도 원래 위치에서 열 수 있습니다.
+   - **Obsidian 연동 → 새 Wiki**를 그대로 두면 기획 양식, 시스템 노트와 개발 이력이 만들어집니다. **기존 기획서**를 선택하면 이 게임 전용 폴더를 지정하세요. 기존 문서는 **Codex와 MCP에 관련 문서 제공**을 켜야 AI가 참조합니다. [연결과 동기화](docs/project-wiki.md) · [게임 버전과 독립 Git](docs/game-projects.md)
 2. **계층 구조** 또는 **장면**에서 객체를 선택하세요. **큐브 추가**로 만든 객체를 Q/W/E/R로 선택·이동·회전·크기 조절하고 **인스펙터**에서 이름과 색을 바꿀 수 있습니다. F로 선택한 객체를 화면에 맞춥니다.
    - 장면에서 마우스 오른쪽 버튼을 누른 채 마우스로 시선을 돌리고 WASD로 이동합니다. Q는 하강, E는 상승입니다. Shift를 누르면 4배로 이동하고 휠을 돌리면 기본 이동 속도가 바뀝니다.
    - Alt와 왼쪽 버튼을 누른 채 드래그하면 초점을 중심으로 회전합니다. 휠 드래그로 화면을 평행 이동하고 휠을 굴려 확대하거나 축소합니다.
@@ -47,7 +48,7 @@ Windows x64, Visual Studio C++ 데스크톱 개발 도구, CMake와 Windows SDK�
 ```powershell
 .\MachStudio.cmd -BuildOnly
 $maha = 'out/build/windows-development/Release/maha.exe'
-$game = 'out/projects/MyArenaDemo'
+$game = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'MachProjects/MyArenaDemo'
 & $maha project inspect
 & $maha project create $game --preset action.third_person.pbr --target windows-x64
 & $maha project inspect --project $game

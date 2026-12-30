@@ -31,6 +31,8 @@ async function fileHash(path: string): Promise<string | null> {
 export async function command(cli: string, cwd: string, signal: AbortSignal, args: string[]): Promise<Reply> {
     signal.throwIfAborted();
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !secretEnvironment.test(name)));
+    // The parent publishes final evidence only after it has verified the edit or completed recovery.
+    env.MAHA_AGENT_TRANSACTION = "1";
     return new Promise((resolve, reject) => {
         const child = spawn(cli, [...args, "--json"], {
             cwd, env, shell: false, windowsHide: true, signal, stdio: ["ignore", "pipe", "ignore"],

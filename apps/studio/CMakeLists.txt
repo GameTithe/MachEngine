@@ -30,6 +30,7 @@ target_link_libraries(studio_compositor PUBLIC studio_imgui MahaModule_maha_dren
     PRIVATE windowscodecs ole32 crypt32 d3dcompiler nlohmann_json::nlohmann_json maha_asset_import)
 
 add_library(studio_editor STATIC document.cpp creation.cpp project_sections.cpp bridge.cpp editor.cpp clipboard_image.cpp ui.cpp panels.cpp setup.cpp
+    wiki.cpp wiki_panel.cpp
     asset_ui.cpp asset_library_ui.cpp asset_generation_ui.cpp asset_client.cpp)
 target_compile_options(studio_editor PRIVATE /utf-8)
 target_compile_definitions(studio_editor PUBLIC "MAHA_SOURCE_ROOT=\"${PROJECT_SOURCE_DIR}\"")
@@ -50,6 +51,7 @@ target_compile_options(MachStudio PRIVATE /utf-8)
 target_compile_definitions(MachStudio PRIVATE UNICODE _UNICODE)
 target_link_libraries(MachStudio PRIVATE studio_editor shell32 dwmapi)
 set_target_properties(MachStudio PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/$<CONFIG>")
+include("${CMAKE_CURRENT_SOURCE_DIR}/game_version.cmake")
 if(TARGET assetcook)
     add_custom_command(TARGET MachStudio POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:assetcook>"
@@ -79,6 +81,7 @@ if(BUILD_TESTING)
     set_tests_properties(studio_setup studio_contributed_settings PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/out")
     if(MAHA_NODE_COMMAND)
+        target_compile_definitions(studio_setup_tests PRIVATE MAHA_STUDIO_WIKI_AVAILABLE)
         # The development-only worker uses the user's MachAI virtual environment.
         set(asset_python "$ENV{MAHA_CHARACTER_PYTHON}")
         if(NOT asset_python)
@@ -100,12 +103,12 @@ if(BUILD_TESTING)
             "$<TARGET_FILE:maha>")
         add_test(NAME studio_verification COMMAND "${MAHA_NODE_COMMAND}" "${PROJECT_SOURCE_DIR}/tests/studio_verification.mjs"
             "$<TARGET_FILE:maha>")
-        foreach(test IN ITEMS studio_jobs studio_prefab_overrides studio_asset_reimport studio_persistence)
+        foreach(test IN ITEMS studio_jobs studio_prefab_overrides studio_asset_reimport studio_persistence studio_wiki)
             add_test(NAME ${test} COMMAND "${MAHA_NODE_COMMAND}" "${PROJECT_SOURCE_DIR}/tests/${test}.mjs"
                 "$<TARGET_FILE:MachStudio>" "$<TARGET_FILE:maha>")
         endforeach()
         set_tests_properties(studio_native studio_parity studio_module_fields studio_jobs studio_verification
-            studio_prefab_overrides studio_asset_reimport studio_persistence PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE
+            studio_prefab_overrides studio_asset_reimport studio_persistence studio_wiki PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE
             WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/out")
     endif()
     add_executable(studio_prefab_tests "${PROJECT_SOURCE_DIR}/tests/prefab_tests.cpp")

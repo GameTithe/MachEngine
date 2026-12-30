@@ -7,6 +7,7 @@ import { actionEvidence, inspectAction, isAction, selectAction, type Selection }
 import { command, commands, digest, type PlannedChange, type Snapshot } from "./native.ts";
 import { AgentError, hashString, object, revision, type Profile, type RecordValue, type Reply } from "./protocol.ts";
 import { parseChange, proposeAction, proposeChange, ProviderError } from "./provider.ts";
+import { gameWiki } from "./game_wiki.ts";
 
 type AskOptions = {
     cli: string; project: string; requestId: string; prompt: string;
@@ -206,6 +207,8 @@ export async function requestChange(options: AskOptions, execute = command, prop
         let planned: PlannedChange;
         let preview: PlayerEvidence | undefined;
         const request = { model, taskId: requestHash, prompt, signal };
+        const consult = gameWiki(root, original, baseline, prompt);
+        let wiki: Awaited<ReturnType<NonNullable<typeof consult>>> | undefined;
         if (isAction(original.preset.id)) {
             const inspected = await engine(bounded(signal), "project", "inspect", "--project", root);
             const inspection = inspectAction(inspected, original, validated);
@@ -215,7 +218,9 @@ export async function requestChange(options: AskOptions, execute = command, prop
                 before: { revision: baseline.revision, preset, damage, profile_sha256: baseline.sha256,
                     lock_sha256: baseline.lock, scene_sha256: baseline.scene } };
             await atomicRecord(journal, record);
-            const proposed = await configure({ ...request, context: inspection.context });
+            wiki = await consult?.(inspected.result.parameters);
+            const proposed = await configure({ ...request, context: wiki ?
+                { ...inspection.context, wiki:wiki.context } : inspection.context });
             record = { ...record, status: "proposed", provider: providerRecord(proposed.evidence) };
             const { target, args } = selectAction(inspection, proposed.change);
             actionTarget = target;
@@ -230,7 +235,8 @@ export async function requestChange(options: AskOptions, execute = command, prop
                 throw new AgentError("E_STALE_REVISION", "Project changed during initial verification");
             }
             const context = scopedContext(validated.result, prior.result.api, before.api_sha256, oldSpeed);
-            const proposed = await propose({ ...request, context });
+            wiki = await consult?.();
+            const proposed = await propose({ ...request, context: wiki ? { ...context, wiki:wiki.context } : context });
             record = { ...record, status: "proposed", provider: providerRecord(proposed.evidence), before };
             const choice = parseChange(proposed.change);
             if (choice.operation === "reject") {
@@ -253,9 +259,14 @@ export async function requestChange(options: AskOptions, execute = command, prop
             record.candidate = preview;
         }
         if (planned.diff) record.diff = planned.diff;
+        if (wiki) {
+            const notes = [wiki.context.notes,wiki.context.related].flatMap(value => Array.isArray(value) ? value : []);
+            record.wiki = { digest:wiki.context.digest, supplied:notes.filter(object).map(note => note.id) };
+        }
         record = { ...record, status: "ready", plan_sha256: planned.sha256,
             candidate_profile_sha256: planned.candidateSha256, candidate_lock_sha256: planned.lockSha256 };
         await atomicRecord(journal, record);
+        await wiki?.recheck();
         signal.throwIfAborted();
         pending = planned;
         // The native transaction reports its committed revision before user cancellation is handled.
