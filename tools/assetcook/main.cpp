@@ -16,7 +16,7 @@ std::string utf8(std::wstring_view argument)
 
 [[noreturn]] void argument_error()
 {
-    throw ValidationError("E_ARGUMENT", "", "Use assetcook cook --project DIR --source FILE [--id UUID] [--variants FILE] [--style pbr|toon] [--target PROFILE], or assetcook roundtrip --project DIR --scene FILE");
+    throw ValidationError("E_ARGUMENT", "", "Use assetcook cook --project DIR --source FILE [--id UUID|--initial-id UUID] [--variants FILE] [--style pbr|toon] [--target PROFILE], list --project DIR or roundtrip --project DIR --scene FILE");
 }
 
 Json run(int argc, wchar_t** argv)
@@ -38,6 +38,7 @@ Json run(int argc, wchar_t** argv)
     };
     const auto project = take(L"--project");
     if (project.empty()) argument_error();
+    if (command == L"list" && options.empty()) return maha::assets::list_cooked_assets(project);
     if (command == L"roundtrip") {
         const auto scene = take(L"--scene");
         if (scene.empty() || !options.empty()) argument_error();
@@ -50,6 +51,8 @@ Json run(int argc, wchar_t** argv)
     request.variants = take(L"--variants");
     const auto id = take(L"--id");
     if (!id.empty()) request.asset_id = utf8(id);
+    const auto initial = take(L"--initial-id");
+    if (!initial.empty()) request.initial_asset_id = utf8(initial);
     request.style = utf8(take(L"--style", L"pbr"));
     request.target = utf8(take(L"--target", L"windows-x64"));
     if (request.source.empty() || !options.empty()) argument_error();
