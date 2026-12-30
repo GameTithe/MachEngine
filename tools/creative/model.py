@@ -10,6 +10,11 @@ import subprocess
 import sys
 import time
 
+if __package__:
+    from . import model_character
+else:
+    import model_character
+
 
 SHAPES = {
     "sword": "weapon", "axe": "weapon", "spear": "weapon", "staff": "weapon", "shield": "weapon",
@@ -156,36 +161,39 @@ def _can_rebuild(report):
 
 def _review_mesh(category, output, progress):
     from quality import inspect_model
-    from quality_glb import MAX_BYTES, preflight
 
     job = output / "pixal"
     progress("Pixal3D · 6방향 렌더 및 형상·텍스처·리그 검수")
     with redirect_stdout(_SlotMessages(progress)):
         report = inspect_model(job / "model.glb", category, workdir=job, blender=None, rig=category == "character")
     _save(job / "quality.json", report)
-    if _can_rebuild(report):
-        raw = json.loads((job / "build.json").read_bytes())["source"]
-        if not re.fullmatch(r"[a-f0-9]{64}[/\\]source\.glb", raw):
-            raise ValueError("원본 메시 경로를 확인하세요.")
-        path = (job / raw).resolve(strict=True)
-        if not path.is_relative_to(job) or path.stat().st_size > MAX_BYTES:
-            raise ValueError("원본 메시의 위치와 크기를 확인하세요.")
-        data = path.read_bytes()
-        info = preflight(data, rig=False)
-        if info["materials"] != 1 or info["textures"] != 2:
-            raise ValueError("두 개의 PBR 맵을 가진 정적 Pixal3D 원본만 복구할 수 있습니다.")
+    parts = model_character.affected(report)
+    initial_score = report["score"]
+    if parts or _can_rebuild(report):
         repair = output / "repair"
         repair.mkdir()
-        (repair / "source.glb").write_bytes(data)
+        if parts:
+            model_character.prepare(job, repair, parts)
+        else:
+            raw = json.loads((job / "build.json").read_bytes())["source"]
+            (repair / "source.glb").write_bytes(model_character.source_bytes(job, raw))
         _blender(repair, progress, rebuild=category)
+        if parts:
+            candidate = model_character.restore((job / "model.glb").read_bytes(),
+                                                (repair / "parts.glb").read_bytes(), parts)
+            (repair / "rebuilt.glb").write_bytes(candidate)
         progress("Blender · 복구한 표면과 재질 재검수")
         with redirect_stdout(_SlotMessages(progress)):
-            report = inspect_model(repair / "rebuilt.glb", category, workdir=repair, blender=None, repair=False)
+            report = inspect_model(repair / "rebuilt.glb", category, workdir=repair, blender=None,
+                                   rig=category == "character", repair=False)
         _save(repair / "quality.json", report)
     if not report["eligible"]:
         raise ValueError("Pixal3D 모델 검수 보류 · " + report["issues"][0]["problem"])
     shutil.copyfile(report["model_path"], output / "reviewed.glb")
-    return {"local_score": report["score"], "rebuilt": (output / "repair").exists()}
+    result = {"local_score": report["score"], "rebuilt": (output / "repair").exists()}
+    if parts:
+        result.update(initial_score=initial_score, recovered_parts=list(parts))
+    return result
 
 
 def _pixal(spec, output, progress):
@@ -219,15 +227,20 @@ def _pixal(spec, output, progress):
 def _blender(output, progress, *, rebuild=None):
     from local_runtime import _blender as executable, modeling_slot
 
-    script = "model_rebuild.py" if rebuild else "model_blender.py"
+    if rebuild == "character":
+        script, stage = "model_character_blender.py", "기존 전신에서 부위 복구 및 16관절 재연결"
+    elif rebuild:
+        script, stage = "model_rebuild.py", "파편화된 표면 복구 및 재질 재투영"
+    else:
+        script, stage = "model_blender.py", "형상 제작 및 원점 정렬"
     command = [executable(), "-b", "--factory-startup", "--disable-autoexec", "-t", "4",
                "--python-exit-code", "1", "-P", Path(__file__).with_name(script), "--", output]
-    if rebuild:
+    if rebuild and rebuild != "character":
         command.append(rebuild)
     notices = _SlotMessages(progress)
     with redirect_stdout(notices), modeling_slot(), (output / "blender.log").open("wb") as log:
         with redirect_stdout(notices.output):
-            progress("Blender · 파편화된 표면 복구 및 재질 재투영" if rebuild else "Blender · 형상 제작 및 원점 정렬")
+            progress(f"Blender · {stage}")
         result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                 timeout=300, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if result.returncode:

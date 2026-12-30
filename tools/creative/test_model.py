@@ -3,6 +3,7 @@ import math
 import os
 from pathlib import Path
 import struct
+import sys
 import tempfile
 import unittest
 
@@ -81,6 +82,34 @@ class ModelContract(unittest.TestCase):
                      {"issues": [{"code": "scale"}]}):
             self.assertFalse(model._can_rebuild(dict(report, **edit)))
 
+    def test_character_recovery_is_limited_to_repairable_head_and_leg_cuts(self):
+        affected = model.model_character.affected
+        lower = dict(code="detached", part="lower")
+        head = dict(code="detached", part="head")
+        report = dict(category="character", eligible=False, critical=False, issues=[lower])
+        self.assertEqual(affected(report), ("Lower", "Upper"))
+        self.assertEqual(affected(dict(report, issues=[head])), ("Head",))
+        self.assertEqual(affected(dict(report, issues=[head, lower])), ("Head", "Lower", "Upper"))
+        for edit in ({"critical": True}, {"eligible": True}, {"category": "prop"},
+                     {"issues": [dict(code="boundary", part="head")]},
+                     {"issues": [dict(lower, part="upper")]}, {"issues": [lower, dict(code="scale")]},
+                     {"issues": [head, dict(code="seam", part="lower")]}):
+            with self.subTest(edit=edit):
+                self.assertFalse(affected(dict(report, **edit)))
+        report["issues"].append(dict(code="boundary", part="head"))
+        head_stats = dict(triangles=20000, debris_faces=1000)
+        report["metrics"] = {"meshes": {"Head": head_stats}}
+        self.assertEqual(affected(report), ("Lower", "Upper"))
+        head_stats["debris_faces"] += 1
+        self.assertEqual(affected(report), ("Head", "Lower", "Upper"))
+
+    def test_recovery_does_not_follow_arbitrary_paths_from_build_json(self):
+        digest = "a" * 64
+        for raw in (None, 0, "../source.glb", digest + "/../../source.glb", digest + "/custom.glb",
+                    "//share/mesh/source.glb", "C:/" + digest + "/source.glb"):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                model.model_character.source_bytes(Path("."), raw)
+
     def test_wait_signal_filters_subprocess_noise(self):
         events = []
         notices = model._SlotMessages(events.append)
@@ -99,6 +128,51 @@ class ModelContract(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv("MACH_TEST_BLENDER") == "1", "Requires a local Blender installation")
 class RealBlender(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("MACH_TEST_PIXAL_JOB"), "Requires a rejected Pixal high job")
+    def test_rejected_humanoid_recovers_from_cache_and_accepts_motion(self):
+        if __package__:
+            from . import motion
+        else:
+            import motion
+        sys.path.insert(0, str(model.CHARACTER))
+        try:
+            from quality_glb import preflight, same_bindings
+
+            source = Path(os.environ["MACH_TEST_PIXAL_JOB"]).resolve(strict=True)
+            with tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp).resolve()
+                job = output / "pixal"
+                job.mkdir()
+                config = (source / "build.json").read_bytes()
+                build = json.loads(config)
+                original = (source / "model.glb").read_bytes()
+                (job / "build.json").write_bytes(config)
+                (job / "model.glb").write_bytes(original)
+                for relative in (build["source"], build["pieces"]["upper"]):
+                    data = model.model_character.source_bytes(source, relative)
+                    (job / relative).parent.mkdir(exist_ok=True)
+                    (job / relative).write_bytes(data)
+                report = model._review_mesh("character", output, lambda _: None)
+                self.assertTrue(report["rebuilt"])
+                self.assertLess(report["initial_score"], 80)
+                self.assertGreaterEqual(report["local_score"], 80)
+                self.assertEqual(original, (job / "model.glb").read_bytes())
+                for folder, expected in ((job, False), (output / "repair", True)):
+                    quality = json.loads((folder / "quality.json").read_bytes())
+                    self.assertEqual(quality["eligible"], expected)
+                    self.assertEqual(len(quality["renders"]), 6)
+                candidate = output / "reviewed.glb"
+                self.assertTrue(same_bindings(original, candidate.read_bytes()))
+                animated = output / "animated"
+                animated.mkdir()
+                stats = motion.generate({"_source": candidate}, animated, progress=lambda _: None)
+                self.assertEqual(set(stats["clips"]), set(motion.CLIPS))
+                final = preflight((animated / "model.glb").read_bytes(), rig=True)
+                self.assertEqual(len(final["joints"]), 16)
+                self.assertLessEqual(final["triangles"], 60000)
+        finally:
+            sys.path.pop(0)
+
     def test_all_shapes_are_scaled_color_meshes_with_correct_origin(self):
         for index, (shape, category) in enumerate(model.SHAPES.items()):
             with self.subTest(shape=shape), tempfile.TemporaryDirectory() as tmp:

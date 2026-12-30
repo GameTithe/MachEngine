@@ -84,7 +84,7 @@ class Planner(unittest.TestCase):
             digest = hashlib.sha256(model.read_bytes()).hexdigest()
             info = {"source": "model.glb", "source_sha256": digest}
             dest = root.parent / "snapshot.glb"
-            for path in (str(outside), "../other.glb", str(model)):
+            for path in (str(outside), "../other.glb", str(model), "model.glb:other.glb"):
                 with self.assertRaises(ValueError):
                     worker.safe_source(root, dict(info, source=path), dest)
             self.assertFalse(dest.exists())
@@ -113,6 +113,10 @@ class NativeAssets(unittest.TestCase):
             first = batch(1)
             shape = plan.validate(dict(BASE, weapon=SWORD))["weapon"]
             output, _ = first.run("model", shape)
+            renamed = dict(reversed(list(shape.items())))
+            renamed["prompt"] = "Same design on the opposite side"
+            self.assertEqual(first.run("model", renamed)[0], output)
+            self.assertEqual(len(first.steps), 1)
             source = output / "model.glb"
             owner = first.register(source)
             record = project / ".maha/assets/records" / (owner + ".json")

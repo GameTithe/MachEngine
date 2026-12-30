@@ -40,9 +40,10 @@ def progress(output, text):
 
 def safe_source(project, info, target):
     value = Path(info["source"])
-    path = (project / value).resolve(strict=True)
-    plan.check(not value.anchor and ".." not in value.parts and path.is_relative_to(project)
-               and path.suffix.lower() == ".glb" and path.is_file() and 20 <= path.stat().st_size <= 128 * 1024**2,
+    plan.check(not value.anchor and ".." not in value.parts and ":" not in str(value)
+               and value.suffix.lower() == ".glb", "프로젝트에 등록된 16관절 GLB를 선택하세요.")
+    path = project / value
+    plan.check(path.resolve(strict=True) == path and path.is_file() and 20 <= path.stat().st_size <= 128 * 1024**2,
                "프로젝트에 등록된 16관절 GLB를 선택하세요.")
     data = path.read_bytes()
     plan.check(hashlib.sha256(data).hexdigest() == info["source_sha256"], "원본 캐릭터가 바뀌었습니다. 다시 가져오세요.")
@@ -94,7 +95,11 @@ class Production:
         self.registry = None
 
     def run(self, name, spec):
-        key = (name, encode(spec))
+        # Local geometry is determined by the numeric design, even for differently named instances.
+        params = spec
+        if name == "model" and spec.get("method") in ("blender", "kit"):
+            params = {k: v for k, v in spec.items() if k != "prompt"}
+        key = (name, json.dumps(params, sort_keys=True, allow_nan=False))
         if key in self.cache:
             return self.cache[key]
         output = self.folder / f"{len(self.steps)+1:02d}-{name}"
