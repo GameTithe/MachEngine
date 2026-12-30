@@ -178,7 +178,8 @@ Json preview_project(const fs::path& preset_file, const modules::Catalog& catalo
 }
 
 Json create_project(const fs::path& project_directory, const fs::path& preset_file, const modules::Catalog& catalog,
-                    const Json& overrides, const std::function<void()>& before_publish)
+                    const Json& overrides, const std::function<void()>& before_publish,
+                    const std::function<void(const fs::path&)>& prepare_staging)
 {
     if (project_directory.empty()) {
         throw ValidationError("E_PROJECT_CREATE", "project", "Project directory is required");
@@ -203,8 +204,9 @@ Json create_project(const fs::path& project_directory, const fs::path& preset_fi
     staging.write(manifest);
     const auto seeded = modules::is_action_profile(preset.at("id").get_ref<const std::string&>());
     if (seeded) seed_action_project(staging.path(), manifest);
+    if (prepare_staging) prepare_staging(staging.path());
     if (before_publish) before_publish();
-    staging.publish(destination, existing_empty, seeded);
+    staging.publish(destination, existing_empty, seeded || prepare_staging);
     return manifest;
 }
 

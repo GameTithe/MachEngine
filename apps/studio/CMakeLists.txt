@@ -50,6 +50,7 @@ target_compile_options(MachStudio PRIVATE /utf-8)
 target_compile_definitions(MachStudio PRIVATE UNICODE _UNICODE)
 target_link_libraries(MachStudio PRIVATE studio_editor shell32 dwmapi)
 set_target_properties(MachStudio PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/$<CONFIG>")
+include("${CMAKE_CURRENT_SOURCE_DIR}/game_version.cmake")
 if(TARGET assetcook)
     add_custom_command(TARGET MachStudio POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:assetcook>"
