@@ -1189,6 +1189,139 @@ void Editor::script_panel()
     }
 }
 
+namespace {
+constexpr std::pair<std::string_view, const char*> effort_levels[] = {
+    {"none","없음"}, {"minimal","최소"}, {"low","낮음"}, {"medium","중간"}, {"high","높음"},
+    {"xhigh","매우 높음"}, {"max","최대"}, {"ultra","울트라"}, {"persistent","지속"}
+};
+}
+
+void Editor::load_models()
+{
+    default_model_ = utf8(environment(L"MAHA_CODEX_MODEL"));
+    if (default_model_.empty()) default_model_ = "gpt-6-luna";
+    auto home = fs::path(environment(L"CODEX_HOME"));
+    if (home.empty()) home = fs::path(environment(L"USERPROFILE")) / ".codex";
+    std::ifstream file(home / "models_cache.json", std::ios::binary);
+    if (file) {
+        const auto cache = Json::parse(file, nullptr, false);
+        if (cache.contains("models") && cache["models"].is_array()) {
+            for (const auto& model : cache["models"]) {
+                if (!model.contains("slug") || !model["slug"].is_string() ||
+                    (model.contains("visibility") && model["visibility"] != "list")) continue;
+                const std::string id = model["slug"];
+                if (!valid_model_id(id)) continue;
+                ModelOption item{id, id};
+                if (model.contains("display_name") && model["display_name"].is_string())
+                    item.name = model["display_name"];
+                if (model.contains("supported_reasoning_levels") && model["supported_reasoning_levels"].is_array()) {
+                    for (const auto& level : model["supported_reasoning_levels"])
+                        if (level.contains("effort") && level["effort"].is_string())
+                            item.efforts.push_back(level["effort"].get<std::string>());
+                }
+                model_options_.push_back(std::move(item));
+            }
+        }
+    }
+    if (model_options_.empty()) {
+        for (const auto& [id, name] : {std::pair{"gpt-6.3-astra","GPT-6.3-Astra"}, {"gpt-6.2-sol","GPT-6.2-Sol"},
+                                     {"gpt-6.1-terra","GPT-6.1 Terra"}, {"gpt-6-luna","GPT-6-Luna"}})
+            model_options_.push_back({id, name, {"low","medium","high","xhigh"}});
+    }
+}
+
+const Editor::ModelOption* Editor::selected_model() const
+{
+    const auto& id = assistant_model_.empty() ? default_model_ : assistant_model_;
+    const auto it = std::ranges::find(model_options_, id, &ModelOption::id);
+    return it == model_options_.end() ? nullptr : &*it;
+}
+
+bool Editor::supports_effort(std::string_view effort) const
+{
+    if (!std::ranges::any_of(effort_levels, [&](auto level) { return level.first == effort; })) return false;
+    const auto* selected = selected_model();
+    return !selected || std::ranges::find(selected->efforts, effort) != selected->efforts.end();
+}
+
+void Editor::model_picker(bool enabled)
+{
+    const auto s = theme_.scale;
+    const auto* selected = selected_model();
+    const auto& current = assistant_model_.empty() ? default_model_ : assistant_model_;
+    const auto& label = selected ? selected->name : current;
+    const auto width = available();
+    const bool stacked = width < 252*s;
+    const float model_width = stacked ? width : width - 100*s - ImGui::GetStyle().ItemSpacing.x;
+    tint(muted, "AI 모델");
+    if (!stacked) {
+        ImGui::SameLine(0,0);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + available() - 100*s);
+        tint(muted, "추론 강도");
+    }
+    ImGui::SetNextItemWidth(std::max(50*s,model_width));
+    ImGui::SetNextWindowSizeConstraints({std::max(230*s,model_width),0},{FLT_MAX,320*s});
+    const bool open = ImGui::BeginCombo("##assistant-model", label.c_str());
+    if (open) {
+        if (ImGui::IsWindowAppearing()) {
+            model_search_.clear();
+            ImGui::SetKeyboardFocusHere();
+        }
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##model-search","모델 검색 또는 ID 입력",&model_search_);
+        record("assistant.model.search","모델 검색",enabled,{},model_search_,"text");
+        ImGui::Separator();
+        const auto query = lower(model_search_);
+        auto option = [&](const std::string& id, const std::string& name) {
+            const bool chosen = assistant_model_ == id;
+            ImGui::PushID(id.c_str());
+            if (ImGui::MenuItem(name.c_str(), nullptr, chosen)) {
+                assistant_model_ = id;
+                if (!supports_effort(assistant_effort_)) assistant_effort_.clear();
+                save_model();
+                touch();
+            }
+            record(id.empty() ? "assistant.default_model" : "assistant.model." + id,name,enabled,{},chosen,"option");
+            ImGui::PopID();
+        };
+        if (query.empty()) option("", "기본값 · " + default_model_);
+        bool found = false;
+        for (const auto& item : model_options_) {
+            if (!lower(item.name).contains(query) && !lower(item.id).contains(query)) continue;
+            option(item.id,item.name);
+            found = true;
+        }
+        if (!found) {
+            if (valid_model_id(model_search_)) option(model_search_, "직접 사용 · " + model_search_);
+            else tint(muted, "일치하는 모델이 없습니다.");
+        }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",current.c_str());
+    record("assistant.model","AI 모델",enabled,{},assistant_model_,"combo");
+    if (stacked) tint(muted, "추론 강도");
+    else ImGui::SameLine();
+    const char* preview = "기본값";
+    for (const auto& [id, name] : effort_levels) if (id == assistant_effort_) preview = name;
+    ImGui::SetNextItemWidth(stacked ? width : 100*s);
+    ImGui::SetNextWindowSizeConstraints({140*s,0},{FLT_MAX,320*s});
+    if (ImGui::BeginCombo("##assistant-effort",preview)) {
+        const auto option = [&](std::string_view id, const char* name) {
+            const bool chosen = assistant_effort_ == id;
+            if (ImGui::MenuItem(name, nullptr, chosen)) {
+                assistant_effort_ = id;
+                save_model();
+                touch();
+            }
+            record("assistant.effort." + std::string(id.empty() ? "default" : id),name,enabled,{},chosen,"option");
+        };
+        option("", "기본값");
+        for (const auto& [id, name] : effort_levels) if (supports_effort(id)) option(id,name);
+        ImGui::EndCombo();
+    }
+    record("assistant.effort","추론 강도",enabled,{},assistant_effort_,"combo");
+}
+
 void Editor::assistant()
 {
     const auto s = theme_.scale;
@@ -1203,30 +1336,13 @@ void Editor::assistant()
     strong(theme_, "Codex");
     ImGui::SameLine();
     tint(muted, e ? "  /   " + entity_name(*e) : "  /   현재 장면");
-    static const auto model_hint = [] {
-        auto env = utf8(environment(L"MAHA_CODEX_MODEL"));
-        return "기본값 · " + (env.empty() ? std::string("gpt-6-luna") : env);
-    }();
     ImGui::BeginDisabled(running || busy());
-    ImGui::AlignTextToFramePadding();
-    tint(muted, "AI 모델");
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(std::max(70*s,available() - 74*s));
-    ImGui::InputTextWithHint("##assistant-model",model_hint.c_str(),&assistant_model_);
-    if (ImGui::IsItemDeactivatedAfterEdit()) save_model();
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("계정에서 사용 가능한 Codex 모델 ID를 입력하세요. 빈칸은 환경 설정을 따릅니다.");
-    record("assistant.model","AI 모델",!running && !busy(),{},assistant_model_,"text");
-    ImGui::SameLine();
-    if (button("assistant.default_model","기본값",Glyph::none,!running && !busy() && !assistant_model_.empty(),{},false,64)) {
-        assistant_model_.clear();
-        save_model();
-    }
+    model_picker(!running && !busy());
     if (ImGui::Checkbox("원화·맞춤 효과에 추가 ChatGPT 사용", &allow_art_)) touch();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pixal3D 원화나 맞춤 그래프가 필요할 때 설명을 ChatGPT로 보내며 구독 사용량이 차감됩니다.\n원화와 4면도 생성 후 칸이 겹치면 4면도만 한 번 더 요청합니다.\n기본 모델과 동작, 이펙트는 명령 해석 후 로컬에서 제작합니다.");
     record("assistant.allow_art","추가 ChatGPT 사용",!running && !busy(),{},allow_art_,"checkbox");
     ImGui::EndDisabled();
-    if (!valid_model()) ImGui::TextWrapped("모델 ID는 영문이나 숫자로 시작하며 영문, 숫자, 점, - 및 _만 96자까지 사용할 수 있어요.");
-    else if (model_save_failed_) ImGui::TextWrapped("모델 설정을 저장할 수 없어 이번 실행에만 적용합니다.");
+    if (model_save_failed_) ImGui::TextWrapped("모델과 추론 설정을 저장할 수 없어 이번 실행에만 적용합니다.");
     const auto remaining = ImGui::GetContentRegionAvail().y;
     const auto top_height = std::max(45*s,remaining - 117*s);
     ImGui::BeginChild("chat",{0,top_height});

@@ -83,7 +83,18 @@ void test(bool extension)
             {"disabled_reason", "3인칭만 지원합니다."}};
         modules::validate_document(manifest, modules::DocumentKind::module);
     }
-    Editor editor(window, root, {}, id, theme, renderer, compositor, std::move(catalog));
+    const auto preferences = root.parent_path() / ("prefs-" + id);
+    fs::create_directory(preferences);
+    const auto model_path = preferences / "assistant-model.txt";
+    std::ofstream(model_path) << "example-test-model";
+    std::ofstream(preferences / "models_cache.json") << R"({"models":[
+        {"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list",
+         "supported_reasoning_levels":[{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"}]},
+        {"slug":"gpt-6-luna","display_name":"GPT-6-Luna","visibility":"list",
+         "supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"}]},
+        {"slug":"secret","visibility":"hide"}]})";
+    SetEnvironmentVariableW(L"CODEX_HOME", preferences.c_str());
+    Editor editor(window, root, {}, id, theme, renderer, compositor, std::move(catalog), model_path);
     auto frame = [&](const char* capture = nullptr) {
         editor.update(false);
         ImGui_ImplDX12_NewFrame();
@@ -170,6 +181,26 @@ void test(bool extension)
         frame();
     }
     for (int i = 0; i < 5; ++i) frame();
+    check(control("assistant.model").at("value") == "example-test-model", "Legacy model preference lost");
+    click("assistant.model");
+    frame("models.png");
+    io.AddInputCharactersUTF8("astra");
+    frame();
+    frame();
+    click("assistant.model.gpt-6.3-astra");
+    click("assistant.effort");
+    frame("effort.png");
+    click("assistant.effort.high");
+    check(control("assistant.effort").at("value") == "high", "Effort selection lost");
+    check(control("assistant.model").at("value") == "gpt-6.3-astra", "Model changed with effort");
+    std::ifstream preferences_file(model_path);
+    std::string saved_model, saved_effort;
+    preferences_file >> saved_model >> saved_effort;
+    preferences_file.close();
+    check(saved_model == "gpt-6.3-astra" && saved_effort == "high", "Model or effort not persisted");
+    click("assistant.model");
+    click("assistant.model.gpt-6-luna");
+    check(control("assistant.effort").at("value") == "", "Unavailable effort survived a model change");
     const auto rect = control("scene.viewport").at("bounds");
     const auto previous_tool = control("scene.viewport").at("value");
     io.AddMousePosEvent(rect[0].get<float>() + rect[2].get<float>() * 0.5f,

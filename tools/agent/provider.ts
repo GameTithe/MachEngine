@@ -30,11 +30,15 @@ type ActionChoice = { operation: "configure_action"; preset: string | null; dama
     | { operation: "reject"; preset: null; damage: null };
 type TokenUsage = { input_tokens: number; output_tokens: number };
 type TurnEvidence = { thread_id?: string; usage?: Partial<TokenUsage> };
+export const reasoningEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"] as const;
+export type ReasoningEffort = typeof reasoningEfforts[number];
+
 type ProviderAttempt = TurnEvidence & {
     provider: "codex";
     auth: "chatgpt";
     task_id: string;
     model: string;
+    reasoning_effort?: ReasoningEffort;
     attempts: number;
     elapsed_ms: number;
 };
@@ -42,6 +46,7 @@ export type ProviderEvidence = ProviderAttempt & { thread_id: string; usage: Tok
 
 type Request = {
     model?: string;
+    effort?: ReasoningEffort;
     taskId: string;
     prompt: string;
     context: unknown;
@@ -194,6 +199,7 @@ export async function propose<T>(request: Request, invoke: CodexInvoker, schema:
     let cwd: string | undefined;
     const trace = (): ProviderAttempt => ({
         provider: "codex", auth: "chatgpt", task_id: request.taskId, model,
+        ...(request.effort ? { reasoning_effort: request.effort } : {}),
         attempts, elapsed_ms: Math.round(performance.now() - started), ...turn,
     });
     try {
@@ -214,6 +220,7 @@ export async function propose<T>(request: Request, invoke: CodexInvoker, schema:
         const execution = await invoke([
             "exec", "--ignore-user-config", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check",
             "--json", "--model", model, "--disable", "shell_tool", "--disable", "view_image",
+            ...(request.effort ? ["-c", `model_reasoning_effort=${JSON.stringify(request.effort)}`] : []),
             "-c", 'approval_policy="never"', "-c", 'forced_login_method="chatgpt"', "-c", 'web_search="disabled"',
             "--output-schema", schemaFile, "--output-last-message", proposalFile, "-",
         ], { cwd, signal, input });

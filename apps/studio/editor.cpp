@@ -248,41 +248,39 @@ struct Editor::ReloadGate {
     }
 };
 
-namespace {
-const fs::path assistant_model_path = fs::u8path(MAHA_SOURCE_ROOT) / "out" / "studio" / "assistant-model.txt";
-}
-
-bool Editor::valid_model() const
+bool Editor::valid_model_id(std::string_view id)
 {
     auto alnum = [](char c) {
         return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
     };
-    return assistant_model_.empty() || (assistant_model_.size() <= 96 && alnum(assistant_model_.front()) &&
-        std::ranges::all_of(assistant_model_, [=](char c) { return alnum(c) || c == '-' || c == '_' || c == '.'; }));
+    return !id.empty() && id.size() <= 96 && alnum(id.front()) &&
+        std::ranges::all_of(id, [=](char c) { return alnum(c) || c == '-' || c == '_' || c == '.'; });
 }
 
 void Editor::save_model()
 {
     if (!valid_model()) return;
     std::error_code ec;
-    fs::create_directories(assistant_model_path.parent_path(),ec);
-    std::ofstream out(assistant_model_path);
-    out << assistant_model_;
+    fs::create_directories(assistant_model_path_.parent_path(),ec);
+    std::ofstream out(assistant_model_path_);
+    out << assistant_model_ << '\n' << assistant_effort_;
     out.close();
     model_save_failed_ = !out;
 }
 
 Editor::Editor(void* window, fs::path workspace, fs::path project, std::string pipe, Theme& theme,
-    render::Dx12Renderer& renderer, Compositor& compositor, modules::Catalog catalog)
+    render::Dx12Renderer& renderer, Compositor& compositor, modules::Catalog catalog, fs::path model_path)
     : window_(window), workspace_(std::move(workspace)), pipe_id_(std::move(pipe)), theme_(theme),
       renderer_(renderer), compositor_(compositor), catalog_(std::move(catalog)),
-      bridge_(pipe_id_), context_id_(kernel::Uuid::generate().str())
+      bridge_(pipe_id_), context_id_(kernel::Uuid::generate().str()), assistant_model_path_(std::move(model_path))
 {
-    std::ifstream model_file(assistant_model_path);
+    load_models();
+    std::ifstream model_file(assistant_model_path_);
     char stored[97]{};
     if (model_file.getline(stored, sizeof(stored))) {
         assistant_model_ = stored;
         if (!valid_model()) assistant_model_.clear();
+        else if (model_file.getline(stored, sizeof(stored)) && supports_effort(stored)) assistant_effort_ = stored;
     }
     document_.saved = commands::inspect_project({}, catalog_);
     scan_projects();
@@ -1029,7 +1027,7 @@ void Editor::poll_assistant()
     provider_ = nullptr;
     ask_stop_ = {};
     assistant_ = std::async(std::launch::async, commands::ask_studio,
-        pipe_id_, last_prompt_, revision(), context(), ask_stop_.get_token(), assistant_model_);
+        pipe_id_, last_prompt_, revision(), context(), ask_stop_.get_token(), assistant_model_, assistant_effort_);
 }
 
 void Editor::update(bool minimized)

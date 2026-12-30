@@ -38,7 +38,8 @@ struct Theme {
 class Editor {
 public:
     Editor(void* window, fs::path workspace, fs::path project, std::string pipe, Theme& theme,
-           render::Dx12Renderer& renderer, Compositor& compositor, modules::Catalog catalog);
+           render::Dx12Renderer& renderer, Compositor& compositor, modules::Catalog catalog,
+           fs::path model_path = fs::u8path(MAHA_SOURCE_ROOT) / "out" / "studio" / "assistant-model.txt");
     ~Editor();
     void update(bool minimized);
     void reset_layout() { reset_layout_ = true; }
@@ -126,7 +127,19 @@ private:
     std::string prompt_, last_prompt_, answer_, assistant_error_;
     std::string assistant_model_, assistant_script_job_, assistant_result_job_;
     bool model_save_failed_{};
-    bool valid_model() const;
+    fs::path assistant_model_path_;
+    struct ModelOption {
+        std::string id, name;
+        std::vector<std::string> efforts;
+    };
+    std::vector<ModelOption> model_options_;
+    std::string model_search_, assistant_effort_, default_model_;
+    void load_models();
+    void model_picker(bool enabled);
+    const ModelOption* selected_model() const;
+    bool supports_effort(std::string_view effort) const;
+    static bool valid_model_id(std::string_view id);
+    bool valid_model() const { return assistant_model_.empty() || valid_model_id(assistant_model_); }
     void save_model();
     Json provider_;
     bool send_{}, allow_art_{};
