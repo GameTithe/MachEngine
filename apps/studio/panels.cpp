@@ -1344,7 +1344,9 @@ void Editor::assistant()
     ImGui::EndDisabled();
     if (model_save_failed_) ImGui::TextWrapped("모델과 추론 설정을 저장할 수 없어 이번 실행에만 적용합니다.");
     const auto remaining = ImGui::GetContentRegionAvail().y;
-    const auto top_height = std::max(45*s,remaining - 117*s);
+    const auto attachment_height = (paste_.image ? 48*s : 0) + (paste_.error.empty() ? 0 : 34*s);
+    const auto prompt_height = std::clamp(remaining - attachment_height - 94*s,42*s,68*s);
+    const auto top_height = std::max(22*s,remaining - 49*s - prompt_height - attachment_height);
     ImGui::BeginChild("chat",{0,top_height});
     if (last_prompt_.empty()) {
         ImGui::TextWrapped("모델, 동작, 이펙트와 게임 로직을 한 번에 요청하세요.");
@@ -1375,7 +1377,11 @@ void Editor::assistant()
             ImGui::PushStyleColor(ImGuiCol_Text,red);
             ImGui::TextWrapped("%s",assistant_error_.c_str());
             ImGui::PopStyleColor();
-            if (button("assistant.retry","다시 입력",Glyph::reload)) prompt_ = last_prompt_;
+            if (button("assistant.retry","다시 입력",Glyph::reload)) {
+                prompt_ = last_prompt_;
+                paste_.image = last_image_;
+                paste_.error.clear();
+            }
         }
         if (top_height < 160*s && ImGui::CollapsingHeader("보낸 요청"))
             ImGui::TextWrapped("%s",last_prompt_.c_str());
@@ -1388,12 +1394,32 @@ void Editor::assistant()
         }
     }
     ImGui::EndChild();
-    auto cursor = ImGui::GetCursorScreenPos();
-    ImGui::InputTextMultiline("##prompt",&prompt_,{-1,68*s},ImGuiInputTextFlags_AllowTabInput);
+    if (paste_.image) {
+        const auto& image = *paste_.image;
+        const auto texture = compositor_.preview().image(image.file,256);
+        const float scale = 40*s / std::max(image.width,image.height);
+        if (texture) ImGui::Image(texture,{image.width*scale,image.height*scale});
+        else ImGui::Dummy({40*s,40*s});
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("%u × %u",image.width,image.height);
+        ImGui::SameLine();
+        if (button("assistant.remove_image","제거",Glyph::cross)) {
+            paste_.image.reset();
+            paste_.error.clear();
+        }
+    }
+    if (!paste_.error.empty()) {
+        if (button("assistant.dismiss_image_error","닫기",Glyph::cross)) paste_.error.clear();
+        ImGui::SameLine();
+        tint(red,paste_.error);
+    }
+    const auto cursor = ImGui::GetCursorScreenPos();
+    paste_.input(prompt_,prompt_height);
     const bool focused = ImGui::IsItemActive();
     record("assistant.prompt","Codex 요청",true,{},{}, "multiline");
     if (prompt_.empty() && !focused)
-        ImGui::GetWindowDrawList()->AddText(cursor + ImVec2(9*s,7*s),muted,"무엇을 바꿀까요?");
+        ImGui::GetWindowDrawList()->AddText(cursor + ImVec2(9*s,7*s),muted,paste_.image ? "이미지와 함께 보낼 요청을 입력하세요" : "무엇을 바꿀까요?  ·  Ctrl+V 이미지 첨부");
     ImGui::AlignTextToFramePadding();
     tint(muted, "Ctrl + Enter");
     const auto width = ImGui::GetWindowContentRegionMax().x;
@@ -1403,7 +1429,7 @@ void Editor::assistant()
     } else if (planning) {
         if (button("assistant.cancel","취소",Glyph::cross,true,{},false,92)) ask_stop_.request_stop();
     } else {
-        const bool enabled = !busy() && !prompt_.empty() && !closing_ && valid_model();
+        const bool enabled = !busy() && !prompt_.empty() && paste_.error.empty() && !closing_ && valid_model();
         if (button("assistant.send","보내기",Glyph::arrow,enabled,{},true,92) ||
             (enabled && focused && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Enter))) send_ = true;
     }

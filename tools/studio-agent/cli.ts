@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { isAbsolute } from "node:path";
 import { reasoningEfforts } from "../agent/provider.ts";
 import { AgentError } from "../agent/protocol.ts";
 import { ask, failure } from "./assistant.ts";
@@ -22,38 +23,43 @@ async function stdin() {
 
 function options() {
     const usage = new AgentError("E_ARGUMENT",
-        "Expected --pipe ID state|commands|asset_library|screenshot|action|job|ask [--id UUID] [--revision N --context ID] [--model ID] [--effort LEVEL]");
+        "Expected --pipe ID state|commands|asset_library|screenshot|action|job|ask [--id UUID] [--revision N --context ID] [--model ID] [--effort LEVEL] [--image ABSOLUTE.png]");
     try {
         const { values, positionals } = parseArgs({
             options: { model: { type: "string" }, effort: { type: "string" },
+                image: { type: "string", multiple: true },
                 pipe: { type: "string" }, revision: { type: "string" }, context: { type: "string" }, id: { type: "string" } },
             allowPositionals: true,
         });
         const [op] = positionals;
         if (positionals.length !== 1) throw usage;
         const { pipe, revision, context, model, id } = values;
+        const image = values.image?.[0];
+        if (image !== undefined && (op !== "ask" || values.image?.length !== 1 ||
+            !isAbsolute(image) || !/\.png$/i.test(image) ||
+            (process.platform === "win32" && !/^[a-z]:[\\/]/i.test(image)))) throw usage;
         const effort = reasoningEfforts.find(level => level === values.effort);
         if (values.effort !== undefined && (op !== "ask" || !effort)) throw usage;
         if (op === "job" && !revision && !context && model === undefined) return { pipe, op, id: checkedJob({ id }) };
         if (id !== undefined || op === "job") throw usage;
         if (model !== undefined && (op !== "ask" || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(model))) throw usage;
-        if (revision === undefined && context === undefined) return { pipe, op, model, effort };
+        if (revision === undefined && context === undefined) return { pipe, op, model, effort, image };
         if (op !== "ask" || !revision || !/^\d+$/.test(revision) || !context) throw usage;
-        return { pipe, op, model, effort, expected: guard({ revision: Number(revision), context }) };
+        return { pipe, op, model, effort, image, expected: guard({ revision: Number(revision), context }) };
     } catch {
         throw usage;
     }
 }
 
 async function run() {
-    const { pipe, op, model, effort, expected, id } = options();
+    const { pipe, op, model, effort, image, expected, id } = options();
     const studio = editor(pipe ?? process.env.MAHA_STUDIO_PIPE);
     const stop = new AbortController();
     process.once("SIGINT", () => stop.abort());
     process.once("SIGTERM", () => stop.abort());
     if (op === "job" && id) return { ok: true, result: await studio({ op, id }, stop.signal) };
     if (op === "ask") {
-        return ask(studio, { prompt: (await stdin()).trim(), expected, model, effort, signal: stop.signal });
+        return ask(studio, { prompt: (await stdin()).trim(), expected, model, effort, image, signal: stop.signal });
     }
     if (op === "action" || op === "asset_library") {
         const input = op === "asset_library" && process.stdin.isTTY ? "{}" : await stdin();

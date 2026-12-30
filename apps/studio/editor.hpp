@@ -1,6 +1,7 @@
 #pragma once
 
 #include "bridge.hpp"
+#include "clipboard_image.hpp"
 #include "asset_client.hpp"
 #include "asset_ui.hpp"
 #include "compositor.hpp"
@@ -39,7 +40,8 @@ class Editor {
 public:
     Editor(void* window, fs::path workspace, fs::path project, std::string pipe, Theme& theme,
            render::Dx12Renderer& renderer, Compositor& compositor, modules::Catalog catalog,
-           fs::path model_path = fs::u8path(MAHA_SOURCE_ROOT) / "out" / "studio" / "assistant-model.txt");
+           fs::path model_path = fs::u8path(MAHA_SOURCE_ROOT) / "out" / "studio" / "assistant-model.txt",
+           Attachment (*read_image)() = clipboard_image);
     ~Editor();
     void update(bool minimized);
     void reset_layout() { reset_layout_ = true; }
@@ -124,6 +126,8 @@ private:
     unsigned frames_{};
     std::uint32_t capture_id_{};
     std::chrono::steady_clock::time_point capture_start_{}, started_{};
+    PromptPaste paste_;
+    Attachment last_image_;
     std::string prompt_, last_prompt_, answer_, assistant_error_;
     std::string assistant_model_, assistant_script_job_, assistant_result_job_;
     bool model_save_failed_{};
