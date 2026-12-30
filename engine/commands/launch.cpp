@@ -1,4 +1,5 @@
 #include "engine/commands/launch.hpp"
+#include "engine/commands/project.hpp"
 #include "engine/commands/movement_speed.hpp"
 #include "engine/modules/parameters.hpp"
 #include "engine/commands/prefab.hpp"
@@ -354,6 +355,9 @@ struct AgentFiles {
         {"E_REQUEST_REUSED", "This request ID is already in use"},
         {"E_REQUEST_ID", "Invalid AgentHost request ID"},
         {"E_STALE_REVISION", "The project changed during the AgentHost request"},
+        {"E_WIKI_STALE", "Game or design notes changed during the AgentHost request"},
+        {"E_WIKI_PRIVATE", "AI access to the game notes was disabled"},
+        {"E_WIKI_OFF", "The game Wiki was disconnected"},
         {"E_PLAN_CHANGED", "The project inputs changed after the proposal"},
         {"E_PROCESS", "A build or Player process failed during verification"},
         {"E_ACTION_SMOKE", "The candidate did not render the expected DX12 frames"},
@@ -1269,8 +1273,100 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     return provenance;
 }
 
-Json studio_wiki(const Json& request)
+Json wiki_request(const fs::path& project, const Json& saved, Json action, std::string_view event)
 {
+    const auto& revision = saved.at("revision");
+    auto proof = saved.at("verification");
+    // A live session may use a different build. Only report a receipt for the saved revision.
+    if (!proof.value("verified", false) || !proof.contains("revision") || proof.at("revision") != revision)
+        proof = nullptr;
+    auto parameters = Json::object();
+    if (saved.contains("parameters")) for (const auto& [key, field] : saved.at("parameters").items()) {
+        const auto& value = field.at("value");
+        if (value.is_boolean() || value.is_number() || key == "movement_mode" || key == "aim_mode")
+            parameters[key] = field.value("enabled", true) ? value : Json(nullptr);
+    }
+    return {{"project", path_text(project)}, {"id", saved.at("project_id")}, {"action", std::move(action)},
+        {"trigger", {{"event", std::string(event)}, {"revision", revision}, {"verification", std::move(proof)},
+                     {"parameters", std::move(parameters)}, {"projectHash", saved.at("wiki_project_sha256")}}}};
+}
+
+Json project_wiki(const fs::path& project, const modules::Catalog& catalog, Json action,
+                  std::string_view event, std::uint64_t& revision)
+{
+    const auto root = fs::absolute(project).lexically_normal();
+    const auto send = [](Json payload) {
+        auto reply = studio_wiki(std::move(payload));
+        if (!reply.at("ok").get<bool>()) {
+            const auto& error = reply.at("error");
+            throw ValidationError(error.value("code", "E_WIKI_IO"), "", error.value("message", "Project Wiki unavailable"));
+        }
+        return std::move(reply.at("result"));
+    };
+    // Revoking a grant must not depend on valid scenes, imported assets or a playable build.
+    if (action.at("op") == "status" || action.at("op") == "detach" || event == "cli") {
+        const auto manifest = Json::parse(assets::read_file(root / "project.maha.json", 32ull * 1024 * 1024));
+        if (event != "cli") {
+            try { revision = snapshot_project(root).revision; }
+            catch (const std::exception&) { /* A broken journal does not invalidate the project identity. */ }
+        }
+        auto result = send({{"project", path_text(root)}, {"id", manifest.at("project_id")},
+            {"action", event == "cli" ? Json{{"op","status"}} : action},
+            {"trigger", {{"event",std::string(event)},{"revision",revision}}}});
+        if (event != "cli" || !result.value("automatic",false)) return result;
+    }
+    auto saved = inspect_project(root, catalog);
+    if (event == "cli" && saved.at("revision") != revision)
+        throw ValidationError("E_STALE_REVISION", "", "Game changed before the Wiki update");
+    revision = saved.at("revision").get<std::uint64_t>();
+    const auto manifest = assets::read_file(root / "project.maha.json", 32ull * 1024 * 1024);
+    if (saved.at("history").at("entries").back().at("project_sha256") != modules::sha256(Json::parse(manifest).dump(2) + '\n'))
+        throw ValidationError("E_STALE_REVISION", "", "Project changed after inspection");
+    saved["wiki_project_sha256"] = modules::sha256(manifest);
+    return send(wiki_request(root, saved, std::move(action), event));
+}
+
+void record_game_change(const fs::path& project, const modules::Catalog& catalog, Json& committed)
+{
+    // Documentation errors must never invalidate an already committed game transaction.
+    try {
+        std::array<wchar_t, 32768> buffer{};
+        const auto environment = [&](const wchar_t* key) -> fs::path {
+            const auto length = GetEnvironmentVariableW(key, buffer.data(), static_cast<DWORD>(buffer.size()));
+            return length && length < buffer.size() ? fs::path(buffer.data()) : fs::path{};
+        };
+        auto home = environment(L"MAHA_WIKI_HOME");
+        if (home.empty()) home = environment(L"LOCALAPPDATA") / L"MachEngine/Studio/Wiki";
+        if (!home.is_absolute() || !fs::is_directory(home)) return;
+        auto revision = committed.at("revision").get<std::uint64_t>();
+        auto result = project_wiki(project, catalog, {{"op","sync"}}, "cli", revision);
+        if (result.value("connected", false))
+            committed["wiki"] = {{"automatic",result.at("automatic")},{"writes",result.at("writes")}};
+    } catch (const ValidationError& error) {
+        committed["wiki"] = {{"warning",error.code}};
+    } catch (...) {
+        committed["wiki"] = {{"warning","E_WIKI_IO"}};
+    }
+}
+
+Json studio_wiki(Json request)
+{
+    auto& trigger = request.at("trigger");
+    const auto& op = request.at("action").at("op");
+    if (trigger.contains("verification") && trigger.at("verification").is_object() &&
+        (op == "open" || op == "sync" || op == "manual" || op == "attach" || op == "settings")) {
+        // Assets and the source scene can change outside Studio without a new project revision.
+        auto& proof = trigger.at("verification");
+        try {
+            const auto root = fs::u8path(request.at("project").get<std::string>());
+            const auto active = snapshot_project(root);
+            std::string inputs;
+            validate_action_candidate(root, active.document, &inputs);
+            if (read_verification(root, cached_player(root), active, inputs) != proof) proof = nullptr;
+        } catch (const std::exception&) {
+            proof = nullptr;
+        }
+    }
     const auto node = fs::u8path(MAHA_NODE_COMMAND);
     const auto script = source_root / "tools" / "studio-agent" / "wiki-worker.ts";
     if (!node.is_absolute() || !fs::is_regular_file(node) || !fs::is_regular_file(script))

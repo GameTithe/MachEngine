@@ -167,7 +167,7 @@ export function loadFiles(input: string, project: string, init: boolean, warning
             { flag: "wx", mode: 0o600 });
     }
     verifyOwner(root, project);
-    return { ...info, files, total };
+    return { ...info, files, total, skipped };
 }
 
 // The owner and every directory are checked again at commit, after staging the bytes.

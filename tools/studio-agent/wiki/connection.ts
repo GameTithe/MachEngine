@@ -150,7 +150,8 @@ export function gitHead(project: string): string | undefined {
     let head = read("HEAD");
     if (head?.startsWith("ref: ")) {
         const ref = head.slice(5);
-        if (!/^refs\/heads\/[a-z0-9_.\-/]+$/i.test(ref) || ref.includes("..")) return undefined;
+        if (!/^refs\/heads\/[\p{L}\p{N}\p{M}_.\-/]+$/u.test(ref) ||
+            ref.split("/").some(p => !p || p.startsWith(".") || p.endsWith(".") || p.includes(".."))) return undefined;
         let parent = git;
         for (const part of ref.split("/").slice(0, -1)) {
             parent = join(parent, part);

@@ -120,7 +120,7 @@ function summarize(profile: RecordValue, scene: RecordValue | undefined, pin: Re
             fact(role + ".model", entity.mesh);
             fact(role + ".health", actors.find(a => a.id === entity.id)?.health);
         }
-        fact("player.has_weapon", !!weapon?.mesh);
+        if (actor) fact("player.has_weapon", !!weapon?.mesh);
         fact("player.weapon", weapon?.mesh);
         const recipes = dict(dict(dict(settings.project_sections)["studio.creative"]).data);
         const rig = dict(dict(dict(recipes.rigs)[actor?.mesh ?? ""]).recipe);

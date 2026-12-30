@@ -18,6 +18,7 @@ export class Vault {
     readonly root: string;
     readonly notes: Note[] = [];
     readonly warnings: string[];
+    readonly skipped: number;
     #project: string;
     #prefix: string;
     #total: number;
@@ -31,6 +32,7 @@ export class Vault {
         this.#prefix = source.prefix;
         this.#total = source.total;
         this.root = source.root;
+        this.skipped = source.skipped;
         this.warnings = warnings;
         for (const [id, body] of [...source.files].sort(([a], [b]) => a.localeCompare(b, "ko"))) {
             if (this.#byId.has(key(id))) throw conflict();

@@ -1,11 +1,11 @@
 import type { Evidence } from "./evidence.ts";
 import { plain } from "./evidence-notes.ts";
 
-const labels = { match: "일치", missing: "미구현", mismatch: "불일치", review: "검증 필요", engine: "엔진 기능 요청" };
+export const labels = { match: "일치", missing: "미구현", mismatch: "불일치", review: "확인 필요", engine: "엔진 기능 요청" };
 type Status = keyof typeof labels;
 type Check = { status: Status; reason: string };
 type Item = Check & { id: string; title: string; source: string; line: number; checked: boolean };
-export type AuditResult = { counts: Record<string, number>; items: Item[]; markdown: string; truncated: boolean };
+export type AuditResult = { counts: Record<string, number>; items: Item[]; markdown: string; truncated: boolean; skipped: number };
 
 function evaluate(evidence: Evidence, rule?: string): Check {
     const review = (reason: string): Check => ({ status: "review", reason });
@@ -69,18 +69,21 @@ function simpleRule(label: string) {
 }
 
 function* tasks(body: string) {
-    let fence: string | undefined, front = false, comment = "";
+    let fence: string | undefined, comment = "", list = false;
+    const lines = body.split(/\r\n?|\n/);
+    const header = lines[0].trim() === "---" ? lines.findIndex((s,i) => i > 0 && /^(?:---|\.\.\.)\s*$/.test(s)) : -1;
     let line = 0;
-    for (const raw of body.split(/\r\n?|\n/)) {
+    for (const raw of lines) {
         ++line;
         const text = raw.trim();
-        if (line === 1 && text === "---") { front = true; continue; }
-        if (front) { if (text === "---" || text === "...") front = false; continue; }
+        if (line <= header+1) continue;
         if (fence) {
             if (text.startsWith(fence) && !text.replaceAll(fence[0], "")) fence = undefined;
             continue;
         }
         if (comment) { if (text.includes(comment)) comment = ""; continue; }
+        if (/^( {4}|\t)/.test(raw) && !list) continue;
+        if (/^\S/.test(raw)) list = /^(?:[-+*]|\d+[.)])\s+/.test(raw);
         const start = /^(\x60{3,}|~{3,})/.exec(text);
         if (start) { fence = start[1]; continue; }
         if (text.lastIndexOf("<!--") > text.lastIndexOf("-->")) comment = "-->";
@@ -103,7 +106,7 @@ function source(id: string): string {
     return "[[" + (id.includes("/") ? "" : "/") + id + "]]";
 }
 
-export function audit(current: Evidence, designs: { id: string; title: string; body: string }[]): AuditResult {
+export function audit(current: Evidence, designs: { id: string; title: string; body: string }[], skipped = 0): AuditResult {
     const counts = { match: 0, missing: 0, mismatch: 0, review: 0, engine: 0 };
     const items: Item[] = [];
     let truncated = false;
@@ -120,7 +123,8 @@ export function audit(current: Evidence, designs: { id: string; title: string; b
         (Object.keys(counts) as Status[]).map(k => labels[k] + " " + counts[k] + "건").join(" · "), "",
     ];
     if (truncated) report.push("기획 항목이 많아 앞 1,000건만 집계했습니다.", "");
-    if (!items.length) report.push("연결한 기획서에 체크리스트가 없습니다.");
+    if (skipped) report.push("주의 · 링크, 큰 파일 또는 읽을 수 없는 항목 " + skipped + "개를 제외한 부분 집계입니다.", "");
+    if (!items.length) report.push("읽은 기획서에서 체크리스트를 찾지 못했습니다.");
     else {
         report.push("| 항목 | 판정 | 근거 | 기획서 |", "| --- | --- | --- | --- |");
         let budget = 54 << 10;
@@ -134,5 +138,5 @@ export function audit(current: Evidence, designs: { id: string; title: string; b
             report.push(line);
         }
     }
-    return { counts, items, markdown: report.join("\n"), truncated };
+    return { counts, items, markdown: report.join("\n"), truncated:truncated || skipped>0, skipped };
 }

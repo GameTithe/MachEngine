@@ -45,8 +45,8 @@ test("compose MCP entry point and job report cannot be used as an unguarded edit
     assert.equal(rows[2].result.structuredContent.status,"accepted");
     assert.equal(rows[3].result.isError,true); // The test server returned a different job ID.
     assert.equal(rows[4].result.isError,true);
-    assert.deepEqual(requests.map(r=>r.op),["action","job"]);
-    assert.deepEqual(requests[0],{op:"action",...guard(state),command});
+    assert.deepEqual(requests.map(r=>r.op),["state","action","job"]);
+    assert.deepEqual(requests[1],{op:"action",...guard(state),command});
 });
 
 async function pipe(t: TestContext, custom?: (socket: Socket, request: Request) => void) {
@@ -210,7 +210,38 @@ test("asset library read-only filters and guarded queue submission cross the nat
         + tool(4,"studio_action",{...guard(state),command:enqueue}));
     assert.deepEqual(rows[1].result.structuredContent,library);
     assert.equal(rows[2].result.isError,true);
-    assert.deepEqual(requests,[{op:"asset_library",...filter},{op:"action",...guard(state),command:enqueue}]);
+    assert.deepEqual(requests,[{op:"asset_library",...filter},{op:"state"},{op:"action",...guard(state),command:enqueue}]);
+});
+
+test("MCP state supplies authorized context and stops an edit if the game notes change", async t => {
+    let reads = 0;
+    const game = { ...state, project_id:randomUUID(), wiki:{share:true} };
+    const { id, requests } = await pipe(t,(socket,request) => {
+        const result = request.op === "state" ? game : {
+            project:game.project_id, revision:game.revision, notes:[{id:"기획서/검술"}], digest:String(++reads).repeat(64),
+        };
+        socket.end(JSON.stringify({ok:true,result})+"\n");
+    });
+    const {rows} = await app("mcp.ts",id,[],init("2025-11-25")+tool(2,"studio_state")+tool(3,"studio_action",action));
+    assert.match(rows[0].result.instructions,/wiki_context/);
+    assert.equal(rows[1].result.structuredContent.wiki_context.notes[0].id,"기획서/검술");
+    assert.equal(rows[2].result.isError,true);
+    assert.match(rows[2].result.content[0].text,/E_WIKI_STALE/);
+    assert.deepEqual(requests.map(r => r.op),["state","wiki","wiki"]);
+});
+
+test("MCP rejects blind edits and failed context reads on a connected shared game", async t => {
+    const game = { ...state, project_id:randomUUID(), wiki:{share:true} };
+    const { id, requests } = await pipe(t,(socket,request) => {
+        const reply = request.op === "state" ? {ok:true,result:game} :
+            {ok:false,error:{code:"E_WIKI_BUSY",message:"Try later"}};
+        socket.end(JSON.stringify(reply)+"\n");
+    });
+    const {rows} = await app("mcp.ts",id,[],init("2025-11-25")+tool(2,"studio_action",action)
+        +tool(3,"studio_state")+tool(4,"studio_action",action));
+    assert.equal(rows[2].result.structuredContent.wiki.context_error,"E_WIKI_BUSY");
+    for (const row of [rows[1],rows[3]]) assert.match(row.result.content[0].text,/E_WIKI_STALE/);
+    assert.deepEqual(requests.map(r => r.op),["state","state","wiki"]);
 });
 
 test("MCP stdio handshake, discovery, state, catalogue, PNG and guarded action interoperate", async t => {
@@ -232,7 +263,7 @@ test("MCP stdio handshake, discovery, state, catalogue, PNG and guarded action i
     assert.deepEqual(rows[5].result.structuredContent, accepted);
     assert.equal(rows[6].result.isError, true);
     assert.deepEqual(JSON.parse(rows[6].result.content[0].text), stale);
-    assert.deepEqual(requests.map(request => request.op), ["state", "commands", "screenshot", "action", "action"]);
+    assert.deepEqual(requests.map(request => request.op), ["state", "commands", "screenshot", "action", "state", "action"]);
 });
 
 test("MCP malformed, cancelled, blind and unsupported requests never reach the editor", async t => {

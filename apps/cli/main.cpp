@@ -168,6 +168,34 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
     const auto catalog_root = args.get(L"--catalog");
     const auto catalog = load_catalog(catalog_root.empty() ? fs::u8path(MAHA_SOURCE_ROOT) / "modules"
                                                            : fs::path(catalog_root));
+    if (command == L"wiki") {
+        if (!catalog_root.empty()) throw ValidationError("E_ARGUMENT", "--catalog", "Wiki uses the engine module catalog");
+        Json action;
+        if (verb == L"connect") {
+            args.check(2, {L"--project", L"--directory", L"--automatic", L"--share"});
+            const auto flag = [&](std::wstring_view option, std::wstring_view fallback) {
+                const auto value = args.get(option, fallback);
+                if (value != L"on" && value != L"off")
+                    throw ValidationError("E_ARGUMENT", utf8(option), "Expected on or off");
+                return value == L"on";
+            };
+            const auto directory = args.options.contains(L"--directory")
+                ? utf8(fs::absolute(args.required_path(L"--directory")).native()) : "";
+            action = {{"op","attach"},{"directory",directory},{"automatic",flag(L"--automatic",L"on")},
+                      {"share",flag(L"--share",L"off")}};
+        } else {
+            args.check(2, {L"--project"});
+            if (verb == L"sync") action = {{"op","manual"}};
+            else if (verb == L"status") action = {{"op","status"}};
+            else if (verb == L"disconnect") action = {{"op","detach"}};
+            else throw ValidationError("E_ARGUMENT", "wiki", "Expected connect, sync, status or disconnect");
+        }
+        std::uint64_t observed{};
+        auto result = project_wiki(args.required_path(L"--project"), catalog, std::move(action),
+                                   verb == L"connect" ? "attach" : "sync", observed);
+        revision = observed;
+        return result;
+    }
     if (command == L"project" && verb == L"inspect") {
         args.check(2, {L"--project"});
         auto result = inspect_project(args.options.contains(L"--project") ? args.required_path(L"--project") : fs::path{}, catalog);
@@ -234,6 +262,7 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         }
         auto result = reimport_asset(args.required_path(L"--project"), input);
         revision = result.at("revision");
+        if (catalog_root.empty()) record_game_change(args.required_path(L"--project"), catalog, result);
         return result;
     }
     if (command == L"project" && verb == L"validate") {
@@ -308,6 +337,7 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         auto result = ask_player(args.required_path(L"--project"), verb, request_id,
             args.options.contains(L"--software-dx12"), args.get(L"--expected-revision"));
         revision = result.at("revision");
+        record_game_change(args.required_path(L"--project"), catalog, result);
         return result;
     }
     const auto finish_plan = [&](Json plan) {
@@ -451,6 +481,9 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
                 return prepare_action_change(project, catalog, candidate, lock, next_revision, software_dx12);
             });
         revision = result.at("revision");
+        // AgentHost owns a second verification and potential rollback before reporting its final revision.
+        if (catalog_root.empty() && !request.starts_with(L"maha-ask:") && !request.starts_with(L"maha-ask-rollback:"))
+            record_game_change(project, catalog, result);
         return result;
     }
     throw ValidationError("E_UNSUPPORTED", utf8(command), "Unsupported command");

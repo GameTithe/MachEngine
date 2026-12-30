@@ -51,7 +51,7 @@ test("unambiguous Korean goals use the saved engine's resolved values, ignoring 
     assert.equal(evidence.facts["settings.movement_speed"], 5);
     assert.match(result.items[1].reason, /모듈 적용값 10/);
     assert.equal(result.items[1].status, "mismatch");
-    assert.equal(result.items[2].status, "match");
+    assert.deepEqual(result.items.slice(2,5).map(i => i.status), ["match","match","match"]);
     assert(result.items.slice(6).every(item => item.status === "review"));
     const off = await collectEvidence(f.root, { damage:null });
     assert.match(audit(off, items).items[1].reason, /비활성/);

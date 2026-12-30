@@ -37,6 +37,18 @@ export function replaceRegion(project: string, id: string, body: string | undefi
     return body.replace(original.raw, () => original.raw.includes("\r\n") ? block.replaceAll("\n", "\r\n") : block);
 }
 
+// Search snippets and implicit model context must not expose properties or hidden comments.
+// Scan the entire source before taking excerpts, including when a comment crosses a page boundary.
+export function visibleText(text: string): string {
+    let body = lf(text.replace(/^\uFEFF/,""));
+    if (body.startsWith("---\n")) {
+        const end = /^(?:---|\.\.\.)[ \t]*$/m.exec(body.slice(4));
+        if (!end) return "";
+        body = body.slice(4 + end.index + end[0].length).trimStart();
+    }
+    return body.replace(/<!--[\s\S]*?(?:-->|$)|%%[\s\S]*?(?:%%|$)/g," ");
+}
+
 export function metadata(text: string) {
     const aliases: string[] = [];
     const headings: string[] = [];

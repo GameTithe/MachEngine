@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 import { AgentError } from "../../agent/protocol.ts";
 import { conflict, key, limits, managedDir, tooLarge } from "./vault-fs.ts";
-import { mapLinks, metadata, wikiLink } from "./vault-markdown.ts";
+import { mapLinks, metadata, visibleText, wikiLink } from "./vault-markdown.ts";
 
 export type Note = { id: string; title: string; body: string; managed: boolean; hash: string; generated?: string };
 type Lookup = Map<string, string | undefined>;
@@ -122,7 +122,7 @@ export class Index {
         }
         for (const note of [...notes].sort(byId)) {
             const { aliases, headings } = metadata(note.body);
-            const body = note.body.replace(/^<!-- (?:\/?machstudio:|wiki-state ).*? -->[ \t]*$/gm, "");
+            const body = visibleText(note.body);
             const source = mapLinks(body, ({ name, alias }) => {
                 const to = names.resolve(note.id, name);
                 const targets = this.#out.get(note.id)!;
