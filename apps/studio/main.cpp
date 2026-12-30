@@ -180,7 +180,6 @@ int run(HINSTANCE instance, const Options& options)
     }
     std::wstring title;
     using Clock = std::chrono::steady_clock;
-    constexpr auto background_period = 1'000'000'000ns / 30;
     auto next_frame = Clock::time_point{};
     while (!editor.done()) {
         MSG msg{};
@@ -194,6 +193,8 @@ int run(HINSTANCE instance, const Options& options)
             editor.request_close();
         }
         if (!window.minimized && (options.hidden || GetForegroundWindow() != window.hwnd)) {
+            // On a WARP test VM the editor and the Player build compete for the same CPU.
+            const auto background_period = software && editor.busy() ? 500ms : 1'000'000'000ns / 30;
             const auto now = Clock::now();
             if (now < next_frame) {
                 const auto wait = std::chrono::ceil<std::chrono::milliseconds>(next_frame - now);
