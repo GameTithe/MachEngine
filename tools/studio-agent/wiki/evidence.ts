@@ -9,6 +9,8 @@ export type Evidence = {
     id: string; name: string; revision: number; fingerprint: string;
     projectHash: string; sceneHash?: string; lockHash?: string; action?: string;
     facts: Record<string, Scalar>;
+    resolved?: string[];
+    disabled?: string[];
     modules: { id: string; version: string; direct: boolean }[];
     entities: {
         id: string; name: string; parent?: string; mesh?: string; position?: string; hash: string;
@@ -153,7 +155,7 @@ function summarize(profile: RecordValue, scene: RecordValue | undefined, pin: Re
     return facts;
 }
 
-async function collect(root: string): Promise<Evidence> {
+async function collect(root: string, parameters?: RecordValue): Promise<Evidence> {
     const files = await evidenceFiles(root);
     const { value: profile, hash: projectHash } = (await files.json("project.maha.json", 8 << 20))!;
     const id = text(profile.project_id), name = text(profile.name);
@@ -194,16 +196,32 @@ async function collect(root: string): Promise<Evidence> {
         };
     });
     const facts = summarize(profile, scene?.value, pin?.value, entities, effects, assets);
+    const resolved: string[] = [], disabled: string[] = [];
+    // Defaults are intentionally absent from the file. Resolve from the same engine as the editor.
+    for (const k of Object.keys(parameters ?? {}).sort()) {
+        if (!/^[a-z][a-z0-9_]{0,63}$/.test(k)) continue;
+        const value = parameters![k];
+        const key = k === "damage" ? "settings.combat.rules.damage" :
+            k === "movement_speed" ? "settings.movement_speed" : "settings.module_settings." + k;
+        if (value === null) { disabled.push(key); continue; }
+        if (Object.hasOwn(facts, key)) continue;
+        if (typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value)) ||
+            (typeof value === "string" && (k === "movement_mode" || k === "aim_mode") && value.length <= 64)) {
+            facts[key] = value;
+            resolved.push(key);
+        }
+    }
     await files.finish();
-    const fingerprint = sha(JSON.stringify([projectHash, scene?.hash, lock?.hash, pin?.hash, assets.map(a => a.hash)]));
+    const fingerprint = sha(JSON.stringify([projectHash, scene?.hash, lock?.hash, pin?.hash, assets.map(a => a.hash),
+        resolved.map(key => [key, facts[key]]), disabled]));
     return {
         id, name, revision: rev, fingerprint, projectHash, sceneHash: scene?.hash, lockHash: lock?.hash, action,
-        facts, modules, entities, assets, effects
+        facts, resolved, disabled, modules, entities, assets, effects
     };
 }
 
-export async function collectEvidence(projectRoot: string): Promise<Evidence> {
-    try { return await collect(projectRoot); }
+export async function collectEvidence(projectRoot: string, parameters?: RecordValue): Promise<Evidence> {
+    try { return await collect(projectRoot, parameters); }
     catch (error) {
         if (error instanceof AgentError) throw error;
         throw new AgentError("E_WIKI_EVIDENCE", "저장된 프로젝트를 읽지 못했습니다. 프로젝트 파일, 저장 상태와 접근 권한을 확인하세요.");

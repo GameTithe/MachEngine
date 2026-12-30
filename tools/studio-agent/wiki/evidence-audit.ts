@@ -31,6 +31,7 @@ function evaluate(evidence: Evidence, rule?: string): Check {
         return { status: actual ? "match" : "missing", reason: where + " · " + plain(expected, 64) + (actual ? " 있음" : " 없음") };
     }
 
+    if (evidence.disabled?.includes(key)) return review(plain(key) + "은 현재 비활성 상태입니다.");
     if (!Object.hasOwn(evidence.facts, key)) return review(plain(key) + "의 명시적 저장값이 없습니다.");
     const actual = evidence.facts[key];
     if (typeof expected !== typeof actual || (typeof expected === "number" && !Number.isFinite(expected)))
@@ -38,8 +39,33 @@ function evaluate(evidence: Evidence, rule?: string): Check {
     const matches = actual === expected;
     return {
         status: matches ? "match" : "mismatch",
-        reason: plain(key) + " · 저장 " + plain(actual, 64) + (matches ? "" : " / 기획 " + plain(expected, 64))
+        reason: plain(key) + (evidence.resolved?.includes(key) ? " · 모듈 적용값 " : " · 저장 ") +
+            plain(actual, 64) + (matches ? "" : " / 기획 " + plain(expected, 64))
     };
+}
+
+// Only an entire, unambiguous field and value count. A sentence containing a number is not proof.
+function simpleRule(label: string) {
+    if (label.length > 128) return;
+    const pair = /^(이동 속도|카메라 거리|공격력|플레이어 체력|적 체력|카메라|렌더링)(?:\s*[:=]\s*|\s+)(.+)$/.exec(label.trim());
+    if (!pair) return;
+    const [, field, value] = pair;
+    if (field === "카메라" || field === "렌더링") {
+        const ids = field === "카메라"
+            ? new Map([["1인칭","first_person"], ["3인칭","third_person"], ["탑다운","top_down"]])
+            : new Map([["툰","toon"], ["PBR","pbr"]]);
+        const name = ids.get(value);
+        if (!name) return;
+        return field === "카메라" ? `bindings.camera.primary = "maha.camera.${name}"` :
+            `bindings.render.style = "maha.render.${name}"`;
+    }
+    const numeric = /^(\d{1,8}(?:\.\d{1,6})?)\s*(m\/s|m)?$/.exec(value);
+    if (!numeric) return;
+    const unit = field === "이동 속도" ? "m/s" : field === "카메라 거리" ? "m" : undefined;
+    if (numeric[2] !== unit) return;
+    const key = { "이동 속도":"settings.movement_speed", "카메라 거리":"settings.module_settings.camera_distance",
+        "공격력":"settings.combat.rules.damage", "플레이어 체력":"player.health", "적 체력":"enemy.health" }[field];
+    if (key) return key + " = " + Number(numeric[1]);
 }
 
 function* tasks(body: string) {
@@ -65,7 +91,7 @@ function* tasks(body: string) {
         const marker = payload.indexOf("<!--");
         const title = marker < 0 ? payload : payload.slice(0, marker);
         const tag = marker < 0 ? "" : payload.slice(marker);
-        const rule = tag.length <= 1024 && !tag.slice(4).includes("<!--") ?
+        const rule = !tag ? simpleRule(title) : tag.length <= 1024 && !tag.slice(4).includes("<!--") ?
             /^<!--\s*mach:(.*)-->$/.exec(tag)?.[1].trim() : undefined;
         yield { line, title: plain(title, 120) || "제목 없는 항목", checked: check[1] !== " ", rule };
     }

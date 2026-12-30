@@ -57,8 +57,16 @@ void Editor::wiki_queue(Json action, std::string_view event, std::shared_ptr<Que
     auto proof = saved.at("verification");
     // A live session can be on a later frame or a different build. Use only the committed receipt.
     if (!proof.value("verified", false) || proof.value("revision", ~std::uint64_t{}) != revision()) proof = nullptr;
+    // Inspect the committed module configuration. The property editor may already contain a later draft.
+    auto parameters = Json::object();
+    for (const auto& [key, field] : saved.at("parameters").items()) {
+        const auto& value = field.at("value");
+        if (value.is_boolean() || value.is_number() || key == "movement_mode" || key == "aim_mode")
+            parameters[key] = field.at("enabled") == true ? value : Json(nullptr);
+    }
     Json input{{"project", utf8(document_.root)}, {"id", saved.at("project_id")}, {"action", std::move(action)},
         {"trigger", {{"event", std::string(event)}, {"revision", revision()}, {"verification", std::move(proof)},
+                     {"parameters", std::move(parameters)},
                      {"projectHash", saved.at("wiki_project_sha256")}}}};
     wiki_tasks_.push_back({std::move(input), std::move(query), wiki_session_});
 }

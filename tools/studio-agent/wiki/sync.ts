@@ -23,7 +23,9 @@ type Snapshot = {
     version: number; id: string; root: string; current: Evidence; commit?: string;
     receipt: string; design: string; status: RecordValue; last: string;
 };
-export type Trigger = { event: string; revision: number; verification?: RecordValue; projectHash?: string };
+export type Trigger = {
+    event: string; revision: number; verification?: RecordValue; projectHash?: string; parameters?: RecordValue;
+};
 
 function clean(text: string, max = 160) {
     return text.replace(/[\u0000-\u001f<>\[\]{}|!#`\\]/g, " ").slice(0, max);
@@ -96,7 +98,7 @@ function dashboard(current: Evidence, vault: Vault, result: AuditResult, commit:
 }
 
 export async function synchronize(vault: Vault, store: string, b: Binding, trigger: Trigger) {
-    const current = await collectEvidence(b.project);
+    const current = await collectEvidence(b.project, trigger.parameters);
     validateEvidence(b, current, trigger);
     const prev = cached(store, b);
     const designs = vault.notes.filter(n => !n.managed);

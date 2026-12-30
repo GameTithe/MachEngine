@@ -73,7 +73,7 @@ async function query(vault: Vault, b: Binding, trigger: Trigger, q: RecordValue)
         }
         case "audit":
         case "context": {
-            const current = await collectEvidence(b.project);
+            const current = await collectEvidence(b.project, trigger.parameters);
             validateEvidence(b, current, trigger);
             const report = audit(current, vault.notes.filter(note => !note.managed));
             const offset = Number(q.offset ?? 0);

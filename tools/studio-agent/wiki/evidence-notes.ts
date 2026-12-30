@@ -53,7 +53,9 @@ function list(values: string[], max = 40, budget = 12 << 10) {
 
 function summary(current: Evidence, show: RegExp) {
     const lines = Object.entries(current.facts).filter(([k]) => show.test(k))
-        .map(([key, v]) => "| " + (labels[key] ?? "설정") + " | " + code(v) + " | " + code(key) + " |");
+        .map(([key, v]) => "| " + (labels[key] ?? "설정") + " | " + code(v) +
+            (current.resolved?.includes(key) ? " (모듈 적용값)" : current.disabled?.includes(key) ? " (비활성)" : "") +
+            " | " + code(key) + " |");
     if (!lines.length) return "저장한 항목 없음";
     return ["| 항목 | 저장값 | 대조 키 |", "| --- | --- | --- |", list(lines)].join("\n");
 }

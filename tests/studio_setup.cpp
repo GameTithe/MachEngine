@@ -94,6 +94,7 @@ void test(bool extension)
          "supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"}]},
         {"slug":"secret","visibility":"hide"}]})";
     SetEnvironmentVariableW(L"CODEX_HOME", preferences.c_str());
+    SetEnvironmentVariableW(L"MAHA_WIKI_HOME", (preferences / "Wiki").c_str());
     static fs::path attachment;
     static bool paste_text = false;
     auto read_image = []() -> Attachment {
@@ -197,12 +198,22 @@ void test(bool extension)
     io.AddInputCharactersUTF8("Arena");
     frame();
     frame();
+    check(control("project.wiki").at("value") && control("wiki.new").at("value") &&
+          control("wiki.automatic").at("value") && control("wiki.share").at("value"), "New Wiki defaults missing");
+    frame("wiki-local.png");
     click("project.create");
     const auto startup_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while (!editor.title().starts_with(L"Arena")) {
         check(std::chrono::steady_clock::now() < startup_deadline, "Startup creation did not open Arena");
         frame();
     }
+    check(fs::exists(root / "Arena" / "engine.maha.json"), "Studio project does not pin an engine");
+#ifdef MAHA_STUDIO_WIKI_AVAILABLE
+    while (!fs::exists(root / "Arena" / "Wiki" / "MachStudio" / L"프로젝트 지도.md")) {
+        check(std::chrono::steady_clock::now() < startup_deadline, "New local Wiki was not created");
+        frame();
+    }
+#endif
     for (int i = 0; i < 5; ++i) frame();
     check(control("assistant.model").at("value") == "example-test-model", "Legacy model preference lost");
     click("assistant.model");
@@ -359,12 +370,32 @@ void test(bool extension)
     click("project.roles.apply");
     choices("project", "top_down", "pbr");
     frame("wizard.png");
+#ifdef MAHA_STUDIO_WIKI_AVAILABLE
+    const auto book = root / "Design" / "TestWorld";
+    fs::create_directories(book);
+    std::ofstream(book / "Plan.md", std::ios::binary) << "# TestWorld\n\n- [ ] Check the lighting\n";
+    click("wiki.existing");
+    check(!control("wiki.share").at("value").get<bool>() && !control("project.create").at("enabled").get<bool>(),
+          "Existing design was shared by default or accepted without a path");
+    click("wiki.directory");
+    io.AddInputCharactersUTF8(utf8(book).c_str());
+    frame();
+    frame();
+    frame("wiki-existing.png");
+#endif
     click("project.create");
     const auto deadline = std::chrono::steady_clock::now() + 30s;
     while (!editor.title().starts_with(L"TestWorld")) {
         check(std::chrono::steady_clock::now() < deadline, "New project did not open");
         frame();
     }
+#ifdef MAHA_STUDIO_WIKI_AVAILABLE
+    while (!fs::exists(book / "MachStudio" / L"프로젝트 지도.md")) {
+        check(std::chrono::steady_clock::now() < deadline, "Existing Wiki was not connected");
+        frame();
+    }
+    check(!fs::exists(root / "TestWorld" / "Wiki"), "Duplicate local Wiki created");
+#endif
     std::ifstream file(root / "TestWorld" / "project.maha.json");
     const auto project = Json::parse(file);
     const auto& bindings = project.at("bindings");

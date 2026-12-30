@@ -115,6 +115,7 @@ void Editor::wiki_panel()
     if (!wiki_error_.empty()) wrapped(red, wiki_error_);
     if (wiki_.contains("warnings")) for (const auto& line : wiki_.at("warnings")) wrapped(amber, line.get<std::string>());
     if (unsaved()) wrapped(amber, "아직 저장하지 않은 변경은 포함하지 않습니다.");
+    if (wiki_.value("checking", false)) return;
     if (!ImGui::BeginTabBar("##wiki.tabs")) return;
     if (connected && ImGui::BeginTabItem("기획 대조")) {
         if (wiki_.contains("counts")) {

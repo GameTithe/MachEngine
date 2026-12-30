@@ -40,6 +40,23 @@ function fixture(t: TestContext) {
 const design = (body: string) => [{ id: "01 기획/기본 규칙", title: "기본 규칙", body }];
 const invalid = { code: "E_WIKI_EVIDENCE" };
 
+test("unambiguous Korean goals use the saved engine's resolved values, ignoring drafts and arbitrary numbers", async t => {
+    const f = fixture(t);
+    const evidence = await collectEvidence(f.root, { damage:10, movement_speed:58, camera_distance:4, secret:"private" });
+    const items = design(["이동 속도 5 m/s", "공격력 17", "카메라 거리 4 m", "카메라 3인칭", "렌더링 툰",
+        "적 체력 100", "공격력 7 이상", "공격력 20 <!-- disabled -->", "카메라 거리 4 km", "이동 속도 5"]
+        .map(s => "- [ ] " + s).join("\n"));
+    const result = audit(evidence, items);
+    assert.equal(evidence.facts["settings.module_settings.secret"], undefined);
+    assert.equal(evidence.facts["settings.movement_speed"], 5);
+    assert.match(result.items[1].reason, /모듈 적용값 10/);
+    assert.equal(result.items[1].status, "mismatch");
+    assert.equal(result.items[2].status, "match");
+    assert(result.items.slice(6).every(item => item.status === "review"));
+    const off = await collectEvidence(f.root, { damage:null });
+    assert.match(audit(off, items).items[1].reason, /비활성/);
+});
+
 test("six native action presets give stable evidence without local receipts or resolved lock files", async t => {
     const f = fixture(t);
     for (const camera of ["first_person", "third_person", "top_down"]) {
