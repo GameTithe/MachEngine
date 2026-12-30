@@ -5,6 +5,7 @@ import { guard, type Action } from "./commands.ts";
 const maxRequest = 64 * 1024;
 const maxReply = 32 * 1024 * 1024;
 export type Request = { op: "state" | "commands" | "screenshot" } | { op: "job"; id: string }
+    | { op: "wiki"; query: RecordValue; expected_context?: string; expected_revision?: number }
     | ({ op: "asset_library" } & RecordValue) | ({ op: "action" } & Action);
 export type Studio = (request: Request, signal?: AbortSignal) => Promise<RecordValue>;
 

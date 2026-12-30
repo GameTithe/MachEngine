@@ -65,7 +65,8 @@ async function pipe(t: TestContext, custom?: (socket: Socket, request: Request) 
             const request = JSON.parse(line) as Request;
             requests.push(request);
             if (custom) return custom(socket, request);
-            const result = { state, commands, screenshot, job, action: accepted, asset_library: library }[request.op];
+            const result = { state, commands, screenshot, job, action: accepted, asset_library: library,
+                wiki: { hits: [{ id: "전투", title: "전투" }] } }[request.op];
             const reply = request.op === "action" && request.expected_context !== state.context
                 ? { ok: false, error: stale } : { ok: true, result };
             socket.end(JSON.stringify(reply) + "\n");
@@ -222,7 +223,8 @@ test("MCP stdio handshake, discovery, state, catalogue, PNG and guarded action i
     assert.equal(rows[0].result.protocolVersion, "2025-11-25");
     assert.deepEqual(rows[1].result.tools.map((tool: { name: string }) => tool.name),
         ["studio_state", "studio_commands", "studio_screenshot", "studio_action", "studio_asset_library",
-            "studio_compose", "studio_job"]);
+            "studio_compose", "studio_job", "wiki_search", "wiki_read", "wiki_graph", "wiki_update", "wiki_link",
+            "wiki_history", "wiki_audit"]);
     assert.equal(rows[1].result.tools[3].annotations.destructiveHint, true);
     assert.deepEqual(rows[2].result.structuredContent, state);
     assert.deepEqual(JSON.parse(rows[3].result.content[0].text), commands);

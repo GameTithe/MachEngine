@@ -25,7 +25,7 @@ function controls(value: unknown) {
 }
 
 // The model needs scene identity and command values. MCP still returns the exact native snapshot.
-export function modelContext(state: RecordValue, includeSource = false, includeArt = false): RecordValue {
+export function modelContext(state: RecordValue, includeSource = false, includeArt = false, wiki?: RecordValue): RecordValue {
     if (!object(state.scene) || !Array.isArray(state.scene.entities)) {
         throw new AgentError("E_PROTOCOL", "Missing MachStudio scene");
     }
@@ -49,6 +49,7 @@ export function modelContext(state: RecordValue, includeSource = false, includeA
         };
     });
     const context = {
+        wiki,
         selected: state.selected ?? null,
         selected_entity: selection ?? null,
         ...pick(state, ["project", "revision", "edit_revision", "preset", "parameters", "mode", "busy", "dirty",
