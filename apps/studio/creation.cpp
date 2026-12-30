@@ -215,6 +215,44 @@ Json motion_takes(const fs::path& root)
     catch (const std::exception&) { return Json::array(); }
 }
 
+Json generated_models(const Draft& draft)
+{
+    // Keep presentation names separate from the AssetDB records used by refresh and reimport guards.
+    Json names = Json::object();
+    try {
+        const auto data = current_recipes(draft);
+        if (data.contains("avatar")) {
+            const auto& item = data.at("avatar");
+            const auto& model = item.at("model");
+            const auto atlas = model.is_object() && model.value("method","") == "atlas";
+            names[item.at("asset_id").get<std::string>()] = {
+                {"name",atlas ? "Atlas 로봇" : "플레이어 모델"},{"category","character"}};
+        }
+        if (data.contains("weapon")) {
+            const auto& item = data.at("weapon");
+            const auto& model = item.at("model");
+            const auto shape = model.contains("shape") && model.at("shape").is_string() ? model.at("shape").get<std::string>() : "";
+            static const std::map<std::string,std::string> labels{
+                {"sword","검"},{"axe","도끼"},{"spear","창"},{"shield","방패"},{"staff","지팡이"}};
+            names[item.at("asset_id").get<std::string>()] = {
+                {"name",labels.contains(shape) ? labels.at(shape) : "장착 무기"},{"category","weapon"}};
+        }
+        if (data.contains("props")) {
+            for (const auto& e : draft.scene.at("entities")) {
+                const auto& id = e.at("id").get_ref<const std::string&>();
+                if (!data.at("props").contains(id)) continue;
+                const auto& item = data.at("props").at(id);
+                const auto key = item.at("asset_id").get<std::string>();
+                if (!names.contains(key)) names[key] = {
+                    {"name",entity_name(e)},{"category",item.at("model").at("category")}};
+            }
+        }
+    } catch (const Json::exception&) {
+        // Older or incomplete editor metadata must not prevent the original filenames from being shown.
+    } catch (const ValidationError&) {}
+    return names;
+}
+
 Json saved_motion(const Json& settings, const std::string& id, const Json& metadata)
 {
     if (!metadata.contains("animation")) return nullptr;

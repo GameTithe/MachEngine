@@ -469,19 +469,21 @@ void Editor::inspector()
                 ImGui::SetNextItemWidth(-1);
                 std::string caption = current.empty() ? "미장착" : short_id(current);
                 for (const auto& row : models)
-                    if (row.at("asset_id") == current) caption = row.at("source").get<std::string>();
+                    if (row.at("asset_id") == current) caption = document_.asset_name(row) + "   ·   " + short_id(current);
                 const bool open = ImGui::BeginCombo("##model",caption.c_str());
                 record(std::string("loadout.") + slot,label,can_edit(),{},current,"choice");
                 if (open) {
                     for (const auto& row : models) {
                         const auto& id = row.at("asset_id").get_ref<const std::string&>();
                         ImGui::PushID(id.c_str());
-                        if (ImGui::Selectable(row.at("source").get_ref<const std::string&>().c_str(),current == id,
+                        const auto option = document_.asset_name(row) + "   ·   " + short_id(id);
+                        if (ImGui::Selectable(option.c_str(),current == id,
                                               row.value("stale",false) ? ImGuiSelectableFlags_Disabled : 0) && current != id) {
                             Json value{{"model",nullptr},{"weapon",nullptr}};
                             value[slot] = id;
                             submit_edit("loadout",value);
                         }
+                        tooltip(row.at("source").get<std::string>());
                         ImGui::PopID();
                     }
                     ImGui::EndCombo();
@@ -703,8 +705,7 @@ void Editor::assets()
     for (const auto& a : assets) {
         const auto id = a.at("asset_id").get<std::string>();
         if (asset_id_ == id) asset = &a;
-        const auto path = fs::u8path(a.at("source").get<std::string>());
-        tile(id, utf8(path.filename()),a.value("stale",false) ? "CHANGED" : "MESH",
+        tile(id, document_.asset_name(a),a.value("stale",false) ? "CHANGED" : "MESH",
             Glyph::cube,a.value("stale",false) ? amber : sky,asset_id_ == id,{});
     }
     for (const auto& entity : draft().scene.at("entities")) {
@@ -722,8 +723,9 @@ void Editor::assets()
     if (asset) {
         const auto id = asset->at("asset_id").get<std::string>();
         const auto key = asset->at("key").get<std::string>();
-        const auto name = utf8(fs::u8path(asset->at("source").get<std::string>()).filename());
+        const auto name = document_.asset_name(*asset);
         strong(theme_, name.c_str());
+        tooltip(asset->at("source").get<std::string>());
         ImGui::SameLine();
         if (asset->value("stale",false)) {
             badge("변경됨", amber);
@@ -955,10 +957,12 @@ void Editor::character_panel()
             return asset.at("asset_id") == character_asset_id_;
         });
         const bool asset_ready = selected_asset != assets.end() && !selected_asset->value("stale", false);
-        if (ImGui::BeginCombo("##character.asset", short_id(character_asset_id_).c_str())) {
+        const auto preview = (selected_asset == assets.end() ? "" : document_.asset_name(*selected_asset) + "   ·   ") +
+            short_id(character_asset_id_);
+        if (ImGui::BeginCombo("##character.asset", preview.c_str())) {
             for (const auto& asset : assets) {
                 const auto id = asset.at("asset_id").get<std::string>();
-                const auto filename = utf8(fs::u8path(asset.at("source").get<std::string>()).filename());
+                const auto filename = document_.asset_name(asset);
                 const auto label = filename + "   ·   " + short_id(id);
                 ImGui::BeginDisabled(asset.value("stale", false));
                 if (ImGui::Selectable(label.c_str(), id == character_asset_id_)) character_asset_id_ = id;
@@ -1222,18 +1226,18 @@ void Editor::assistant()
         if (e && available() > 244*s) ImGui::SameLine();
         if (button("prompt.create","큐브 만들기",Glyph::none,!running)) prompt_ = "위치 (0, 0, 0.5)에 큐브를 하나 만들어 줘.";
     } else {
-        ImGui::TextWrapped("%s",last_prompt_.c_str());
+        if (top_height >= 160*s) ImGui::TextWrapped("%s",last_prompt_.c_str());
         if (planning) tint(accent,"현재 상태를 확인하고 있습니다...");
         if (!answer_.empty()) {
-            ImGui::PushStyleColor(ImGuiCol_Text,aqua);
-            ImGui::TextWrapped("%s",answer_.c_str());
-            ImGui::PopStyleColor();
-            if (!running && job_.contains("production") && job_.value("status","") == "succeeded" &&
+            if (!running && !assistant_result_job_.empty() && job_.value("id","") == assistant_result_job_ &&
                 job_.at("revision") == revision() && !dirty_ && !play_.active()) {
                 button("assistant.play","결과 플레이",Glyph::play,can_edit(),{{"op","play"}},true);
                 if (available() > 240*s) ImGui::SameLine();
                 button("assistant.undo","실행 취소",Glyph::undo,can_edit() && document_.can_undo(),{{"op","undo"}});
             }
+            ImGui::PushStyleColor(ImGuiCol_Text,aqua);
+            ImGui::TextWrapped("%s",answer_.c_str());
+            ImGui::PopStyleColor();
         }
         if (!assistant_error_.empty()) {
             ImGui::PushStyleColor(ImGuiCol_Text,red);
@@ -1241,6 +1245,8 @@ void Editor::assistant()
             ImGui::PopStyleColor();
             if (button("assistant.retry","다시 입력",Glyph::reload)) prompt_ = last_prompt_;
         }
+        if (top_height < 160*s && ImGui::CollapsingHeader("보낸 요청"))
+            ImGui::TextWrapped("%s",last_prompt_.c_str());
         if (provider_.is_object()) {
             const auto& usage = provider_.value("usage",Json::object());
             std::string report = provider_.value("model","");

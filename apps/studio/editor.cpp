@@ -408,6 +408,8 @@ void Editor::install(Document next)
         prompt_.clear();
         asset_id_.clear();
         last_prompt_.clear();
+        assistant_result_job_.clear();
+        assistant_script_job_.clear();
         answer_.clear();
         provider_ = nullptr;
         assistant_error_.clear();
@@ -866,7 +868,18 @@ Json Editor::state() const
     if (auto& list = history.at("entries"); list.size() > 32)
         list.erase(list.begin(), list.end() - 32);
     Json models = Json::array();
+    const auto& generated = document_.saved.at("generated_models");
+    for (const auto& asset : document_.saved.at("assets")) {
+        const auto& id = asset.at("asset_id").get_ref<const std::string&>();
+        if (!generated.contains(id) || asset.value("stale",false) ||
+            !asset.at("source").get_ref<const std::string&>().starts_with("assets/generated/")) continue;
+        auto info = generated.at(id);
+        info["registered"] = Json::array({id});
+        models.push_back(std::move(info));
+        if (models.size() == 100) break;
+    }
     for (const auto& item : asset_client_.snapshot().at("assets")) {
+        if (models.size() == 100) break;
         Json ids = Json::array();
         for (const auto& version : item.at("versions")) {
             if (!version.is_object() || !version.contains("asset_id") || !version.at("asset_id").is_string()
@@ -875,7 +888,6 @@ Json Editor::state() const
         }
         models.push_back({{"name",item.value("name","")},{"category",item.value("category","")},
                           {"registered",std::move(ids)}});
-        if (models.size() == 100) break;
     }
     return {{"registered_models",std::move(models)},{"renderer",std::move(renderer)},{"startup",false},{"project_path",utf8(document_.root)},
         {"settings",project.at("settings")},
@@ -991,6 +1003,7 @@ void Editor::poll_assistant()
             assistant_script_job_.clear();
             if (status == "succeeded") {
                 if (job.contains("production")) {
+                    assistant_result_job_ = job.at("id").get<std::string>();
                     const auto& made = job.at("production");
                     answer_ = "DX12 검증 후 저장했어요.";
                     if (!made.at("avatar").is_null()) answer_ += " 캐릭터 적용.";
@@ -1008,6 +1021,7 @@ void Editor::poll_assistant()
     }
     if (!send_ || assistant_.valid()) return;
     assistant_script_job_.clear();
+    assistant_result_job_.clear();
     send_ = false;
     last_prompt_ = std::exchange(prompt_, {});
     answer_.clear();

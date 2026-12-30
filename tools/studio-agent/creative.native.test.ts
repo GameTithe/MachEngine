@@ -132,6 +132,11 @@ test("MCP makes a playable scene, replays input, rejects stale or unsafe work an
     assert.equal(after.revision,start.revision+1);
     assert.equal(after.gameplay.source,command.source);
     assert.equal(after.scene.entities.length,start.scene.entities.length+2);
+    for (const [name,asset] of [["Atlas 로봇",result.production.avatar],["검",result.production.weapon],
+        [prop.name,result.production.props[0].asset_id]]) {
+        assert(after.registered_models.some((m:{name:string,registered:string[]}) =>
+            m.name === name && m.registered.includes(asset)),name);
+    }
     const live = load(data);
     assert.equal(live.settings.combat.animation.motion_set.hand_joint,9);
     assert.equal(live.settings.combat.effects.length,2);

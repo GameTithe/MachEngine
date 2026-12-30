@@ -325,7 +325,20 @@ Document Document::load(const fs::path& root, const modules::Catalog& catalog, s
     if (!find_entity(scene, selected)) selected.clear();
     doc.current = {doc.migrated_base ? *doc.migrated_base : doc.base.document, scene, std::move(selected),
                    "저장한 장면", saved.at("lock").at("activation_order")};
+    doc.saved["generated_models"] = generated_models(doc.current);
     return doc;
+}
+
+std::string Document::asset_name(const Json& asset) const
+{
+    const auto& id = asset.at("asset_id").get_ref<const std::string&>();
+    const auto& source = asset.at("source").get_ref<const std::string&>();
+    if (source.starts_with("assets/generated/") && saved.contains("generated_models")) {
+        const auto& models = saved.at("generated_models");
+        if (models.contains(id)) return models.at(id).at("name").get<std::string>();
+        return "제작 모델 " + id.substr(0, 8);
+    }
+    return utf8(fs::u8path(source).filename());
 }
 
 bool Document::dirty() const
