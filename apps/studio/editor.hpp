@@ -129,7 +129,7 @@ private:
     bool valid_model() const;
     void save_model();
     Json provider_;
-    bool send_{};
+    bool send_{}, allow_art_{};
     std::stop_source ask_stop_;
     std::future<Json> assistant_;
 

@@ -29,13 +29,23 @@ target_compile_definitions(studio_compositor PRIVATE MAHA_DEVELOPMENT_OVERLAY)
 target_link_libraries(studio_compositor PUBLIC studio_imgui MahaModule_maha_drender_ddx12
     PRIVATE windowscodecs ole32 crypt32 d3dcompiler nlohmann_json::nlohmann_json maha_asset_import)
 
-add_library(studio_editor STATIC document.cpp project_sections.cpp bridge.cpp editor.cpp ui.cpp panels.cpp setup.cpp
+add_library(studio_editor STATIC document.cpp creation.cpp project_sections.cpp bridge.cpp editor.cpp ui.cpp panels.cpp setup.cpp
     asset_ui.cpp asset_library_ui.cpp asset_generation_ui.cpp asset_client.cpp)
 target_compile_options(studio_editor PRIVATE /utf-8)
 target_compile_definitions(studio_editor PUBLIC "MAHA_SOURCE_ROOT=\"${PROJECT_SOURCE_DIR}\"")
 target_link_libraries(studio_editor PUBLIC studio_viewport studio_play studio_compositor advapi32 comdlg32)
 
+if(NOT TARGET maha_script)
+    maha_prepare_luau()
+    add_subdirectory("${PROJECT_SOURCE_DIR}/engine/script" "${PROJECT_BINARY_DIR}/engine/script")
+endif()
+add_executable(MachGameplayCheck gameplay_check.cpp)
+target_compile_options(MachGameplayCheck PRIVATE /utf-8)
+target_link_libraries(MachGameplayCheck PRIVATE maha_script nlohmann_json::nlohmann_json)
+set_target_properties(MachGameplayCheck PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/$<CONFIG>")
+
 add_executable(MachStudio WIN32 main.cpp)
+add_dependencies(MachStudio MachGameplayCheck)
 target_compile_options(MachStudio PRIVATE /utf-8)
 target_compile_definitions(MachStudio PRIVATE UNICODE _UNICODE)
 target_link_libraries(MachStudio PRIVATE studio_editor shell32 dwmapi)
