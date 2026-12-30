@@ -185,7 +185,8 @@ void reserve_request(const Document& doc, const Json& command, const std::string
     });
 }
 
-Json place_props(Document& doc, const modules::Catalog& catalog, Json& history, const Json& result)
+Json place_props(Document& doc, const modules::Catalog& catalog, Json& history, const Json& result,
+                 const Json& assets)
 {
     auto& draft = doc.current;
     Json placed = Json::array();
@@ -193,8 +194,7 @@ Json place_props(Document& doc, const modules::Catalog& catalog, Json& history, 
         const auto& asset = result.at("props").at(i);
         const auto& prop = result.at("recipe").at("props").at(i);
         if (prop.at("replace").is_null()) {
-            draft.change(doc.root, catalog, {{"op","scene"}, {"field","create_asset"},
-                {"value", {{"asset_id",asset}, {"translation",prop.at("translation")}}}});
+            draft.place_asset({{"asset_id",asset}, {"translation",prop.at("translation")}}, assets);
             draft.change(doc.root, catalog, {{"op","scene"}, {"field","name"},
                 {"entity",draft.selected}, {"value",prop.at("name")}});
         } else {
@@ -349,11 +349,6 @@ Json compose(Document& doc, const modules::Catalog& catalog, const Json& command
     reserve_request(doc, command, attempt);
     const auto result = commands::produce_assets(python, cook, command.at("source"), doc.root, job, request, stop, status);
     status("장면 구성과 에셋 참조 확인 중");
-    const auto fresh = commands::list_assets(doc.root).at("assets");
-    for (const auto& [id,key] : result.at("pins").items())
-        check(registered(fresh,id).at("key") == key, "등록 중 에셋이 변경되었습니다.");
-    for (const auto& [id,key] : pinned)
-        check(registered(fresh,id).at("key") == key, "제작 중 원본 에셋이 변경되었습니다.");
     const auto& avatar = result.at("avatar");
     const auto& weapon = result.at("weapon");
     const auto& recipe = result.at("recipe");
@@ -373,7 +368,14 @@ Json compose(Document& doc, const modules::Catalog& catalog, const Json& command
                 {"binding",settings.at("combat").at("animation")},{"recipe",history.at("avatar")}};
         }
     }
-    const auto placed = place_props(doc, catalog, history, result);
+    // Binding the rig can take time. Recheck pins after that work and use this
+    // snapshot for the entire prop batch, including repeated instances.
+    const auto fresh = commands::list_assets(doc.root).at("assets");
+    for (const auto& [id,key] : result.at("pins").items())
+        check(registered(fresh,id).at("key") == key, "등록 중 에셋이 변경되었습니다.");
+    for (const auto& [id,key] : pinned)
+        check(registered(fresh,id).at("key") == key, "제작 중 원본 에셋이 변경되었습니다.");
+    const auto placed = place_props(doc, catalog, history, result, fresh);
     bind_effects(settings.at("combat"), history, result);
     settings["project_sections"][section] = {{"version",1},{"data",std::move(history)}};
     check(doc.dirty(), "적용할 변경 사항이 없습니다.");

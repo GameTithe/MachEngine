@@ -19,6 +19,7 @@ struct Draft {
     std::string selected, label;
     Json activation_order;
     bool same_data(const Draft& other) const;
+    void place_asset(const Json& value, const Json& assets);
     void change(const fs::path& root, const modules::Catalog& catalog, const Json& command);
 };
 
