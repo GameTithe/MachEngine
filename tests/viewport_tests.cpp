@@ -103,6 +103,63 @@ struct Window {
     }
 };
 
+void camera_navigation(Window& w, ImVec2 pixel)
+{
+    auto& viewport = w.viewport;
+    auto& io = ImGui::GetIO();
+    const auto& eye = viewport.snapshot().lighting.eye_m;
+    const auto initial = eye;
+    const auto camera = viewport.state().at("camera");
+    w.frame(pixel, ImGuiMouseButton_Right);
+    w.frame(pixel + ImVec2(20, 30), ImGuiMouseButton_Right);
+    w.frame(pixel);
+    const auto look = viewport.state().at("camera");
+    require(look.at("yaw_deg") != camera.at("yaw_deg") && look.at("pitch_deg") != camera.at("pitch_deg") &&
+            std::hypot(eye.x-initial.x, eye.y-initial.y, eye.z-initial.z) < 1e-8,
+            "Right-button look must turn around the eye");
+
+    io.AddKeyEvent(ImGuiMod_Alt, true);
+    require(!w.frame(pixel, ImGuiMouseButton_Left).selection, "Orbit must not pick an entity");
+    w.frame(pixel + ImVec2(20, 30), ImGuiMouseButton_Left);
+    w.frame(pixel);
+    io.AddKeyEvent(ImGuiMod_Alt, false);
+    const auto orbit = viewport.state().at("camera");
+    require(orbit.at("target") == look.at("target") && orbit.at("yaw_deg") != look.at("yaw_deg") &&
+            w.selected == actor, "Alt-left orbit must preserve the pivot and selection");
+
+    // Align the camera with world +X so lateral and vertical motion are unambiguous.
+    viewport.set_camera({{"yaw_deg", 0}, {"pitch_deg", 0}});
+    w.frame(pixel, ImGuiMouseButton_Right);
+    const auto step = [&](ImGuiKey key) {
+        const auto before = eye;
+        io.AddKeyEvent(key, true);
+        w.frame(pixel, ImGuiMouseButton_Right);
+        io.AddKeyEvent(key, false);
+        w.frame(pixel, ImGuiMouseButton_Right);
+        return maha::kernel::Vec3{eye.x-before.x, eye.y-before.y, eye.z-before.z};
+    };
+    const auto forward = step(ImGuiKey_W);
+    require(forward.x > 0 && step(ImGuiKey_S).x < 0, "W/S must fly forward/backward");
+    require(step(ImGuiKey_A).y < 0 && step(ImGuiKey_D).y > 0, "A/D must strafe left/right");
+    require(step(ImGuiKey_Q).z < 0 && step(ImGuiKey_E).z > 0, "Q/E must descend/ascend");
+    io.AddKeyEvent(ImGuiMod_Shift, true);
+    require(step(ImGuiKey_W).x > forward.x, "Shift must accelerate flight");
+    io.AddKeyEvent(ImGuiMod_Shift, false);
+    io.AddMouseWheelEvent(0, 1);
+    w.frame(pixel, ImGuiMouseButton_Right);
+    require(step(ImGuiKey_W).x > forward.x && viewport.state().at("camera").at("distance_m") == camera.at("distance_m"),
+            "Wheel during flight must change speed without zooming");
+    io.AddKeyEvent(ImGuiKey_W, true);
+    w.frame(pixel, ImGuiMouseButton_Right);
+    const auto moving = viewport.state().at("camera");
+    w.frame(pixel);
+    w.frame(pixel);
+    require(viewport.state().at("camera") == moving, "Releasing the right button must stop flight");
+    io.AddKeyEvent(ImGuiKey_W, false);
+    w.frame(pixel);
+    viewport.reset();
+}
+
 void reuse_meshes(const std::filesystem::path& project, const Json& inspected)
 {
     namespace fs = std::filesystem;
@@ -220,10 +277,7 @@ void run(const std::filesystem::path& root)
     require(hit.selection == actor, "Pick the actor in front of the ground");
     w.frame(pixel);
     const auto camera = initial.at("camera");
-    w.frame(pixel, 1);
-    w.frame(pixel + ImVec2(20, 30), 1);
-    w.frame();
-    require(viewport.state().at("camera").at("yaw_deg") != camera.at("yaw_deg"), "Right-button orbit failed");
+    camera_navigation(w, pixel);
     w.frame(pixel, 2);
     w.frame(pixel + ImVec2(12, -15), 2);
     w.frame();

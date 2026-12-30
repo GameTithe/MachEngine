@@ -27,6 +27,8 @@ struct View {
     ImVec2 origin{}, size{960, 540};
     Vec3 target{0, 0, 0.85};
     double yaw{118}, pitch{30}, distance{9};
+    double speed{4};
+    bool flying{};
     camera::CameraView camera;
     Vec3 right{}, up{}, forward{};
 
@@ -475,25 +477,43 @@ struct Viewport::Impl {
     void navigate(bool over, bool active)
     {
         const auto& io = ImGui::GetIO();
-        if (drag || !ImGui::IsMousePosValid()) return;
-        if (over && io.MouseWheel != 0) {
+        view.flying = active && !drag && !io.AppFocusLost && ImGui::IsMouseDown(ImGuiMouseButton_Right);
+        if (drag || io.AppFocusLost || !ImGui::IsMousePosValid()) return;
+        if (view.flying) {
+            view.speed = std::clamp(view.speed * std::exp2(io.MouseWheel / 3.0), 0.125, 128.0);
+            ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+        } else if (over && io.MouseWheel != 0) {
             view.distance = std::clamp(view.distance * std::exp(-0.15 * io.MouseWheel), min_distance, max_distance);
             home = false;
         }
         if (!active) return;
         const bool middle = ImGui::IsMouseDown(ImGuiMouseButton_Middle);
-        const bool right = ImGui::IsMouseDown(ImGuiMouseButton_Right);
-        if ((!middle && !right) || ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
-            ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) return;
-        if (middle || io.KeyShift) {
-            view.target = view.target + (view.up * io.MouseDelta.y - view.right * io.MouseDelta.x) *
-                view.meters_per_pixel(view.distance);
-            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
-        } else {
-            view.yaw = std::remainder(view.yaw + io.MouseDelta.x * 0.32, 360);
-            view.pitch = std::clamp(view.pitch + io.MouseDelta.y * 0.32, -90.0, 90.0);
-        }
+        const bool orbit = io.KeyAlt && ImGui::IsMouseDown(ImGuiMouseButton_Left);
+        if (!view.flying && !middle && !orbit) return;
+        const auto button = view.flying ? ImGuiMouseButton_Right : middle ? ImGuiMouseButton_Middle : ImGuiMouseButton_Left;
+        const auto delta = ImGui::IsMouseClicked(button) ? ImVec2{} : io.MouseDelta;
         home = false;
+        if (middle && !view.flying) {
+            view.target = view.target + (view.up * delta.y - view.right * delta.x) * view.meters_per_pixel(view.distance);
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+            return;
+        }
+        view.yaw = std::remainder(view.yaw + delta.x * 0.32, 360);
+        view.pitch = std::clamp(view.pitch + delta.y * 0.32, -90.0, 90.0);
+        if (!view.flying) return;
+
+        // Move the orbit pivot so free look rotates around the eye.
+        const auto yaw = kernel::radians_from_degrees(view.yaw);
+        const auto forward = camera::forward_from_angles(yaw, kernel::radians_from_degrees(view.pitch));
+        const Vec3 right{-std::sin(yaw), std::cos(yaw), 0};
+        view.target = view.target + (forward - view.forward) * view.distance;
+        const auto axis = [](ImGuiKey positive, ImGuiKey negative) {
+            return double(ImGui::IsKeyDown(positive)) - double(ImGui::IsKeyDown(negative));
+        };
+        const auto direction = forward * axis(ImGuiKey_W, ImGuiKey_S) +
+            right * axis(ImGuiKey_D, ImGuiKey_A) + Vec3{0, 0, axis(ImGuiKey_E, ImGuiKey_Q)};
+        const double step = view.speed * (io.KeyShift ? 4.0 : 1.0) * std::min(io.DeltaTime, 0.1f);
+        view.target = view.target + direction * (step / std::max(1.0, std::sqrt(dot(direction, direction))));
     }
 
     void begin_drag(const Handle& handle, ImVec2 mouse)
@@ -575,7 +595,7 @@ void Viewport::sync(std::string_view selected, std::string_view tool, bool edita
 {
     auto& ui = *impl_;
     if (ui.drag && (selected != ui.selected || tool != ui.tool || !editable || !visible)) cancel_preview();
-    if (!visible) ui.hovered.reset();
+    if (!visible) { ui.hovered.reset(); ui.view.flying = false; }
     ui.selected = selected;
     ui.tool = tool;
     ui.editable = editable;
@@ -598,7 +618,7 @@ Json Viewport::state(bool inspect_picks) const
     Json preview;
     if (!scene.preview.field.empty()) preview = {{"entity", scene.preview.entity},
         {"field", scene.preview.field}, {"value", scene.preview.value}};
-    return {{"camera", view.state()}, {"bounds", {view.origin.x, view.origin.y, view.size.x, view.size.y}},
+    return {{"camera", view.state()}, {"flying", view.flying}, {"fly_speed_mps", view.speed}, {"bounds", {view.origin.x, view.origin.y, view.size.x, view.size.y}},
         {"grid", grid}, {"snap", snap}, {"tool", tool}, {"selected", selected}, {"editable", editable},
         {"items", std::move(items)}, {"hovered", hovered ? Json(scene.items[*hovered].id) : Json(nullptr)},
         {"visible", visible}, {"handles", handle_state(controls, view)},
@@ -652,7 +672,7 @@ ViewportEvent Viewport::draw(ImTextureID texture, ImVec2 size, std::string_view 
         if (const auto ray = camera::view_ray(view.camera.sample, {pixel.x, pixel.y}))
             ui.hovered = scene.pick(*ray, far_m);
     }
-    if (over && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ui.drag) {
+    if (over && !io.KeyAlt && !view.flying && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ui.drag) {
         if (handle) {
             ui.begin_drag(*handle, mouse);
         } else {
@@ -679,7 +699,8 @@ ViewportEvent Viewport::draw(ImTextureID texture, ImVec2 size, std::string_view 
             }
         }
     }
-    if (highlight >= 0) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    if (view.flying) event.flight_speed = view.speed * (io.KeyShift ? 4.0 : 1.0);
+    if (!view.flying && highlight >= 0) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
 
     auto& draw = *ImGui::GetWindowDrawList();
     const auto end = view.origin + view.size;

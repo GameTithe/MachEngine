@@ -189,12 +189,28 @@ void Editor::scene()
     }
     if (!result.field.empty()) submit({{"op","scene"},{"field",result.field},{"entity",result.entity},{"value",result.value}});
     auto* draw = ImGui::GetWindowDrawList();
+    // Keep the captured mouse in the viewport for continuous turning at screen edges.
+    auto& io = ImGui::GetIO();
+    const auto cursor = io.MousePos - p;
+    if (result.flight_speed > 0 && size.x > 32 && size.y > 32 &&
+        GetCapture() == window_ && GetForegroundWindow() == window_ &&
+        (cursor.x < 8 || cursor.y < 8 || cursor.x >= size.x - 8 || cursor.y >= size.y - 8)) {
+        const auto center = p + size * 0.5f;
+        POINT point{LONG(center.x), LONG(center.y)};
+        if (ClientToScreen(static_cast<HWND>(window_), &point) && SetCursorPos(point.x, point.y))
+            io.MousePos = ImVec2(std::floor(center.x), std::floor(center.y));
+    }
     if (size.y > 180*s && size.x > 350*s) {
-        const auto hint = "우클릭 회전    ·    휠 확대    ·    휠 드래그 이동";
+        auto hint = result.flight_speed > 0
+            ? std::format("WASD 이동   Q/E 하강·상승   Shift 가속   휠 속도   {:.2f} m/s", result.flight_speed)
+            : std::string("우클릭 + WASD 이동   ·   Alt + 좌클릭 회전   ·   휠 확대");
+        if (ImGui::CalcTextSize(hint.c_str()).x + 48*s > size.x)
+            hint = result.flight_speed > 0 ? std::format("WASD 이동   Q/E 상하   {:.2f} m/s", result.flight_speed)
+                                           : "우클릭 + WASD 이동   ·   Alt + 좌클릭 회전";
         const auto pos = p + ImVec2(13*s, size.y - 37*s);
-        const auto extent = ImGui::CalcTextSize(hint) + ImVec2(22*s,11*s);
+        const auto extent = ImGui::CalcTextSize(hint.c_str()) + ImVec2(22*s,11*s);
         draw->AddRectFilled(pos,pos + extent,IM_COL32(15,21,30,189),5*s);
-        draw->AddText(pos + ImVec2(11*s,5*s), IM_COL32(223,231,241,250),hint);
+        draw->AddText(pos + ImVec2(11*s,5*s), IM_COL32(223,231,241,250),hint.c_str());
     }
 }
 

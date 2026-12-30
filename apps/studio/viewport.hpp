@@ -19,6 +19,7 @@ struct ViewportEvent {
     std::string entity;
     std::string field;
     nlohmann::json value;
+    double flight_speed{};
 };
 
 class Viewport {
