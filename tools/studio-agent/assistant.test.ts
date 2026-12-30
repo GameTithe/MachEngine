@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, truncate, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { CodexInvoker } from "../agent/codex_process.ts";
@@ -47,6 +48,42 @@ function session(reply: unknown, scene = state) {
     const options = { prompt, invoke, expected: guard(state), signal: new AbortController().signal };
     return { requests, calls, execution, options, studio, input: () => input, schema: () => schema };
 }
+
+test("a PNG is staged only for Codex exec and removed after the turn", async t => {
+    const dir = await mkdtemp(join(tmpdir(), "maha-image-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const image = join(dir, "민감한 이름.png");
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Xzf0AAAAASUVORK5CYII=", "base64");
+    await writeFile(image, png);
+    const run = session({ command: color });
+    let staged = "";
+    const invoke: CodexInvoker = async (args, options) => {
+        if (args[0] === "exec") {
+            const index = args.indexOf("--image");
+            assert(index > 0);
+            staged = join(options.cwd, args[index + 1]);
+            assert.deepEqual(await readFile(staged), png);
+        } else assert(!args.includes("--image"));
+        return run.options.invoke(args, options);
+    };
+    const result = await ask(run.studio, { ...run.options, image, invoke, effort: "high" });
+    assert(result.ok);
+    assert.equal(result.result.provider.reasoning_effort, "high");
+    assert.match(String(run.input()?.instructions), /visual reference/);
+    assert(!JSON.stringify([run.execution, run.input(), result, run.requests]).includes("민감한 이름"));
+    await assert.rejects(readFile(staged), { code: "ENOENT" });
+    assert.deepEqual(await readFile(image), png);
+
+    const invalid = session({ command: color });
+    for (const size of [32 * 1024 * 1024 + 1, 64]) {
+        if (size === 64) await writeFile(image, Buffer.alloc(size));
+        else await truncate(image, size);
+        const failure = await ask(invalid.studio, { ...invalid.options, image });
+        assert(!failure.ok);
+        assert.equal(failure.error.code, "E_ARGUMENT");
+    }
+    assert.deepEqual(invalid.calls, []);
+});
 
 test("art-only prompts expose creation tools without sending or changing any script", async () => {
     const hero = { id:entity, name:"Player", components:{character_motor:{}} };
@@ -99,6 +136,7 @@ test("the provider receives visible state and one command applies with the origi
     assert(result.ok);
     assert.equal(result.result.provider.model,"example-1");
     assert.deepEqual(run.calls, ["login", "exec"]);
+    assert(!run.execution.includes("--image"));
     assert.deepEqual(run.requests, [{ op: "state" }, { op: "action", ...guard(state), command: color }]);
     assert.deepEqual(run.schema(), proposalSchema);
     const input = run.input()!;

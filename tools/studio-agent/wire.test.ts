@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type Socket } from "node:net";
+import { resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { app, init, rpc, tool } from "./test_client.ts";
 import { editor, pipeName, type Request } from "./client.ts";
@@ -165,6 +166,22 @@ test("CLI accepts model and reasoning options only on ask and retains its revisi
         "--revision", "11", "--context", "old"], "현재 선택은?");
     assert.equal(stale.rows[0].error.code, "E_STALE_REVISION");
     assert.deepEqual(requests, [{ op: "state" }]);
+});
+
+test("CLI accepts just one explicit PNG for ask and checks guards before reading it", async t => {
+    const { id, requests } = await pipe(t);
+    const image = resolve("없는 파일.png");
+    for (const args of [["state", "--image", image], ["ask", "--image", "relative.png"],
+        ["ask", "--image", image + ".txt"], ["ask", "--image", image, "--image", image]]) {
+        const result = await app("cli.ts", id, args, "첨부한 그림을 설명해 줘");
+        assert.equal(result.rows[0].error.code, "E_ARGUMENT");
+    }
+    assert.deepEqual(requests, []);
+    const stale = await app("cli.ts", id, ["ask", "--image", image, "--revision", "11", "--context", "old"], "설명해 줘");
+    assert.equal(stale.rows[0].error.code, "E_STALE_REVISION");
+    const missing = await app("cli.ts", id, ["ask", "--image", image], "설명해 줘");
+    assert.equal(missing.rows[0].error.code, "E_ARGUMENT");
+    assert(!JSON.stringify(missing.rows).includes("없는 파일"));
 });
 
 test("CLI sends guarded quick save and load without accepting slot paths", async t => {

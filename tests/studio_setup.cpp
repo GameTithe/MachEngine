@@ -94,7 +94,30 @@ void test(bool extension)
          "supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"}]},
         {"slug":"secret","visibility":"hide"}]})";
     SetEnvironmentVariableW(L"CODEX_HOME", preferences.c_str());
-    Editor editor(window, root, {}, id, theme, renderer, compositor, std::move(catalog), model_path);
+    static fs::path attachment;
+    static bool paste_text = false;
+    auto read_image = []() -> Attachment {
+        if (paste_text) return {};
+        std::array<DWORD,64*32> pixels{};
+        std::fill_n(pixels.begin(),64*16,0x00ffbb22);
+        std::fill_n(pixels.begin()+64*16,64*16,0x0022bbff);
+        const auto bitmap = CreateBitmap(64,32,1,32,pixels.data());
+        auto image = bitmap_image(bitmap);
+        DeleteObject(bitmap);
+        if (!attachment.empty()) {
+            const auto size = fs::file_size(image->file);
+            const auto data = GlobalAlloc(GMEM_MOVEABLE,size);
+            auto bytes = static_cast<char*>(GlobalLock(data));
+            check(bytes && std::ifstream(image->file,std::ios::binary).read(bytes,size),"Cannot read PNG");
+            GlobalUnlock(data);
+            image = png_image(data);
+            GlobalFree(data);
+            check(image && image->width==64 && image->height==32,"PNG paste failed");
+        }
+        attachment = image->file;
+        return image;
+    };
+    Editor editor(window, root, {}, id, theme, renderer, compositor, std::move(catalog), model_path,read_image);
     auto frame = [&](const char* capture = nullptr) {
         editor.update(false);
         ImGui_ImplDX12_NewFrame();
@@ -201,6 +224,25 @@ void test(bool extension)
     click("assistant.model");
     click("assistant.model.gpt-6-luna");
     check(control("assistant.effort").at("value") == "", "Unavailable effort survived a model change");
+    click("assistant.prompt");
+    chord(ImGuiKey_V);
+    check(!attachment.empty() && fs::file_size(attachment)>32, "Image paste failed");
+    check(control("assistant.send").at("enabled")==false, "Image sent without instructions");
+    const auto old_image = attachment;
+    chord(ImGuiKey_V);
+    check(old_image != attachment && !fs::exists(old_image), "Replaced PNG leaked");
+    paste_text = true;
+    auto& platform = ImGui::GetPlatformIO();
+    const auto original = platform.Platform_GetClipboardTextFn;
+    platform.Platform_GetClipboardTextFn = [](ImGuiContext*) { return "Use these colors"; };
+    chord(ImGuiKey_V);
+    platform.Platform_GetClipboardTextFn = original;
+    check(control("assistant.send").at("enabled")==true, "Text paste failed");
+    for (int i=0; i<8; ++i) frame();
+    frame("paste.png");
+    click("assistant.remove_image");
+    check(!fs::exists(attachment), "Removed PNG leaked");
+    check(control("assistant.send").at("enabled")==true, "Removing image cleared text");
     const auto rect = control("scene.viewport").at("bounds");
     const auto previous_tool = control("scene.viewport").at("value");
     io.AddMousePosEvent(rect[0].get<float>() + rect[2].get<float>() * 0.5f,

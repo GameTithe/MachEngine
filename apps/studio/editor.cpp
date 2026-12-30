@@ -269,12 +269,14 @@ void Editor::save_model()
 }
 
 Editor::Editor(void* window, fs::path workspace, fs::path project, std::string pipe, Theme& theme,
-    render::Dx12Renderer& renderer, Compositor& compositor, modules::Catalog catalog, fs::path model_path)
+    render::Dx12Renderer& renderer, Compositor& compositor, modules::Catalog catalog, fs::path model_path,
+    Attachment (*read_image)())
     : window_(window), workspace_(std::move(workspace)), pipe_id_(std::move(pipe)), theme_(theme),
       renderer_(renderer), compositor_(compositor), catalog_(std::move(catalog)),
       bridge_(pipe_id_), context_id_(kernel::Uuid::generate().str()), assistant_model_path_(std::move(model_path))
 {
     load_models();
+    paste_.read = read_image;
     std::ifstream model_file(assistant_model_path_);
     char stored[97]{};
     if (model_file.getline(stored, sizeof(stored))) {
@@ -406,6 +408,9 @@ void Editor::install(Document next)
         prompt_.clear();
         asset_id_.clear();
         last_prompt_.clear();
+        paste_.image.reset();
+        paste_.error.clear();
+        last_image_.reset();
         assistant_result_job_.clear();
         assistant_script_job_.clear();
         answer_.clear();
@@ -986,6 +991,7 @@ void Editor::poll_assistant()
                 answer_ = name + (result.at("status") == "accepted" ? " 작업을 시작했습니다." :
                     dirty_ ? " 변경을 적용했습니다. 아직 저장하지 않았습니다." : " 명령을 실행했습니다.");
             }
+            if (assistant_script_job_.empty()) last_image_.reset();
             log("Codex  /  " + result.at("status").get<std::string>());
         } catch (const std::exception& e) {
             assistant_error_ = error_code(e) + "  " + describe(e);
@@ -1000,6 +1006,7 @@ void Editor::poll_assistant()
         } else {
             assistant_script_job_.clear();
             if (status == "succeeded") {
+                last_image_.reset();
                 if (job.contains("production")) {
                     assistant_result_job_ = job.at("id").get<std::string>();
                     const auto& made = job.at("production");
@@ -1021,13 +1028,15 @@ void Editor::poll_assistant()
     assistant_script_job_.clear();
     assistant_result_job_.clear();
     send_ = false;
+    last_image_ = std::move(paste_.image);
     last_prompt_ = std::exchange(prompt_, {});
     answer_.clear();
     assistant_error_.clear();
     provider_ = nullptr;
     ask_stop_ = {};
     assistant_ = std::async(std::launch::async, commands::ask_studio,
-        pipe_id_, last_prompt_, revision(), context(), ask_stop_.get_token(), assistant_model_, assistant_effort_);
+        pipe_id_, last_prompt_, revision(), context(), ask_stop_.get_token(), assistant_model_, assistant_effort_,
+        last_image_ ? last_image_->file : fs::path{});
 }
 
 void Editor::update(bool minimized)

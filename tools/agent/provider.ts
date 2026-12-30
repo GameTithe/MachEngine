@@ -47,6 +47,7 @@ export type ProviderEvidence = ProviderAttempt & { thread_id: string; usage: Tok
 type Request = {
     model?: string;
     effort?: ReasoningEffort;
+    imagePng?: Buffer;
     taskId: string;
     prompt: string;
     context: unknown;
@@ -213,6 +214,8 @@ export async function propose<T>(request: Request, invoke: CodexInvoker, schema:
             throw new ProviderError("E_AUTH", "Sign in to Codex with ChatGPT using codex login");
         }
         await writeFile(join(cwd, schemaFile), JSON.stringify(schema), { flag: "wx", signal });
+        const imageFile = "reference.png";
+        if (request.imagePng) await writeFile(join(cwd, imageFile), request.imagePng, { flag: "wx", signal });
         const input = JSON.stringify({ instructions, task: request.prompt, context: request.context });
         signal.throwIfAborted();
         // Codex manages transport retries inside a turn that may have already consumed usage.
@@ -220,6 +223,7 @@ export async function propose<T>(request: Request, invoke: CodexInvoker, schema:
         const execution = await invoke([
             "exec", "--ignore-user-config", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check",
             "--json", "--model", model, "--disable", "shell_tool", "--disable", "view_image",
+            ...(request.imagePng ? ["--image", imageFile] : []),
             ...(request.effort ? ["-c", `model_reasoning_effort=${JSON.stringify(request.effort)}`] : []),
             "-c", 'approval_policy="never"', "-c", 'forced_login_method="chatgpt"', "-c", 'web_search="disabled"',
             "--output-schema", schemaFile, "--output-last-message", proposalFile, "-",
