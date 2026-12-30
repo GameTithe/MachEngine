@@ -70,7 +70,12 @@ const sources = {
   "studio_character.cpp":"studio_character_authoring", "studio_play.cpp":"studio_play_dx12",
   "studio_setup.cpp":"studio_setup studio_contributed_settings", "save_fixture.hpp":"studio_save studio_play_dx12",
   "studio_session.mjs":"studio_asset_studio studio_jobs studio_persistence studio_wiki",
-  "dx12_test.cmake":render, "dx12_test.hpp":render,
+  "dx12_test.cmake": "luau_arena_rounds character_player_cli camera_player_cli character_presentation_player " +
+    "luau_melee_combat commands_cli arena_compatibility pbr_reference studio_prefab_dx12 profile_transitions " +
+    "render_asset_player script_editor toon_reference",
+  "dx12_test.hpp": render + " studio_model_preview_dx12 studio_setup studio_contributed_settings " +
+    "pbr_reference toon_reference arena_compatibility " +
+    inventory.filter(name => words(targets[name]).includes("MachStudio")).join(" "),
 };
 const rules = [
   [/^(?:engine\/(?:kernel|platform|contracts)|apps\/player)/, "kernel_contracts win32_platform_contracts player_timing build_smoke"],
@@ -87,6 +92,14 @@ const rules = [
   [/^(?:engine\/modules|modules\/|presets\/|schemas\/|tools\/module_registry|tests\/(?:module|catalog|resolver))/, modules],
   [/(?:^|\/)(?:CMakeLists\.txt|CMakePresets\.json|toolchain\.lock\.json)$|^cmake\//, core+" "+modules+" "+render],
 ];
+
+export function sourceTests(source) {
+  if (source.startsWith("compatibility/")) return ["arena_compatibility"];
+  if (Object.hasOwn(sources, source)) return words(sources[source]);
+  const stem = source.replace(/\.[^.]+$/, "");
+  return inventory.filter(name => stem === name ||
+    (source.endsWith(".cpp") && name !== "arena_compatibility" && words(targets[name]).includes(stem)));
+}
 
 export function select(lane, paths = []) {
   const tests = new Set();
@@ -108,13 +121,7 @@ export function select(lane, paths = []) {
         if (pattern.test(file)) { add(names); matched = true; }
       }
       if (/^tests\//.test(file)) {
-        const source = file.slice(6);
-        const stem = source.replace(/\.[^.]+$/, "");
-        const explicit = source.startsWith("compatibility/") ? "arena_compatibility" :
-          Object.hasOwn(sources, source) ? sources[source] : "";
-        const selected = explicit ? words(explicit) : inventory.filter(name =>
-          stem === name || (source.endsWith(".cpp") && name !== "arena_compatibility" && words(targets[name]).includes(stem)));
-        for (const name of selected) {
+        for (const name of sourceTests(file.slice(6))) {
           if (local || Object.hasOwn(groups.contracts, name) || Object.hasOwn(groups.editor, name)) tests.add(name);
           matched = true;
         }

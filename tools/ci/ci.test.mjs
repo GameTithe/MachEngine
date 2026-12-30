@@ -1,6 +1,7 @@
 import { test } from "node:test";
+import { readFileSync, readdirSync } from "node:fs";
 import assert from "node:assert/strict";
-import { checkInventory, inventory, nightly, select, hardware } from "./plan.mjs";
+import { checkInventory, inventory, nightly, select, hardware, sourceTests } from "./plan.mjs";
 import { report } from "./report.mjs";
 
 test("nightly lanes partition the inventory and never drop missing tools", () => {
@@ -33,6 +34,27 @@ test("source names resolve to their registered CTest even when target names diff
   assert.deepEqual(select("local", ["tests/character_player_cli.cmake"]).tests, ["character_player_cli","camera_player_cli"]);
   assert.deepEqual(select("local", ["tests/compatibility/run.cmake"]).tests, ["arena_compatibility"]);
   assert.ok(!select("pr", ["tests/studio_session.mjs"]).tests.includes("studio_wiki"));
+});
+test("shared DX12 helpers cover consumers including both camera and character profiles", () => {
+  const hpp = select("local", ["tests/dx12_test.hpp"]);
+  for (const name of ["pbr_reference","studio_setup","studio_contributed_settings","studio_model_preview_dx12",
+                      "dx12_gpu_skin_parity","dx12_renderer_hardware","dx12_vfx_hardware","studio_native"])
+    assert.ok(hpp.tests.includes(name), name);
+  const cmake = select("local", ["tests/dx12_test.cmake"]);
+  for (const name of ["commands_cli","character_player_cli","camera_player_cli","profile_transitions",
+                      "arena_compatibility","luau_arena_rounds","toon_reference","render_asset_player"])
+    assert.ok(cmake.tests.includes(name), name);
+  for (const dir of ["tests","tests/compatibility"]) {
+    for (const file of readdirSync(dir)) {
+      if (!/\.(cpp|cmake)$/.test(file)) continue;
+      const path = dir + "/" + file;
+      if (!readFileSync(path, "utf8").includes("dx12_test.")) continue;
+      const plan = file.endsWith(".cpp") ? hpp : cmake;
+      const consumers = sourceTests(path.slice(6));
+      assert.ok(consumers.length, path + " is not mapped");
+      for (const name of consumers) assert.ok(plan.tests.includes(name), path + " needs " + name);
+    }
+  }
 });
 const ctx = { eventName:"schedule", ref:"refs/heads/main", sha:"b".repeat(40), runId:42,
   repo:{owner:"GameTithe",repo:"MachEngine"} };
