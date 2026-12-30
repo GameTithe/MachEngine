@@ -16,12 +16,15 @@ Json Editor::WikiOptions::attachment() const
 
 void Editor::wiki_installed(const std::string& op)
 {
-    const bool switched = op == "open" || op == "create";
+    const bool switched = op == "open" || op == "create" || op == "refresh";
     if (switched) {
         ++wiki_session_;
         wiki_ = {{"checking", true}};
         wiki_hits_ = wiki_note_ = wiki_graph_ = wiki_sources_ = nullptr;
         wiki_search_.clear();
+        wiki_filter_.clear();
+        wiki_focus_note_ = false;
+        wiki_focus_audit_ = true;
         wiki_error_.clear();
         link_wiki_ = {};
     }
@@ -31,7 +34,7 @@ void Editor::wiki_installed(const std::string& op)
     if (op == "create" && pending_creation_.enabled) {
         link_wiki_ = pending_creation_;
         wiki_queue(pending_creation_.attachment(), op);
-    } else if (switched || op == "refresh") {
+    } else if (switched) {
         wiki_queue({{"op", "open"}}, op);
     } else if (wiki_.value("automatic", false) || !wiki_tasks_.empty()) {
         wiki_queue({{"op", "sync"}}, op);
@@ -42,6 +45,7 @@ Json Editor::wiki_state() const
 {
     auto info = wiki_;
     info.erase("directory");
+    info.erase("binding_id");
     info.erase("items");
     info.erase("warnings");
     info["pending"] = !wiki_tasks_.empty();
@@ -53,21 +57,11 @@ Json Editor::wiki_state() const
 
 void Editor::wiki_queue(Json action, std::string_view event, std::shared_ptr<Query> query)
 {
-    const auto& saved = document_.saved;
-    auto proof = saved.at("verification");
-    // A live session can be on a later frame or a different build. Use only the committed receipt.
-    if (!proof.value("verified", false) || proof.value("revision", ~std::uint64_t{}) != revision()) proof = nullptr;
-    // Inspect the committed module configuration. The property editor may already contain a later draft.
-    auto parameters = Json::object();
-    for (const auto& [key, field] : saved.at("parameters").items()) {
-        const auto& value = field.at("value");
-        if (value.is_boolean() || value.is_number() || key == "movement_mode" || key == "aim_mode")
-            parameters[key] = field.at("enabled") == true ? value : Json(nullptr);
-    }
-    Json input{{"project", utf8(document_.root)}, {"id", saved.at("project_id")}, {"action", std::move(action)},
-        {"trigger", {{"event", std::string(event)}, {"revision", revision()}, {"verification", std::move(proof)},
-                     {"parameters", std::move(parameters)},
-                     {"projectHash", saved.at("wiki_project_sha256")}}}};
+    const auto& op = action.at("op");
+    if (wiki_.contains("binding_id") &&
+        (op == "settings" || op == "detach" || op == "panel" || op == "manual" || op == "request"))
+        action["expected_binding"] = wiki_.at("binding_id");
+    auto input = commands::wiki_request(document_.root, document_.saved, std::move(action), event);
     wiki_tasks_.push_back({std::move(input), std::move(query), wiki_session_});
 }
 
@@ -90,6 +84,11 @@ void Editor::wiki_query(const std::shared_ptr<Query>& request)
         if (!guard.contains("expected_context") || guard.at("expected_context") != context())
             throw modules::ValidationError("E_STALE_CONTEXT", "", "편집 상태를 다시 확인하세요.");
     }
+    if (!wiki_.value("checking", false) && !wiki_.value("share", false)) {
+        if (!wiki_.value("connected", false))
+            throw modules::ValidationError("E_WIKI_OFF", "", "게임 프로젝트에 Wiki를 먼저 연결하세요.");
+        throw modules::ValidationError("E_WIKI_PRIVATE", "", "이 게임의 AI 문서 참조가 꺼져 있습니다.");
+    }
     if (wiki_tasks_.size() >= 8 || (writes && (busy() || !wiki_tasks_.empty() || assistant_.valid())))
         throw modules::ValidationError("E_BUSY", "", "진행 중인 Wiki 작업이 끝난 후 다시 시도하세요.");
     // Pipe clients can never supply a directory, bind a project or change the sharing preference.
@@ -107,6 +106,8 @@ void Editor::wiki_poll()
         if (job.query) {
             if (!current) reply = error_reply("E_STALE_CONTEXT", "게임 프로젝트가 바뀌었습니다.");
             const auto& query = action.at("query");
+            if (current && reply.at("ok") == false && reply.at("error").value("code", "") == "E_WIKI_BINDING_CHANGED")
+                wiki_queue({{"op","status"}}, "resolve");
             if (reply.at("ok") == true && (query.at("op") == "update" || query.at("op") == "link") && wiki_.value("automatic", false))
                 wiki_queue({{"op", "sync"}}, "sync");
             job.query->answer.set_value(std::move(reply));
@@ -114,17 +115,30 @@ void Editor::wiki_poll()
             const auto op = action.at("op");
             const bool config = op == "settings" || op == "attach" || op == "detach";
             if (reply.at("ok") == true) {
-                wiki_error_.clear();
+                if (op != "status" || job.input.at("trigger").at("event") != "resolve") wiki_error_.clear();
                 const auto& result = reply.at("result");
                 if (op == "panel") {
                     const auto& type = action.at("query").at("op");
                     if (type == "search") wiki_hits_ = result.at("hits");
-                    if (type == "read") wiki_note_ = result;
-                    if (type == "graph") wiki_graph_ = result;
+                    if (type == "read") {
+                        wiki_note_ = result;
+                        wiki_graph_ = result.at("graph");
+                        wiki_hits_ = result.at("hits");
+                        wiki_scroll_top_ = true;
+                    }
                 } else {
-                    if (config) {
+                    const bool changed = wiki_.contains("binding_id") &&
+                        wiki_.at("binding_id") != result.value("binding_id", "");
+                    if (config || changed) {
                         wiki_hits_ = wiki_note_ = wiki_graph_ = wiki_sources_ = nullptr;
+                        wiki_filter_.clear();
+                        wiki_search_.clear();
+                        wiki_focus_note_ = false;
+                        wiki_focus_audit_ = op == "attach" || changed;
+                        if (!result.value("connected",false)) link_wiki_ = {};
                         touch();
+                    } else if (result.value("writes",0) != 0) {
+                        wiki_hits_ = wiki_note_ = wiki_graph_ = nullptr;
                     }
                     wiki_ = result;
                     if (wiki_.value("connected", false)) {
@@ -142,14 +156,15 @@ void Editor::wiki_poll()
                 if (wiki_error_ != message) log(message, error.value("code", "E_WIKI_IO"));
                 wiki_error_ = message;
                 wiki_["checking"] = false;
-                if (op == "settings" && action.at("share") == false) wiki_["share"] = false;
+                if (op != "status" && (config || op == "open" || error.value("code","") == "E_WIKI_BINDING_CHANGED"))
+                    wiki_queue({{"op","status"}}, "resolve");
             }
             next_wiki_poll_ = Clock::now() + 20s;
         }
     }
     if (wiki_tasks_.empty() && !closing_ && !busy() && !play_.active() && !assistant_.valid() &&
-        wiki_.value("automatic", false) && Clock::now() >= next_wiki_poll_) {
-        wiki_queue({{"op","sync"}}, "watch");
+        wiki_.value("connected", false) && Clock::now() >= next_wiki_poll_) {
+        wiki_queue({{"op",wiki_.value("automatic",false) ? "sync" : "status"}}, "watch");
     }
     if (!wiki_worker_.valid() && !wiki_tasks_.empty()) {
         const auto& task = wiki_tasks_.front();

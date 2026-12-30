@@ -1131,6 +1131,8 @@ void Editor::update(bool minimized)
             } else if (query->message.is_object() && query->message.value("op","") == "wiki") {
                 wiki_query(query);
             } else if (query->message == Json{{"op", "screenshot"}}) {
+                if (private_wiki_frame_ || (panel("wiki").visible && wiki_.value("connected",false) && !wiki_.value("share",false)))
+                    reject("E_WIKI_PRIVATE", "비공개 프로젝트 Wiki 패널을 숨긴 뒤 화면을 캡처하세요.");
                 if (minimized) reject("E_BUSY", "Restore the editor window to capture it");
                 if (capture_ || (encoding_.valid() && encoding_.wait_for(0ms) != std::future_status::ready))
                     reject("E_BUSY", "Capture in progress");
@@ -1162,6 +1164,8 @@ void Editor::after_present(unsigned width, unsigned height)
     if (!capture_ || !compositor_.capture_ui) return;
     compositor_.capture_ui = false;
     try {
+        // A pending game capture can complete after a private panel has been opened.
+        if (private_wiki_frame_) reject("E_WIKI_PRIVATE", "비공개 Wiki와 폴더 경로를 숨긴 뒤 화면을 캡처하세요.");
         auto bmp = capture_id_ ? play_.capture_bmp(capture_id_) : std::vector<std::byte>{};
         if (capture_id_ && bmp.empty()) reject("E_CAPTURE", "Could not read game preview");
         // Recycle one buffer. The worker owns the pixels and metadata of this exact frame.

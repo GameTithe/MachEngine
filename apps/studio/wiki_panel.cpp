@@ -65,6 +65,7 @@ void Editor::wiki_options(WikiOptions& options, bool creating)
     if (options.external) {
         ImGui::SetNextItemWidth(std::max(80*s, ImGui::GetContentRegionAvail().x - 118*s));
         ImGui::InputTextWithHint("##wiki_folder", "이 게임의 기획서 폴더 경로", &options.directory);
+        if (!options.directory.empty()) private_wiki_frame_ = true;
         record("wiki.directory", "기획서 폴더", true, {}, {}, "text");
         ImGui::SameLine();
         if (button("wiki.browse", "폴더 찾기", Glyph::folder)) wiki_browse(options);
@@ -83,11 +84,13 @@ void Editor::wiki_panel()
     const auto s = theme_.scale;
     const auto width = ImGui::GetContentRegionAvail().x;
     const bool connected = wiki_.value("connected", false);
+    if (connected && !wiki_.value("share",false)) private_wiki_frame_ = true;
     const bool available = wiki_tasks_.empty() && !assistant_.valid() && !closing_ && !busy();
     const bool configure = available && can_edit() && !unsaved();
-    const auto read_note = [&](const Json& id, int offset = 0) {
-        wiki_queue({{"op","panel"},{"query",{{"op","read"},{"id",id},{"offset",offset}}}}, "read");
-        if (!offset) wiki_queue({{"op","panel"},{"query",{{"op","graph"},{"id",id}}}}, "graph");
+    const auto read_note = [&](const Json& id, int offset = 0, int line = 0, std::string hash = {}) {
+        Json action{{"op","panel"},{"query",{{"op","read"},{"id",id},{"offset",offset}}},{"search",wiki_search_}};
+        if (line) action.update({{"line",line},{"hash",std::move(hash)}});
+        wiki_queue(std::move(action), "read");
     };
 
     strong(theme_, "게임 Wiki");
@@ -117,22 +120,31 @@ void Editor::wiki_panel()
     if (unsaved()) wrapped(amber, "아직 저장하지 않은 변경은 포함하지 않습니다.");
     if (wiki_.value("checking", false)) return;
     if (!ImGui::BeginTabBar("##wiki.tabs")) return;
-    if (connected && ImGui::BeginTabItem("기획 대조")) {
+    if (connected && ImGui::BeginTabItem("기획 대조",nullptr,wiki_focus_audit_ ? ImGuiTabItemFlags_SetSelected : 0)) {
+        wiki_focus_audit_ = false;
         if (wiki_.contains("counts")) {
             const auto& counts = wiki_.at("counts");
             const auto total = wiki_.value("total", 0);
+            if (!counts.value(wiki_filter_, 0)) wiki_filter_.clear();
             const auto cols = width < 450*s ? 2 : 5;
             if (ImGui::BeginTable("wiki.counts", cols, ImGuiTableFlags_SizingStretchSame)) {
                 for (const auto& grade : grades) {
                     ImGui::TableNextColumn();
                     const auto count = counts.value(grade.key, 0);
-                    tint(grade.shade, std::format("{}  {}", grade.label, count));
+                    const bool chosen = wiki_filter_ == grade.key;
+                    const auto label = std::format("{}  {}", grade.label, count);
+                    ImGui::PushStyleColor(ImGuiCol_Text, grade.shade);
+                    if (ImGui::Selectable(label.c_str(), chosen, count ? 0 : ImGuiSelectableFlags_Disabled))
+                        wiki_filter_ = chosen ? "" : grade.key;
+                    ImGui::PopStyleColor();
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", chosen ? "전체 조건 표시" : "이 판정만 표시");
+                    record(std::string("wiki.filter.") + grade.key, grade.label, count > 0, {}, chosen, "radio");
                 }
                 ImGui::EndTable();
             }
             if (total == 0) {
                 wrapped(muted, "기획서에 체크리스트를 적으면 저장한 게임과 대조합니다. 판정 규칙이 없는 항목은 직접 확인합니다.");
-                wrapped(sky, "- [ ] 이동 속도 5 m/s  <!-- mach:settings.movement_speed = 5 -->");
+                wrapped(sky, "- [ ] 이동 속도 5 m/s\n- [ ] 공격력 17\n- [ ] 카메라 3인칭");
             } else if (ImGui::BeginTable("wiki.audit", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg |
                 ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY, {0,std::max(102*s, ImGui::GetContentRegionAvail().y - 24*s)})) {
                 ImGui::TableSetupColumn("판정", ImGuiTableColumnFlags_WidthFixed, 82*s);
@@ -140,11 +152,30 @@ void Editor::wiki_panel()
                 ImGui::TableSetupColumn("확인 근거", ImGuiTableColumnFlags_WidthStretch, 1.5f);
                 ImGui::TableSetupScrollFreeze(0,1);
                 ImGui::TableHeadersRow();
+                int row = 0;
                 for (const auto& item : wiki_.at("items")) {
+                    ++row;
+                    if (!wiki_filter_.empty() && item.at("status") != wiki_filter_) continue;
                     ImGui::TableNextColumn();
                     for (const auto& grade : grades) if (item.at("status") == grade.key) tint(grade.shade, grade.label);
                     ImGui::TableNextColumn();
-                    wrapped(ink, text(item,"title"));
+                    if (item.contains("source")) {
+                        const auto line = item.at("line").get<int>();
+                        const auto key = "wiki.source." + std::to_string(row);
+                        const auto& title = text(item,"title");
+                        ImGui::PushID(row);
+                        const auto pos = ImGui::GetCursorScreenPos();
+                        const auto width_left = std::max(12*s, ImGui::GetContentRegionAvail().x);
+                        const auto height = ImGui::CalcTextSize(title.c_str(), nullptr, false, width_left).y;
+                        if (ImGui::Selectable("##source",false,available ? 0 : ImGuiSelectableFlags_Disabled,{width_left,height})) {
+                            read_note(item.at("source"),0,line,item.value("hash",""));
+                            wiki_focus_note_ = true;
+                        }
+                        ImGui::GetWindowDrawList()->AddText(nullptr,0,pos,sky,title.c_str(),nullptr,width_left);
+                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("기획서 열기 · %s · %d행", text(item,"source").c_str(),line);
+                        record(key,"기획서 원문 열기",available);
+                        ImGui::PopID();
+                    } else wrapped(ink, text(item,"title"));
                     ImGui::TableNextColumn();
                     wrapped(muted, text(item,"reason"));
                 }
@@ -154,7 +185,8 @@ void Editor::wiki_panel()
         }
         ImGui::EndTabItem();
     }
-    if (connected && ImGui::BeginTabItem("노트 탐색")) {
+    if (connected && ImGui::BeginTabItem("노트 탐색",nullptr,wiki_focus_note_ ? ImGuiTabItemFlags_SetSelected : 0)) {
+        wiki_focus_note_ = false;
         ImGui::SetNextItemWidth(std::min(310*s,std::max(90*s,width - 84*s)));
         const bool enter = ImGui::InputTextWithHint("##wiki.query","노트 제목, 본문 또는 태그", &wiki_search_, ImGuiInputTextFlags_EnterReturnsTrue);
         record("wiki.search","노트 검색어",true,{},{}, "text");
@@ -185,7 +217,16 @@ void Editor::wiki_panel()
         if (ImGui::BeginChild("##wiki.preview", {0,0}, ImGuiChildFlags_Borders)) {
             if (!wiki_note_.is_object()) wrapped(muted,"노트를 선택해 연결 관계와 내용을 읽어 보세요.");
             else {
-                tint(accent, text(wiki_note_,"id"));
+                if (wiki_scroll_top_) {
+                    ImGui::SetScrollY(0);
+                    wiki_scroll_top_ = false;
+                }
+                if (wiki_note_.contains("line")) {
+                    tint(accent, std::format("{}  ·  {}행", text(wiki_note_,"id"), wiki_note_.at("line").get<int>()));
+                    ImGui::SameLine();
+                    if (button("wiki.full","원문 전체",Glyph::list,available)) read_note(wiki_note_.at("id"));
+                    wrapped(sky, text(wiki_note_,"selected"));
+                } else tint(accent, text(wiki_note_,"id"));
                 if (wiki_graph_.is_object()) {
                     ImGui::BeginDisabled(!available);
                     for (const auto& node : wiki_graph_.at("nodes")) {
@@ -210,6 +251,7 @@ void Editor::wiki_panel()
     }
     if (ImGui::BeginTabItem("연결과 버전")) {
         if (connected) {
+            private_wiki_frame_ = true;
             wrapped(muted, text(wiki_, "directory"));
             auto auto_write = wiki_.value("automatic",false), share = wiki_.value("share",false);
             ImGui::BeginDisabled(!available);

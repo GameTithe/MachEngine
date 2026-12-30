@@ -307,6 +307,16 @@ void Editor::project_browser()
             }
         } catch (const std::exception& e) { open_error_ = e.what(); }
     }
+    const auto previous = fs::u8path(MAHA_SOURCE_ROOT) / "out" / "projects";
+    std::error_code ec;
+    if (workspace_.filename() == L"MachProjects" && fs::is_directory(previous, ec)) {
+        ImGui::SameLine();
+        if (button("project.legacy", "이전 프로젝트", Glyph::folder, available, {}, false, 0, "이전 out/projects 폴더 보기")) {
+            workspace_ = previous;
+            scan_projects();
+            touch();
+        }
+    }
     ImGui::SameLine();
     ImGui::PushTextWrapPos(0);
     tint(muted, utf8(workspace_));
@@ -392,6 +402,7 @@ void Editor::toolbar()
             if (ImGui::MenuItem("새 프로젝트", "Ctrl+N", false, available)) pending_new_ = true;
             if (ImGui::MenuItem("기존 프로젝트 열기", "Ctrl+O", false, available)) pending_open_ = true;
             if (ImGui::MenuItem("프로젝트 설정", "Ctrl+,")) submit({{"op","panel"},{"panel","modules"},{"visible",true}});
+            if (ImGui::MenuItem("프로젝트 Wiki")) submit({{"op","panel"},{"panel","wiki"},{"visible",true}});
             if (ImGui::MenuItem("디스크에서 다시 읽기", "Ctrl+Shift+R", false, available)) submit({{"op","refresh"}});
             if (unsaved()) tint(amber,"전환하기 전에 저장하세요.");
             ImGui::SeparatorText("프로젝트");
@@ -631,6 +642,7 @@ void Editor::dialog()
 
 void Editor::draw()
 {
+    private_wiki_frame_ = false;
     controls_ = Json::array();
     if (document_.root.empty()) {
         startup();

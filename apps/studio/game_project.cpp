@@ -140,7 +140,8 @@ Json game_project_info(const fs::path& root)
 {
     const auto git = root.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW((root / ".git").c_str());
     Json info{{"engine", engine_version()}, {"pinned", nullptr}, {"pin_hash", ""}, {"status", "invalid"},
-              {"git", git != INVALID_FILE_ATTRIBUTES && !(git & FILE_ATTRIBUTE_REPARSE_POINT)}};
+              {"git", git != INVALID_FILE_ATTRIBUTES && (git & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+                      !(git & FILE_ATTRIBUTE_REPARSE_POINT)}};
     if (root.empty()) {
         info["status"] = "unversioned";
         return info;

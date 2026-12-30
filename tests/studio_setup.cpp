@@ -395,6 +395,27 @@ void test(bool extension)
         frame();
     }
     check(!fs::exists(root / "TestWorld" / "Wiki"), "Duplicate local Wiki created");
+    click("assistant.wiki");
+    const auto wait_for = [&](const char* key) {
+        for (;;) {
+            for (const auto& c : editor.controls())
+                if (c.at("id") == key && c.at("visible") == true && c.at("enabled") == true) return;
+            check(std::chrono::steady_clock::now() < deadline, std::string("Missing Wiki control ") + key);
+            frame();
+        }
+    };
+    wait_for("wiki.source.1");
+    click("wiki.filter.review");
+    check(control("wiki.filter.review").at("value") == true,"Audit filter did not select its group");
+    frame("wiki-filter.png");
+    click("wiki.source.1");
+    wait_for("wiki.full");
+    frame("wiki-source.png");
+    click("wiki.full");
+    wait_for("wiki.map");
+    click("wiki.map");
+    wait_for("wiki.history");
+    frame("wiki-map.png");
 #endif
     std::ifstream file(root / "TestWorld" / "project.maha.json");
     const auto project = Json::parse(file);

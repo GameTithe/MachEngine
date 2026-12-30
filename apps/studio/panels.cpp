@@ -1343,6 +1343,7 @@ void Editor::assistant()
             panel("wiki").open = true;
             focus_panel_ = "wiki";
         }
+        record("assistant.wiki","프로젝트 Wiki",true,{{"op","panel"},{"panel","wiki"},{"visible",true}});
         if (ImGui::IsItemHovered()) {
             ImGui::BeginTooltip();
             ImGui::TextUnformatted(linked ? "기획서와 시스템 노트에서 관련 내용을 참조합니다." : "프로젝트 Wiki 연결과 설정");

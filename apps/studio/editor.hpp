@@ -110,7 +110,8 @@ private:
     std::chrono::steady_clock::time_point next_wiki_poll_{};
     Json wiki_ = Json::object(), game_project_ = Json::object();
     Json wiki_hits_, wiki_note_, wiki_graph_, wiki_sources_;
-    std::string wiki_error_, wiki_search_;
+    std::string wiki_error_, wiki_search_, wiki_filter_;
+    bool wiki_focus_note_{}, wiki_focus_audit_{}, wiki_scroll_top_{}, private_wiki_frame_{};
     void wiki_panel();
     void wiki_options(WikiOptions& options, bool creating);
     void wiki_browse(WikiOptions& options);
