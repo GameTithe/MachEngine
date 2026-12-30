@@ -1,6 +1,9 @@
 name: Approve completed Codex reviews
 
 on:
+  workflow_run:
+    workflows: [Windows checks]
+    types: [completed]
   issue_comment:
     types: [created, edited]
   workflow_dispatch:
@@ -15,6 +18,9 @@ permissions: {}
 jobs:
   approve:
     if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.conclusion == 'success') ||
       (github.event.issue.pull_request &&
        github.event.comment.user.id == 199175422 &&
        github.event.sender.id == 199175422 &&
@@ -24,9 +30,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       pull-requests: write
     concurrency:
-      group: codex-approval-${{ github.event.issue.number || inputs.pull_request }}
+      group: codex-approval-${{ github.event.issue.number || github.event.workflow_run.pull_requests[0].number || inputs.pull_request }}
     steps:
       - name: Apply the review verdict to the reviewed commit
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -35,7 +42,10 @@ jobs:
             const codexId = 199175422;
             const summaryMarker = '<!-- codex-pull-request-review-summary -->';
             const approvalMarker = '<!-- machengine-codex-approval -->';
-            const pullNumber = Number(context.payload.issue?.number ?? context.payload.inputs?.pull_request);
+            const finished = context.payload.workflow_run;
+            if (finished && !finished.pull_requests?.length) return core.info('No associated PR.');
+            const pullNumber = Number(context.payload.issue?.number ?? context.payload.inputs?.pull_request ??
+              finished?.pull_requests[0].number);
             if (!Number.isSafeInteger(pullNumber) || pullNumber < 1) {
               throw new Error('A positive pull request number is required.');
             }
@@ -141,9 +151,20 @@ jobs:
               return;
             }
 
+            // Only the default branch's workflow can grant approval. Never execute PR code here.
+            const checks = await github.rest.actions.listWorkflowRuns({
+              ...context.repo, workflow_id: 'windows-checks.yml', event: 'pull_request',
+              head_sha: pull.head.sha, per_page: 100,
+            });
+            const run = checks.data.workflow_runs.find(r => r.pull_requests.some(p =>
+              p.number === pullNumber && p.head.sha === pull.head.sha && p.base.ref === pull.base.ref));
+            if (!run || run.conclusion !== 'success') {
+              return core.info('Waiting for Windows checks on this PR revision.');
+            }
+            if (!isSamePull(await getPull())) return;
             await github.rest.pulls.createReview({
               ...target,
               commit_id: pull.head.sha,
               event: 'APPROVE',
-              body: approvalMarker + '\n\nCodex가 이 커밋의 리뷰를 완료했습니다. 해결이 필요한 [important] 이슈가 없습니다.',
+              body: approvalMarker + '\n\nCodex 리뷰와 [Windows 검사](' + run.html_url + ')가 끝났습니다. 해결이 필요한 [important] 이슈가 없습니다.',
             });
