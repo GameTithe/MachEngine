@@ -23,6 +23,7 @@ void Editor::wiki_installed(const std::string& op)
         wiki_hits_ = wiki_note_ = wiki_graph_ = wiki_sources_ = nullptr;
         wiki_search_.clear();
         wiki_filter_.clear();
+        wiki_first_ = 0;
         wiki_focus_note_ = false;
         wiki_focus_audit_ = true;
         wiki_error_.clear();
@@ -43,11 +44,11 @@ void Editor::wiki_installed(const std::string& op)
 
 Json Editor::wiki_state() const
 {
-    auto info = wiki_;
-    info.erase("directory");
-    info.erase("binding_id");
-    info.erase("items");
-    info.erase("warnings");
+    // Avoid copying document paths, titles and the full checklist into every state/screenshot query.
+    auto info = Json::object();
+    for (const auto* key : {"checking","local","automatic","share","paused","cached","revision","notes","designs",
+        "counts","total","truncated","skipped","verified","updated","writes"})
+        if (wiki_.contains(key)) info[key] = wiki_.at(key);
     info["pending"] = !wiki_tasks_.empty();
     info["connected"] = wiki_.value("connected", false);
     info["error"] = !wiki_error_.empty();
@@ -132,6 +133,7 @@ void Editor::wiki_poll()
                     if (config || changed) {
                         wiki_hits_ = wiki_note_ = wiki_graph_ = wiki_sources_ = nullptr;
                         wiki_filter_.clear();
+                        wiki_first_ = 0;
                         wiki_search_.clear();
                         wiki_focus_note_ = false;
                         wiki_focus_audit_ = op == "attach" || changed;

@@ -108,6 +108,22 @@ test("bounded AI references exclude metadata, comments and unrelated tasks and f
     await assert.rejects(f.call({op:"panel",query:{op:"read",id:"검술"},line:2,hash:source}),{code:"E_WIKI_STALE"});
 });
 
+test("editor filters and paged MCP audit can open matching items after the first 60 rows", async t => {
+    const f = game(t);
+    writeFileSync(f.plan,"- [ ] 검술 연출 확인\n".repeat(999) + "- [ ] 공격력 10\n- [ ] 한도 초과\n");
+    const status = await f.attach();
+    assert.equal(status.total,1000);
+    assert.equal(status.truncated,true);
+    const page = await f.request({op:"audit",offset:999,limit:1});
+    const row = (status.items as RecordValue[])[999];
+    assert.equal(row.line,1000);
+    assert.equal(row.status,"match");
+    assert.equal((page.items as RecordValue[])[0].id,row.id);
+    const selected = await f.call({op:"panel",query:{op:"read",id:row.source},hash:row.hash,line:row.line});
+    assert.match(String(selected.selected),/공격력 10/);
+    assert.equal((await f.call({op:"sync"})).writes,0);
+});
+
 test("locked updates reject stale hashes, markup, scope changes and writes to the planning document", async t => {
     const f = game(t);
     const input = readFileSync(f.plan);

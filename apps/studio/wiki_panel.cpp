@@ -8,6 +8,7 @@
 #include <imgui_stdlib.h>
 #include <algorithm>
 #include <format>
+#include <utility>
 
 namespace maha::studio {
 using namespace ui;
@@ -20,12 +21,31 @@ struct Grade {
 };
 constexpr Grade grades[] = {{"match", "일치", accent}, {"missing", "미구현", red},
     {"mismatch", "불일치", amber}, {"review", "확인 필요", sky}, {"engine", "엔진 요청", violet}};
+constexpr auto wiki_window = "프로젝트 Wiki###wiki.big";
 
 void wrapped(ImU32 shade, const std::string& text)
 {
     ImGui::PushTextWrapPos(0);
     tint(shade, text);
     ImGui::PopTextWrapPos();
+}
+
+void preview(Theme& theme, const std::string& body)
+{
+    // Keep source notes verbatim. Give headings in generated pages the editor's own typography.
+    for (std::size_t pos = 0; pos < body.size();) {
+        const auto end = body.find('\n', pos);
+        const auto line = body.substr(pos, end - pos);
+        if (line.starts_with("## ") || line.starts_with("# ")) {
+            gap(3*theme.scale);
+            ImGui::PushFont(theme.bold, 0);
+            wrapped(line.starts_with("## ") ? sky : accent, line.substr(line.find(' ') + 1));
+            ImGui::PopFont();
+        } else if (!line.empty()) wrapped(line.starts_with("- ") ? ink : muted, line);
+        else gap(1*theme.scale);
+        if (end == std::string::npos) break;
+        pos = end + 1;
+    }
 }
 
 const std::string& text(const Json& data, const char* key)
@@ -81,6 +101,18 @@ void Editor::wiki_options(WikiOptions& options, bool creating)
 
 void Editor::wiki_panel()
 {
+    if (!ImGui::IsPopupOpen(wiki_window)) return wiki_contents(false);
+    const auto* view = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(view->GetCenter(),ImGuiCond_Always,{.5f,.5f});
+    ImGui::SetNextWindowSize({std::min(1320*theme_.scale,view->Size.x*.94f),view->Size.y*.88f});
+    if (ImGui::BeginPopupModal(wiki_window,nullptr,ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoResize)) {
+        wiki_contents(true);
+        ImGui::EndPopup();
+    }
+}
+
+void Editor::wiki_contents(bool expanded)
+{
     const auto s = theme_.scale;
     const auto width = ImGui::GetContentRegionAvail().x;
     const bool connected = wiki_.value("connected", false);
@@ -93,14 +125,26 @@ void Editor::wiki_panel()
         wiki_queue(std::move(action), "read");
     };
 
-    strong(theme_, "게임 Wiki");
+    const bool restore = std::exchange(wiki_restore_tab_,false);
+    const auto select = [&](WikiTab tab) {
+        return restore && wiki_tab_ == tab ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+    };
+    if (expanded) {
+        if (button("wiki.collapse","패널로 돌아가기",Glyph::cross) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            wiki_restore_tab_ = true;
+            ImGui::CloseCurrentPopup();
+        }
+    } else if (button("wiki.expand","넓게 보기",Glyph::scale)) {
+        wiki_restore_tab_ = true;
+        ImGui::OpenPopup(wiki_window);
+    }
     ImGui::SameLine();
     if (!wiki_tasks_.empty()) tint(sky, "문서 확인 중");
     else if (!connected) tint(muted, "연결 안 됨");
     else if (wiki_.value("paused", false)) tint(amber, "자동 기록 꺼짐");
     else tint(accent, std::format("문서 {}개  ·  r{}", wiki_.value("notes",0), wiki_.value("revision",0)));
     if (connected) {
-        if (width >= 410*s) ImGui::SameLine();
+        if (width >= 500*s) ImGui::SameLine();
         if (button("wiki.sync","지금 동기화",Glyph::reload,available)) wiki_queue({{"op","manual"}}, "sync");
         ImGui::SameLine();
         if (button("wiki.folder","폴더 열기",Glyph::folder,available)) {
@@ -120,12 +164,17 @@ void Editor::wiki_panel()
     if (unsaved()) wrapped(amber, "아직 저장하지 않은 변경은 포함하지 않습니다.");
     if (wiki_.value("checking", false)) return;
     if (!ImGui::BeginTabBar("##wiki.tabs")) return;
-    if (connected && ImGui::BeginTabItem("기획 대조",nullptr,wiki_focus_audit_ ? ImGuiTabItemFlags_SetSelected : 0)) {
+    if (connected && ImGui::BeginTabItem("기획 대조",nullptr,wiki_focus_audit_ ? ImGuiTabItemFlags_SetSelected : select(WikiTab::audit))) {
         wiki_focus_audit_ = false;
+        if (!restore) wiki_tab_ = WikiTab::audit;
         if (wiki_.contains("counts")) {
             const auto& counts = wiki_.at("counts");
             const auto total = wiki_.value("total", 0);
-            if (!counts.value(wiki_filter_, 0)) wiki_filter_.clear();
+            bool reset_scroll = false;
+            if (!wiki_filter_.empty() && !counts.value(wiki_filter_, 0)) {
+                wiki_filter_.clear();
+                wiki_first_ = 0;
+            }
             const auto cols = width < 450*s ? 2 : 5;
             if (ImGui::BeginTable("wiki.counts", cols, ImGuiTableFlags_SizingStretchSame)) {
                 for (const auto& grade : grades) {
@@ -134,28 +183,50 @@ void Editor::wiki_panel()
                     const bool chosen = wiki_filter_ == grade.key;
                     const auto label = std::format("{}  {}", grade.label, count);
                     ImGui::PushStyleColor(ImGuiCol_Text, grade.shade);
-                    if (ImGui::Selectable(label.c_str(), chosen, count ? 0 : ImGuiSelectableFlags_Disabled))
+                    if (ImGui::Selectable(label.c_str(), chosen, count ? 0 : ImGuiSelectableFlags_Disabled)) {
                         wiki_filter_ = chosen ? "" : grade.key;
+                        wiki_first_ = 0;
+                        reset_scroll = true;
+                    }
                     ImGui::PopStyleColor();
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", chosen ? "전체 조건 표시" : "이 판정만 표시");
                     record(std::string("wiki.filter.") + grade.key, grade.label, count > 0, {}, chosen, "radio");
                 }
                 ImGui::EndTable();
             }
+            constexpr int page = 40;
+            const int rows = wiki_filter_.empty() ? total : counts.value(wiki_filter_,0);
+            if (wiki_first_ >= rows) wiki_first_ = 0;
+            if (rows > page) {
+                if (button("wiki.prev","이전",Glyph::none,wiki_first_ > 0)) {
+                    wiki_first_ -= page;
+                    reset_scroll = true;
+                }
+                ImGui::SameLine();
+                if (button("wiki.more","다음",Glyph::arrow,wiki_first_ + page < rows)) {
+                    wiki_first_ += page;
+                    reset_scroll = true;
+                }
+                ImGui::SameLine();
+                tint(muted,std::format("{}–{} / {}",wiki_first_ + 1,std::min(wiki_first_ + page,rows),rows));
+            }
             if (total == 0) {
                 wrapped(muted, "기획서에 체크리스트를 적으면 저장한 게임과 대조합니다. 판정 규칙이 없는 항목은 직접 확인합니다.");
                 wrapped(sky, "- [ ] 이동 속도 5 m/s\n- [ ] 공격력 17\n- [ ] 카메라 3인칭");
             } else if (ImGui::BeginTable("wiki.audit", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg |
-                ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY, {0,std::max(102*s, ImGui::GetContentRegionAvail().y - 24*s)})) {
+                ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY, {0,std::max(82*s, ImGui::GetContentRegionAvail().y - (wiki_.value("truncated",false) ? 24*s : 0))})) {
+                if (reset_scroll) ImGui::SetScrollY(0);
                 ImGui::TableSetupColumn("판정", ImGuiTableColumnFlags_WidthFixed, 82*s);
                 ImGui::TableSetupColumn("수용 조건", ImGuiTableColumnFlags_WidthStretch, 1.1f);
                 ImGui::TableSetupColumn("확인 근거", ImGuiTableColumnFlags_WidthStretch, 1.5f);
                 ImGui::TableSetupScrollFreeze(0,1);
                 ImGui::TableHeadersRow();
-                int row = 0;
+                int row = 0, matching = 0;
                 for (const auto& item : wiki_.at("items")) {
                     ++row;
                     if (!wiki_filter_.empty() && item.at("status") != wiki_filter_) continue;
+                    if (++matching <= wiki_first_) continue;
+                    if (matching > wiki_first_ + page) break;
                     ImGui::TableNextColumn();
                     for (const auto& grade : grades) if (item.at("status") == grade.key) tint(grade.shade, grade.label);
                     ImGui::TableNextColumn();
@@ -181,12 +252,13 @@ void Editor::wiki_panel()
                 }
                 ImGui::EndTable();
             }
-            if (wiki_.value("truncated",false) || total > 60) wrapped(amber, "일부 조건만 표시했습니다. 기획 대조 노트를 확인하세요.");
+            if (wiki_.value("truncated",false)) wrapped(amber, "일부 조건만 집계했습니다. 기획 대조 노트를 확인하세요.");
         }
         ImGui::EndTabItem();
     }
-    if (connected && ImGui::BeginTabItem("노트 탐색",nullptr,wiki_focus_note_ ? ImGuiTabItemFlags_SetSelected : 0)) {
+    if (connected && ImGui::BeginTabItem("노트 탐색",nullptr,wiki_focus_note_ ? ImGuiTabItemFlags_SetSelected : select(WikiTab::notes))) {
         wiki_focus_note_ = false;
+        if (!restore) wiki_tab_ = WikiTab::notes;
         ImGui::SetNextItemWidth(std::min(310*s,std::max(90*s,width - 84*s)));
         const bool enter = ImGui::InputTextWithHint("##wiki.query","노트 제목, 본문 또는 태그", &wiki_search_, ImGuiInputTextFlags_EnterReturnsTrue);
         record("wiki.search","노트 검색어",true,{},{}, "text");
@@ -227,7 +299,8 @@ void Editor::wiki_panel()
                     if (button("wiki.full","원문 전체",Glyph::list,available)) read_note(wiki_note_.at("id"));
                     wrapped(sky, text(wiki_note_,"selected"));
                 } else tint(accent, text(wiki_note_,"id"));
-                if (wiki_graph_.is_object()) {
+                if (wiki_graph_.is_object() && wiki_graph_.at("nodes").size() > 1 &&
+                    (expanded || ImGui::CollapsingHeader("연결된 노트"))) {
                     ImGui::BeginDisabled(!available);
                     for (const auto& node : wiki_graph_.at("nodes")) {
                         if (node.at("id") == wiki_note_.at("id")) continue;
@@ -241,7 +314,8 @@ void Editor::wiki_panel()
                     ImGui::NewLine();
                 }
                 ImGui::Separator();
-                wrapped(ink, text(wiki_note_,"body"));
+                if (wiki_note_.value("managed",false)) preview(theme_,text(wiki_note_,"body"));
+                else wrapped(ink, text(wiki_note_,"body"));
                 if (!wiki_note_.at("next").is_null() && button("wiki.next","다음 내용",Glyph::arrow,available))
                     read_note(wiki_note_.at("id"),wiki_note_.at("next").get<int>());
             }
@@ -249,7 +323,8 @@ void Editor::wiki_panel()
         ImGui::EndChild();
         ImGui::EndTabItem();
     }
-    if (ImGui::BeginTabItem("연결과 버전")) {
+    if (ImGui::BeginTabItem("연결과 버전", nullptr, select(WikiTab::settings))) {
+        if (!restore) wiki_tab_ = WikiTab::settings;
         if (connected) {
             private_wiki_frame_ = true;
             wrapped(muted, text(wiki_, "directory"));

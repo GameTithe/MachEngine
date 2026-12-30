@@ -6,7 +6,7 @@ import { audit, collectEvidence } from "./evidence.ts";
 import { checkedQuery } from "./protocol.ts";
 import { automaticReference, cached, historyEntries, synchronize, validateEvidence, type Trigger } from "./sync.ts";
 import { managedDir, openVault, type Note, type Vault } from "./vault.ts";
-import { visibleText } from "./vault-markdown.ts";
+import { mapLinks, visibleText } from "./vault-markdown.ts";
 
 function requireArgs(valid: unknown): asserts valid {
     if (!valid) throw new AgentError("E_ARGUMENT", "프로젝트 Wiki 요청 형식을 확인하세요.");
@@ -188,7 +188,8 @@ export async function handleWiki({ project: input, id, trigger, action }: Worker
                     // A single scan supplies the preview and its neighbors from the same generation.
                     const navigation = { graph:vault.graph(note.id,1), hits:vault.search(String(action.search ?? ""),32) };
                     const body = note.managed
-                        ? note.body.replace(/^<!-- (?:\/?machstudio:(?:generated|links)|wiki-state)(?: [0-9a-f]{64})? -->\r?\n?/gm, "")
+                        ? mapLinks(note.body.replace(/^<!-- (?:\/?machstudio:(?:generated|links)|wiki-state)(?: [0-9a-f]{64})? -->\r?\n?/gm, ""),
+                            ({name,alias,anchor}) => (alias || name.split("/").at(-1) || name) + anchor)
                         : note.body;
                     if (typeof action.line === "number" && !note.managed) {
                         requireArgs(Number.isSafeInteger(action.line) && action.line >= 1 && action.line <= 524288);

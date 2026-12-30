@@ -11,7 +11,7 @@ const history = "06 변경 이력/개발 이력";
 const checks = "05 개발/검증 기록";
 const decisions = "05 개발/기술 결정";
 const requests = "05 개발/엔진 기능 요청";
-// Cross-project summaries can quote every task. Only include the individual source notes automatically.
+// Aggregate notes can quote every task. Only include the individual source notes automatically.
 const aggregate = new Set([overview,checklist,requests].map(id => managedDir + "/" + id));
 export function automaticReference(id: string) {
     return !aggregate.has(id) && !id.startsWith(managedDir + "/" + history.split("/")[0] + "/");
@@ -56,7 +56,7 @@ export function historyEntries(vault: Vault): string[] {
 
 function summarizeAudit(result: AuditResult, vault:Vault) {
     return { counts: result.counts, truncated: result.truncated, skipped:result.skipped, total: result.items.length,
-        items: result.items.slice(0, 60).map(item => ({
+        items: result.items.map(item => ({
             id: item.id, source:item.source, hash:vault.read(item.source).hash, line:item.line, title: item.title.slice(0, 240),
             status: item.status, reason: item.reason.slice(0, 260),
         })) };

@@ -373,7 +373,12 @@ void test(bool extension)
 #ifdef MAHA_STUDIO_WIKI_AVAILABLE
     const auto book = root / "Design" / "TestWorld";
     fs::create_directories(book);
-    std::ofstream(book / "Plan.md", std::ios::binary) << "# TestWorld\n\n- [ ] Check the lighting\n";
+    {
+        std::ofstream plan(book / "Plan.md",std::ios::binary);
+        plan << "# TestWorld\n\n- [ ] 저녁 조명에서도 검의 궤적이 보인다\n";
+        for (int n = 2; n <= 61; ++n) plan << "- [ ] 전투 체감 확인 " << n << "\n";
+        plan << "- [ ] 공격력 10\n";
+    }
     click("wiki.existing");
     check(!control("wiki.share").at("value").get<bool>() && !control("project.create").at("enabled").get<bool>(),
           "Existing design was shared by default or accepted without a path");
@@ -405,6 +410,12 @@ void test(bool extension)
         }
     };
     wait_for("wiki.source.1");
+    click("wiki.more");
+    wait_for("wiki.source.41");
+    click("wiki.prev");
+    wait_for("wiki.source.1");
+    click("wiki.filter.match");
+    wait_for("wiki.source.62");
     click("wiki.filter.review");
     check(control("wiki.filter.review").at("value") == true,"Audit filter did not select its group");
     frame("wiki-filter.png");
@@ -416,6 +427,11 @@ void test(bool extension)
     click("wiki.map");
     wait_for("wiki.history");
     frame("wiki-map.png");
+    click("wiki.expand");
+    wait_for("wiki.history");
+    frame("wiki-expanded.png");
+    click("wiki.collapse");
+    wait_for("wiki.history");
 #endif
     std::ifstream file(root / "TestWorld" / "project.maha.json");
     const auto project = Json::parse(file);

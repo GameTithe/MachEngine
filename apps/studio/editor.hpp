@@ -112,7 +112,11 @@ private:
     Json wiki_hits_, wiki_note_, wiki_graph_, wiki_sources_;
     std::string wiki_error_, wiki_search_, wiki_filter_;
     bool wiki_focus_note_{}, wiki_focus_audit_{}, wiki_scroll_top_{}, private_wiki_frame_{};
+    enum class WikiTab { audit, notes, settings } wiki_tab_{WikiTab::audit};
+    int wiki_first_{};
+    bool wiki_restore_tab_{};
     void wiki_panel();
+    void wiki_contents(bool expanded);
     void wiki_options(WikiOptions& options, bool creating);
     void wiki_browse(WikiOptions& options);
     void wiki_queue(Json action, std::string_view event, std::shared_ptr<Query> query = {});
