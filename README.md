@@ -93,8 +93,11 @@ Visual Studio C++ 데스크톱 개발 도구, Windows SDK, CMake 및 Node LTS가
 ```powershell
 git clone --depth 1 --branch 0.749 https://github.com/luau-lang/luau.git out/deps/luau
 powershell -NoProfile -ExecutionPolicy RemoteSigned -File tools/doctor.ps1
-cmake --workflow --preset windows-build-test
+node tools/ci/check.mjs --list
+node tools/ci/check.mjs
 ```
+
+로컬에서는 변경한 기능을 검사합니다. PR에서는 GitHub Actions가 핵심 검사와 변경 영향 검사를 실행합니다. 매일 한국 시간 오전 4시 17분에 main 회귀 검사를 예약합니다. [실행 방법과 GPU 범위, 실패 대응](docs/windows-checks.md)을 확인하세요.
 
 PATH에 CMake가 없으면 Visual Studio에 포함된 `cmake.exe`를 사용합니다. 환경 검사는 `reports/doctor.json`에 실제 도구 경로와 버전을 기록합니다. 도구가 없거나 잠금과 다르면 `E_ENV`와 종료 코드 1을 반환합니다. 개발 및 출시 빌드에는 각각 `windows-development`, `windows-shipping` 프리셋을 사용합니다.
 
