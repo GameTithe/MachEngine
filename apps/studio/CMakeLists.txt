@@ -30,6 +30,7 @@ target_link_libraries(studio_compositor PUBLIC studio_imgui MahaModule_maha_dren
     PRIVATE windowscodecs ole32 crypt32 d3dcompiler nlohmann_json::nlohmann_json maha_asset_import)
 
 add_library(studio_editor STATIC document.cpp creation.cpp project_sections.cpp bridge.cpp editor.cpp clipboard_image.cpp ui.cpp panels.cpp setup.cpp
+    wiki.cpp wiki_panel.cpp
     asset_ui.cpp asset_library_ui.cpp asset_generation_ui.cpp asset_client.cpp)
 target_compile_options(studio_editor PRIVATE /utf-8)
 target_compile_definitions(studio_editor PUBLIC "MAHA_SOURCE_ROOT=\"${PROJECT_SOURCE_DIR}\"")

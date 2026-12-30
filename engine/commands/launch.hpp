@@ -56,6 +56,7 @@ modules::Json package_player(const std::filesystem::path& project, const modules
 Json ask_studio(std::string_view pipe, std::string_view prompt, std::uint64_t revision,
                 std::string_view context, std::stop_token stop, std::string_view model, std::string_view effort,
                 const std::filesystem::path& image);
+Json studio_wiki(const Json& request);
 Json produce_assets(const std::filesystem::path& python, const std::filesystem::path& cook, const Json& gameplay,
                    const std::filesystem::path& project, const std::filesystem::path& job, const Json& request,
                    std::stop_token stop, const std::function<void(std::string)>& status);

@@ -1269,6 +1269,23 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     return provenance;
 }
 
+Json studio_wiki(const Json& request)
+{
+    const auto node = fs::u8path(MAHA_NODE_COMMAND);
+    const auto script = source_root / "tools" / "studio-agent" / "wiki-worker.ts";
+    if (!node.is_absolute() || !fs::is_regular_file(node) || !fs::is_regular_file(script))
+        throw ValidationError("E_ENV", "", "프로젝트 Wiki에는 Node.js 24 이상과 Wiki 제작 도구가 필요합니다.");
+    const AgentFiles files;
+    const auto output = files.directory / "reply.json";
+    const auto input = request.dump();
+    const auto status = run_process(node, {script.native()}, source_root, output, {}, input, 10'000);
+    const auto reply = Json::parse(read_all(output), nullptr, false);
+    if (!reply.is_object() || !reply.contains("ok") || reply.at("ok") != (status == 0) ||
+        !reply.contains(status == 0 ? "result" : "error") || !reply.at(status == 0 ? "result" : "error").is_object())
+        throw ValidationError("E_WIKI_PROTOCOL", "", "Wiki 응답을 읽을 수 없습니다. Node.js 버전을 확인하세요.");
+    return reply;
+}
+
 Json ask_studio(std::string_view pipe, std::string_view prompt, std::uint64_t revision,
                 std::string_view context, std::stop_token stop, std::string_view model, std::string_view effort,
                 const std::filesystem::path& image)

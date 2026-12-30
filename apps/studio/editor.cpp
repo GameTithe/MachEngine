@@ -6,6 +6,7 @@
 #endif
 #include "editor.hpp"
 #include "creation.hpp"
+#include "game_project.hpp"
 #include "engine/assets/vfx_catalog.hpp"
 
 #include "engine/commands/launch.hpp"
@@ -96,7 +97,7 @@ Json command_list()
         {"asset_reimport", "Reimport asset_id with expected_key. Optional project-relative source and variants, style and target"},
         {"prefab", "Create, instantiate, reapply, detach or revert by entity UUID. Use apply_override or revert with a field in value"},
         {"toon_settings", "Edit a validated Toon lighting setting as an undoable draft change"},
-        {"create_project", "Create in this workspace with name, action preset, windows-x64 target, fields and request_id UUID"},
+        {"create_project", "Create in this workspace with name, action preset, windows-x64 target, fields and request_id UUID. Optional git and wiki booleans. Wiki uses a project-local directory with sharing off."},
         {"open_project", "Open an absolute project folder or project.maha.json path on a clean stopped editor"},
         {"project_section", "Replace a registered project section with module and data object"},
         {"cancel_job", "Cancel by id before publishing a project or switching Game sessions"},
@@ -112,7 +113,7 @@ Json command_list()
         {"build", "Build and verify the current configuration"}, {"refresh", "Read the saved project when clean"}})
         list.push_back({{"op", op}, {"description", detail}});
     return {{"commands", list}, {"guards", {"expected_context", "expected_revision"}},
-            {"queries", {"state", "commands", "job", "screenshot", "asset_library"}}};
+            {"queries", {"state", "commands", "job", "screenshot", "asset_library", "wiki"}}};
 }
 
 void validate_shape(const Json& command)
@@ -124,7 +125,9 @@ void validate_shape(const Json& command)
                 std::ranges::all_of(fields, [&](auto key) { return command.contains(key); }));
     };
     if (op == "create_project") {
-        exact({"name","preset","target","fields","request_id"});
+        require(command.size() == 6 + command.contains("git") + command.contains("wiki") &&
+                (!command.contains("git") || command.at("git").is_boolean()) &&
+                (!command.contains("wiki") || command.at("wiki").is_boolean()));
         const auto& id = command.at("request_id").get_ref<const std::string&>();
         const auto parsed = kernel::Uuid::parse(id);
         require(parsed && parsed->str() == id && command.at("fields").is_object() &&
@@ -292,6 +295,7 @@ Editor::Editor(void* window, fs::path workspace, fs::path project, std::string p
     if (!project.empty()) {
         try {
             install(open_project(project, catalog_));
+            wiki_installed("open");
             log("장면을 열었습니다.  " + document_.saved.at("name").get<std::string>());
         } catch (const std::exception& e) {
             open_path_ = utf8(project);
@@ -461,7 +465,8 @@ Json Editor::find_job(const std::string& id) const
     return nullptr;
 }
 
-void Editor::start_work(std::string op, const fs::path& path, const std::string& preset, Json arguments, std::string id)
+void Editor::start_work(std::string op, const fs::path& path, const std::string& preset, Json arguments, std::string id,
+                        const WikiOptions* options)
 {
     if (busy()) reject("E_BUSY", "A project operation is in progress");
     if (id.empty()) id = kernel::Uuid::generate().str();
@@ -475,7 +480,8 @@ void Editor::start_work(std::string op, const fs::path& path, const std::string&
         scene.open = true;
         focus_panel_ = scene.id;
     }
-    work_ = std::async(std::launch::async, [this, op, path, preset, id, arguments = std::move(arguments),
+    if (op == "create") pending_creation_ = options ? *options : WikiOptions{};
+    work_ = std::async(std::launch::async, [this, op, path, preset, id, initialize_git = pending_creation_.git, arguments = std::move(arguments),
         gate = gate_, control, doc = std::move(doc)]() mutable {
         const auto progress = [&](commands::BuildStep step) { control->advance(step); };
         if (op == "compose") {
@@ -512,7 +518,8 @@ void Editor::start_work(std::string op, const fs::path& path, const std::string&
         }
         if (op == "create" || op == "open") {
             if (op == "create") commands::create_project(path, preset_file(preset), catalog_, arguments,
-                [&] { progress(commands::BuildStep::publish); });
+                [&] { progress(commands::BuildStep::publish); },
+                [&](const fs::path& staging) { prepare_game_project(staging, initialize_git); });
             return open_project(path, catalog_);
         }
         if (op == "asset_reimport") {
@@ -580,6 +587,7 @@ void Editor::poll_work()
         auto result = work_.get();
         if (gate_) play_.commit_reload();
         install(std::move(result));
+        wiki_installed(op);
         if (op == "compose") {
             job_["production"] = document_.saved.at("production");
             job_["verification"] = verification();
@@ -681,7 +689,10 @@ void Editor::apply(const Json& command, bool local)
         if (const auto error = project_name_error(name); !error.empty()) reject("E_PROJECT_CREATE", error);
         const auto preset = command.at("preset").get<std::string>();
         const auto preview = commands::preview_project(preset_file(preset), catalog_, command.at("fields"));
-        start_work("create", workspace_ / fs::u8path(name), preset, preview.at("changes"), command.at("request_id"));
+        WikiOptions choices;
+        choices.git = command.value("git", false);
+        choices.enabled = command.value("wiki", false);
+        start_work("create", workspace_ / fs::u8path(name), preset, preview.at("changes"), command.at("request_id"), &choices);
         job_["request_sha256"] = modules::sha256(command.dump());
     } else if (op == "asset_settings" && command.at("visible") == false) {
         if (busy()) reject("E_BUSY", "Wait for the current job");
@@ -846,7 +857,7 @@ Json Editor::state() const
         auto projects = Json::array();
         for (const auto& path : projects_) projects.push_back(utf8(path));
         return {{"startup",true},{"project",nullptr},{"project_id",nullptr},{"workspace",utf8(workspace_)},
-            {"projects",std::move(projects)},{"renderer",std::move(renderer)},{"context",context()},
+            {"projects",std::move(projects)},{"renderer",std::move(renderer)},{"context",context()},{"engine",engine_version()},
             {"revision",revision()},{"edit_revision",edit_revision_},{"dirty",false},{"busy",busy() || modifying_},
             {"controls",controls_},{"diagnostics",std::move(diagnostic)},{"mode","stopped"},
             {"job",job_.contains("id") ? find_job(job_.at("id")) : job_}};
@@ -893,7 +904,7 @@ Json Editor::state() const
                           {"registered",std::move(ids)}});
     }
     return {{"registered_models",std::move(models)},{"renderer",std::move(renderer)},{"startup",false},{"project_path",utf8(document_.root)},
-        {"settings",project.at("settings")},
+        {"settings",project.at("settings")},{"game_project",game_project_},{"wiki",wiki_state()},
         {"creation",creation_context(document_, allow_art_)},
         {"project", project.at("name")}, {"project_id", project.at("project_id")},
         {"preset", project.at("preset").at("id")}, {"revision", revision()}, {"edit_revision", edit_revision_},
@@ -980,6 +991,7 @@ void Editor::poll_assistant()
             }
             const auto& result = response.at("result");
             provider_ = result.value("provider", Json(nullptr));
+            wiki_sources_ = result.value("wiki_sources", Json::array());
             if (result.at("status") == "answered") {
                 answer_ = result.at("answer").get<std::string>();
             } else {
@@ -1042,6 +1054,7 @@ void Editor::poll_assistant()
 void Editor::update(bool minimized)
 {
     poll_work();
+    wiki_poll();
     if (asset_client_.poll()) {
         // Worker receipts and library revisions do not change scene guards.
         // Only a changed AssetDB binding below invalidates the editor context.
@@ -1054,6 +1067,7 @@ void Editor::update(bool minimized)
             if (refresh_root_ == document_.root && !busy() && document_.saved.at("assets") != assets) {
                 document_.saved["assets"] = std::move(assets);
                 asset_client_.reconcile(document_.saved.at("assets"));
+                if (wiki_.value("automatic", false)) wiki_queue({{"op","sync"}}, "asset");
                 touch();
             } else if (busy()) sync_assets_ = true;
         } catch (const std::exception& e) { if (refresh_root_ == document_.root) fail(e); }
@@ -1090,15 +1104,17 @@ void Editor::update(bool minimized)
             const auto& build = document_.saved.at("build");
             if (record.value("verified",false) && !build.is_null() && record.at("revision") == revision() &&
                 record.at("project_id") == draft().project.at("project_id") && record.at("build_id") == build.at("build_id") &&
-                record.at("engine_build_id") == build.at("engine_build_id"))
+                record.at("engine_build_id") == build.at("engine_build_id")) {
                 document_.saved["verification"] = record;
+                if (wiki_.value("automatic", false)) wiki_queue({{"op","sync"}}, "tested");
+            }
         }
         if (mode == "error") log(runtime_.value("error", "Player failed"), "E_PLAYER");
         else log("Player  /  " + mode);
         last_mode_ = mode;
         touch();
     }
-    if (closing_ && !busy() && !play_.active() && !assistant_.valid()) done_ = true;
+    if (closing_ && !busy() && !play_.active() && !assistant_.valid() && wiki_tasks_.empty()) done_ = true;
     if (capture_) {
         if (capture_->expired || Clock::now() - capture_start_ > 5s) {
             compositor_.capture_ui = false;
@@ -1112,6 +1128,8 @@ void Editor::update(bool minimized)
         try {
             if (!minimized && query->message == Json{{"op", "state"}}) {
                 observation_ = query;
+            } else if (query->message.is_object() && query->message.value("op","") == "wiki") {
+                wiki_query(query);
             } else if (query->message == Json{{"op", "screenshot"}}) {
                 if (minimized) reject("E_BUSY", "Restore the editor window to capture it");
                 if (capture_ || (encoding_.valid() && encoding_.wait_for(0ms) != std::future_status::ready))
