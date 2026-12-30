@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include "dx12_test.hpp"
 #include "apps/studio/compositor.hpp"
 #include "apps/studio/preview_assets.hpp"
 #include <imgui_impl_dx12.h>
@@ -61,6 +62,20 @@ void cpu_test(const fs::path& root)
     check(gltf.info.triangles == glb.info.triangles && gltf.info.sources.size() > 1, "glTF sources");
     check(pose.info.bones.size() >= 2, "Rigged GLB did not report bones");
     Scratch scratch;
+    fs::copy_file(assets / "triangle.glb", scratch.model);
+    fs::copy_file(assets / "material.png", scratch.image);
+    const auto folder = fs::canonical(scratch.directory);
+    std::wstring alias(GetShortPathNameW(folder.c_str(), nullptr, 0), L'\0');
+    if (!alias.empty()) {
+        const auto length = GetShortPathNameW(folder.c_str(), alias.data(), static_cast<DWORD>(alias.size()));
+        check(length && length < alias.size(), "Could not read preview directory short name");
+        alias.resize(length);
+        const auto model = preview::load_model(fs::path(alias) / "model.glb", 1024);
+        const auto image = preview::load_image(fs::path(alias) / "image.png", 256);
+        check(model.info.sources.front().file == fs::canonical(scratch.model) &&
+              image.source.file == fs::canonical(scratch.image), "Preview alias did not resolve to the same files");
+        if (fs::path(alias) != folder) std::cout << "8.3 model and image paths passed" << std::endl;
+    }
     auto doc = Json::parse(std::ifstream(assets / "triangle.gltf"));
     const auto invalid = scratch.directory / "invalid.gltf";
     for (const auto uri : {"../outside.bin", "https://example.invalid/cube.bin", "file:///C:/unsafe.bin"}) {
@@ -106,7 +121,7 @@ void gpu_test(const fs::path& root, const fs::path& sample, const fs::path& evid
     io.DisplaySize = ImVec2(width, height);
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     const bool debug = GetEnvironmentVariableW(L"MAHA_STUDIO_DEBUG", nullptr, 0) > 0;
-    auto renderer = checked(render::Dx12Renderer::create(window, width, height, debug));
+    auto renderer = checked(maha::dx12_test::create_renderer(window, width, height, debug));
     Compositor compositor;
     checked(renderer.initialize_compositor(compositor));
     struct Drain {

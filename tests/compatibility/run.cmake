@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
+include("${CMAKE_CURRENT_LIST_DIR}/../dx12_test.cmake")
 
 foreach(required IN ITEMS MAHA_CLI ASSETCOOK MAHA_SOURCE NAV_TEST THIRD_PERSON_TEST DX12_TEST POSE_TEST COMBAT_TEST)
     if(NOT DEFINED ${required} OR NOT EXISTS "${${required}}")
@@ -113,9 +114,10 @@ function(checkpoint output project)
 endfunction()
 
 function(capture label project ticks)
-    cli("${label}" 0 run --project "${project}" --headless --gpu-debug --ticks "${ticks}"
+    cli("${label}" 0 run --project "${project}" --headless --gpu-debug ${test_dx12_args} --ticks "${ticks}"
         --capture "${bundle}/${label}.bmp" ${ARGN})
     field("${${label}}" "${ticks}" result capture_tick)
+    field("${${label}}" "${test_software_adapter}" result gpu software_adapter)
     field("${${label}}" 0 result gpu errors)
     digest(bmp "${bundle}/${label}.bmp")
     file(READ "${project}/.maha/build.json" receipt)

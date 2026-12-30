@@ -14,6 +14,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include "dx12_test.hpp"
 
 namespace {
 
@@ -398,7 +399,7 @@ Json run(const fs::path& fixture, const fs::path& source, const fs::path& artifa
 
     auto chart = make_chart(layout, direct.lighting);
     auto window = checked(platform::Window::create(L"MachEngine PBR reference chart", width, height, false));
-    auto renderer = checked(render::Dx12Renderer::create(window.native_handle(), width, height, true));
+    auto renderer = checked(maha::dx12_test::create_renderer(window.native_handle(), width, height, true));
     const auto graph = render::scene_render_graph();
     checked(renderer.install_style_pipeline(graph, {pbr::pbr_shader_source(), {}, true, false}));
     checked(renderer.draw(chart.snapshot, false));

@@ -1,25 +1,7 @@
 name: Windows arena package
 
 on:
-  push:
-    branches:
-      - '**'
-      - '!main'
-    paths:
-      - .github/workflows/windows-arena-package.yml
-      - CMakeLists.txt
-      - CMakePresets.json
-      - toolchain.lock.json
-      - 'apps/**'
-      - 'engine/**'
-      - 'modules/**'
-      - 'presets/**'
-      - 'schemas/**'
-      - 'shaders/**'
-      - 'tests/arena-package/**'
-      - 'tests/fixtures/module_host/**'
-      - 'tools/assetcook/**'
-      - 'tools/module_registry/**'
+  workflow_call:
   workflow_dispatch:
 
 permissions: {}

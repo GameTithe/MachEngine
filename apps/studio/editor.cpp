@@ -482,7 +482,7 @@ void Editor::start_work(std::string op, const fs::path& path, const std::string&
     }
     if (op == "create") pending_creation_ = options ? *options : WikiOptions{};
     work_ = std::async(std::launch::async, [this, op, path, preset, id, initialize_git = pending_creation_.git, arguments = std::move(arguments),
-        gate = gate_, control, doc = std::move(doc)]() mutable {
+        gate = gate_, control, doc = std::move(doc), software = renderer_.stats().software_adapter]() mutable {
         const auto progress = [&](commands::BuildStep step) { control->advance(step); };
         if (op == "compose") {
             const auto report = [&](std::string message) {
@@ -491,7 +491,7 @@ void Editor::start_work(std::string op, const fs::path& path, const std::string&
             };
             auto summary = compose(doc, catalog_, arguments, control->stop.get_token(), report);
             report({});
-            auto published = doc.publish(catalog_, op, id, {}, progress);
+            auto published = doc.publish(catalog_, op, id, {}, progress, software);
             published.saved["production"] = std::move(summary);
             return published;
         }
@@ -529,7 +529,7 @@ void Editor::start_work(std::string op, const fs::path& path, const std::string&
             return updated;
         }
         if (op == "refresh") return Document::load(doc.root, catalog_, doc.current.selected);
-        return doc.publish(catalog_, op, id, {}, progress);
+        return doc.publish(catalog_, op, id, {}, progress, software);
     });
     work_control_ = std::move(control);
     begin_job(id, op, play_after_job_ ? "Player 빌드 및 검증 중" : "작업 중");

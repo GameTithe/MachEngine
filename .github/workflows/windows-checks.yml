@@ -1,0 +1,130 @@
+name: Windows checks
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '17 19 * * *' # 04:17 Asia/Seoul
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      package: ${{ steps.scope.outputs.package }}
+      lanes: ${{ steps.scope.outputs.lanes }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: scope
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          GPU: ${{ vars.MACH_WINDOWS_GPU_RUNNER }}
+        run: |
+          package=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            lanes='["pr"]'
+            if git diff --quiet "$BASE" HEAD -- .github/workflows/windows-arena-package.yml CMakeLists.txt CMakePresets.json toolchain.lock.json apps engine modules presets schemas shaders tests/arena-package tests/fixtures/module_host tools/assetcook tools/module_registry; then
+              package=false
+            fi
+          else
+            lanes='["contracts","player","gameplay","editor","transitions","compatibility"]'
+            if [[ -n "$GPU" && "$GITHUB_REF" == refs/heads/main ]]; then
+              lanes=$(jq -c '.+["gpu"]' <<< "$lanes")
+            else
+              echo '::warning::Physical GPU runner unavailable. The seven hardware-only tests are pending.'
+              node --input-type=module -e "import {hardware} from './tools/ci/plan.mjs'; console.log('**Physical GPU tests pending**', hardware.join(', '))" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          echo "lanes=$lanes" >> "$GITHUB_OUTPUT"
+          echo "package=$package" >> "$GITHUB_OUTPUT"
+
+  tests:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: ${{ fromJSON(needs.plan.outputs.lanes) }}
+    name: Test ${{ matrix.lane }}
+    runs-on: ${{ matrix.lane == 'gpu' && github.ref == 'refs/heads/main' && vars.MACH_WINDOWS_GPU_RUNNER || 'windows-2025-vs2026' }}
+    timeout-minutes: ${{ matrix.lane == 'pr' && 50 || 155 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.x'
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Prepare test dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check -r tools/character/requirements.txt
+          if ($LASTEXITCODE) { throw 'Python dependency installation failed' }
+          "MAHA_CHARACTER_PYTHON=$((Get-Command python.exe).Source)" >> $env:GITHUB_ENV
+          $layers = "$env:windir/System32/d3d12SDKLayers.dll"
+          if (!(Test-Path $layers) -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+            Add-WindowsCapability -Online -Name 'Tools.Graphics.DirectX~~~~0.0.1.0' -ErrorAction Stop
+          }
+          if (!(Test-Path $layers)) { throw 'Missing DX12 Graphics Tools on runner' }
+      - name: Run selected tests
+        env:
+          LANE: ${{ matrix.lane }}
+          BASE: ${{ github.event.pull_request.base.sha || github.sha }}
+        shell: pwsh
+        run: node tools/ci/check.mjs --lane $env:LANE --base $env:BASE
+      - name: Preserve CTest results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ctest-${{ matrix.lane }}-${{ github.run_attempt }}
+          path: |
+            out/ci/${{ matrix.lane }}/ctest.*
+            out/build/windows-build-test/Testing/Temporary/LastTest.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+  package:
+    needs: plan
+    if: needs.plan.outputs.package == 'true'
+    uses: ./.github/workflows/windows-arena-package.yml
+
+  report:
+    needs: [plan, tests, package]
+    if: >-
+      always() && !cancelled() && github.event_name == 'schedule' &&
+      github.ref == 'refs/heads/main' && github.repository == 'GameTithe/MachEngine'
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/ci
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          FAILED: ${{ needs.plan.result != 'success' || needs.tests.result != 'success' || needs.package.result != 'success' }}
+          GPU_CONFIGURED: ${{ vars.MACH_WINDOWS_GPU_RUNNER != '' }}
+        with:
+          script: |
+            const { report } = await import('file://' + process.env.GITHUB_WORKSPACE + '/tools/ci/report.mjs');
+            await report(github, context, process.env.FAILED === 'true', process.env.GPU_CONFIGURED === 'true');

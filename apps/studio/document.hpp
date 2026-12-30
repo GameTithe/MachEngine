@@ -42,6 +42,7 @@ struct Document {
     Json inspect(const Draft& draft) const;
     Json history() const;
     Document publish(const modules::Catalog& catalog, std::string_view action, const std::string& request_id,
-                     const StagePlayer& stage = {}, const commands::BuildProgress& progress = {}) const;
+                     const StagePlayer& stage = {}, const commands::BuildProgress& progress = {},
+                     bool software_dx12 = false) const;
 };
 }

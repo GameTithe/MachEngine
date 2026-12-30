@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const cli = resolve(process.argv[2]);
+const software = process.env.MAHA_TEST_WARP === "1";
 const root = mkdtempSync(join(process.cwd(), "studio-module-fields-"));
 const project = join(root, "Arena");
 const third = "action.third_person.toon", first = "action.first_person.pbr";
@@ -86,7 +87,9 @@ function commit(revision, ...args) {
     const output = join(root, revision + ".plan.json");
     const proposed = candidate(...args, "--output-plan", output);
     const applied = run("change", "apply", "--project", project, "--plan", output,
-        "--request-id", randomUUID(), "--expected-revision", String(revision - 1));
+        "--request-id", randomUUID(), "--expected-revision", String(revision - 1),
+        ...(software ? ["--software-dx12"] : []));
+    assert.equal(applied.player.gpu.software_adapter, software);
     assert.equal(applied.player.gpu.errors, 0);
     assert.equal(applied.player.gpu.submitted_frames, 2);
     const saved = inspect();

@@ -9,6 +9,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include "dx12_test.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -172,7 +173,7 @@ try {
     check(GetClientRect(hwnd, &client), "Could not query the GPU verification surface");
     const auto width = static_cast<unsigned>(client.right - client.left);
     const auto height = static_cast<unsigned>(client.bottom - client.top);
-    auto renderer = take(Dx12Renderer::create(hwnd, width, height, true));
+    auto renderer = take(maha::dx12_test::create_renderer(hwnd, width, height, true));
     rejected(renderer.readback_skin(0, 0), "E_SKIN_READBACK_FRAME");
 
     const auto view = take(kernel::look_to_lh({7, 0, 1.2}, {-1, 0, 0}, {0, 0, 1}));

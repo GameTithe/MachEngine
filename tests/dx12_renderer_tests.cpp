@@ -6,6 +6,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include "dx12_test.hpp"
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
@@ -30,7 +31,6 @@ using maha::kernel::Diagnostic;
 using maha::kernel::Transform;
 using maha::kernel::Vec3;
 using maha::platform::Window;
-using maha::render::Dx12Renderer;
 using Microsoft::WRL::ComPtr;
 using Rgb = std::array<unsigned char, 3>;
 
@@ -137,7 +137,7 @@ void verify_orientation(const Bitmap& image)
 
 void verify_hardware_rendering()
 {
-    auto window = checked(Window::create(L"MachEngine DX12 hardware smoke", 390, 300, false));
+    auto window = checked(Window::create(L"MachEngine DX12 smoke", 390, 300, false));
     const auto hwnd = static_cast<HWND>(window.native_handle());
     require(SetWindowPos(hwnd, nullptr, -20000, -20000, 390, 300, SWP_NOACTIVATE | SWP_NOZORDER),
             "failed to position test window");
@@ -145,13 +145,13 @@ void verify_hardware_rendering()
 
     {
         auto shader_window = checked(Window::create(L"DX12 shader failure", 64, 64, false));
-        auto bad_shader = Dx12Renderer::create(shader_window.native_handle(), 64, 64, false, "invalid HLSL");
+        auto bad_shader = maha::dx12_test::create_renderer(shader_window.native_handle(), 64, 64, false, "invalid HLSL");
         require(!bad_shader && bad_shader.error().code == "E_DX12_SHADER" &&
                 bad_shader.error().message.find("vertex_main") != std::string::npos,
                 "shader compile failure did not produce its distinct diagnostic");
     }
 
-    auto renderer = checked(Dx12Renderer::create(hwnd, width, height, true));
+    auto renderer = checked(maha::dx12_test::create_renderer(hwnd, width, height, true));
     auto empty = renderer.capture_bmp("dx12-no-frame.bmp");
     require(!empty && empty.error().code == "E_DX12_CAPTURE" && !std::filesystem::exists("dx12-no-frame.bmp"),
             "capture without a rendered frame must not write a file");
@@ -241,7 +241,7 @@ void verify_hardware_rendering()
     require(stats.debug_layer && !stats.adapter.empty() && stats.submitted_frames >= 1004
             && stats.completed_fence == stats.signaled_fences && stats.allocator_reuses >= 1000
             && !stats.suspended && stats.resize_count >= 1 && diagnostics.empty(),
-            "hardware frames, fence reuse, resize or validation threshold failed");
+            "DX12 frames, fence reuse, resize or validation threshold failed");
     std::cout << "adapter=" << stats.adapter << ", frames=" << stats.submitted_frames
               << ", signaled_fences=" << stats.signaled_fences << ", completed_fence=" << stats.completed_fence
               << ", allocator_reuses=" << stats.allocator_reuses << ", resizes=" << stats.resize_count
@@ -252,6 +252,14 @@ ComPtr<ID3D12Device> acquire_renderer_device()
 {
     ComPtr<IDXGIFactory6> factory;
     require(SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))), "create device loss test factory failed");
+    if (maha::dx12_test::use_warp()) {
+        ComPtr<IDXGIAdapter1> adapter;
+        ComPtr<ID3D12Device> device;
+        require(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter))) &&
+                SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))),
+                "acquiring the WARP device for removal failed");
+        return device;
+    }
     for (UINT index = 0; ; ++index) {
         ComPtr<IDXGIAdapter1> adapter;
         const auto result = factory->EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
@@ -275,7 +283,7 @@ void verify_device_loss()
     const auto [width, height] = client_size(hwnd);
     std::string adapter;
     {
-        auto renderer = checked(Dx12Renderer::create(hwnd, width, height));
+        auto renderer = checked(maha::dx12_test::create_renderer(hwnd, width, height));
         checked(renderer.draw(RenderSnapshot{}, false));
         checked(renderer.wait_idle());
         adapter = renderer.stats().adapter;
@@ -283,7 +291,7 @@ void verify_device_loss()
 
         const auto device = acquire_renderer_device();
         ComPtr<ID3D12Device5> removable;
-        require(SUCCEEDED(device.As(&removable)), "hardware D3D12 device does not expose ID3D12Device5");
+        require(SUCCEEDED(device.As(&removable)), "D3D12 device does not expose ID3D12Device5");
         removable->RemoveDevice();
         const auto reason = device->GetDeviceRemovedReason();
         require(FAILED(reason), "D3D12 device remained usable after explicit removal");
@@ -298,7 +306,7 @@ void verify_device_loss()
         std::cout << lost.error().code << ": " << lost.error().message << '\n';
     }
 
-    auto recovered = checked(Dx12Renderer::create(hwnd, width, height));
+    auto recovered = checked(maha::dx12_test::create_renderer(hwnd, width, height));
     checked(recovered.draw(RenderSnapshot{}, false));
     checked(recovered.wait_idle());
     const auto stats = recovered.stats();
@@ -350,7 +358,7 @@ void verify_scene_graph()
     auto window = checked(Window::create(L"MachEngine DX12 asset graph", 420, 300, false));
     const auto hwnd = static_cast<HWND>(window.native_handle());
     const auto [width, height] = client_size(hwnd);
-    auto renderer = checked(Dx12Renderer::create(hwnd, width, height, true));
+    auto renderer = checked(maha::dx12_test::create_renderer(hwnd, width, height, true));
     const auto graph = scene_render_graph();
     auto snapshot = asset_scene(width, height);
     checked(renderer.draw(snapshot, false));
@@ -454,7 +462,7 @@ void verify_skinned_frames()
     auto window = checked(Window::create(L"MachEngine DX12 skin tangent frames", 420, 300, false));
     const auto hwnd = static_cast<HWND>(window.native_handle());
     const auto [width, height] = client_size(hwnd);
-    auto renderer = checked(Dx12Renderer::create(hwnd, width, height, true));
+    auto renderer = checked(maha::dx12_test::create_renderer(hwnd, width, height, true));
     std::string visualize(scene_shader);
     visualize.replace(visualize.find("SceneOutput geometry_pixel"), std::string::npos, R"hlsl(
 SceneOutput geometry_pixel(Pixel input, bool front : SV_IsFrontFace) {
@@ -588,7 +596,7 @@ void verify_builtin_normals()
 {
     using namespace maha::contracts;
     auto window = checked(Window::create(L"MachEngine primitive normals", 128, 96, false));
-    auto renderer = checked(Dx12Renderer::create(window.native_handle(), 128, 96, true));
+    auto renderer = checked(maha::dx12_test::create_renderer(window.native_handle(), 128, 96, true));
     const auto graph = maha::render::scene_render_graph();
     checked(renderer.install_style_pipeline(graph, {R"hlsl(
         float3 shade_surface(SurfaceInfo info) { return info.normal * 0.5 + 0.5; }
@@ -629,7 +637,7 @@ void verify_shadow_depth_bias()
     using namespace maha::contracts;
     auto window = checked(Window::create(L"MachEngine grazing shadow", 420, 300, false));
     const auto [width, height] = client_size(static_cast<HWND>(window.native_handle()));
-    auto renderer = checked(Dx12Renderer::create(window.native_handle(), width, height, true));
+    auto renderer = checked(maha::dx12_test::create_renderer(window.native_handle(), width, height, true));
     checked(renderer.install_style_pipeline(maha::render::scene_render_graph(), {R"hlsl(
         float3 shade_surface(SurfaceInfo info) { return float3(info.shadow, info.shadow, info.shadow); }
     )hlsl", {}}));
@@ -688,7 +696,7 @@ void verify_toon(const std::filesystem::path& directory)
     using nlohmann::json;
     std::filesystem::create_directories(directory);
     auto window = checked(Window::create(L"MachEngine Toon GPU chart", 128, 96, false));
-    auto renderer = checked(Dx12Renderer::create(window.native_handle(), 128, 96, true));
+    auto renderer = checked(maha::dx12_test::create_renderer(window.native_handle(), 128, 96, true));
     const auto graph = scene_render_graph();
     const auto sources = maha::toon::shader_sources();
     checked(renderer.install_style_pipeline(graph, sources));

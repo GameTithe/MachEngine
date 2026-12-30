@@ -6,6 +6,9 @@
 #include <dwmapi.h>
 #include <objbase.h>
 #include "editor.hpp"
+#ifdef MAHA_STUDIO_TEST_BUILD
+#include "tests/dx12_test.hpp"
+#endif
 #include <imgui_impl_win32.h>
 #include <imgui_impl_dx12.h>
 
@@ -157,7 +160,11 @@ int run(HINSTANCE instance, const Options& options)
     Theme theme;
     theme.apply(window.dpi);
     unsigned width = window.width, height = window.height;
-    auto renderer = checked(render::Dx12Renderer::create(window.hwnd, width, height, options.debug));
+    bool software = false;
+#ifdef MAHA_STUDIO_TEST_BUILD
+    software = options.hidden && dx12_test::use_warp();
+#endif
+    auto renderer = checked(render::Dx12Renderer::create(window.hwnd, width, height, options.debug, {}, software));
     Compositor compositor;
     checked(renderer.initialize_compositor(compositor));
     struct Drain {
@@ -173,7 +180,6 @@ int run(HINSTANCE instance, const Options& options)
     }
     std::wstring title;
     using Clock = std::chrono::steady_clock;
-    constexpr auto background_period = 1'000'000'000ns / 30;
     auto next_frame = Clock::time_point{};
     while (!editor.done()) {
         MSG msg{};
@@ -187,6 +193,8 @@ int run(HINSTANCE instance, const Options& options)
             editor.request_close();
         }
         if (!window.minimized && (options.hidden || GetForegroundWindow() != window.hwnd)) {
+            // On a WARP test VM the editor and the Player build compete for the same CPU.
+            const auto background_period = software && editor.busy() ? 500ms : 1'000'000'000ns / 30;
             const auto now = Clock::now();
             if (now < next_frame) {
                 const auto wait = std::chrono::ceil<std::chrono::milliseconds>(next_frame - now);

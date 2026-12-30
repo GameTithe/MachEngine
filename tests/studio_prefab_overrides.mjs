@@ -59,11 +59,16 @@ async function invoke(id, expected) {
 async function save(revision) {
     const pending = await command({ op: "save" });
     assert.equal(pending.status, "accepted");
-    const s = await until(s => s.job.id === pending.job && s.job.status !== "running", 600_000);
+    // The first save includes a clean native Player build on a hosted VM.
+    const limit = process.env.MAHA_TEST_WARP === "1" && revision === 1 ? 1_200_000 : 600_000;
+    const s = await until(s => s.job.id === pending.job && s.job.status !== "running", limit);
+    console.log("Prefab save", revision, "elapsed (ms)", s.job.elapsed_ms);
     assert.equal(s.job.status, "succeeded", JSON.stringify(s.job));
     assert.equal(s.revision, revision);
     assert.equal(s.dirty, false);
     assert.equal(s.renderer.errors, 0);
+    assert.equal(s.renderer.software, process.env.MAHA_TEST_WARP === "1");
+    if (s.renderer.software) assert.equal(s.verification.verified, false);
     return s;
 }
 

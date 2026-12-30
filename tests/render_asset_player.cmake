@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
+include("${CMAKE_CURRENT_LIST_DIR}/dx12_test.cmake")
 
 foreach(required IN ITEMS ASSETCOOK MAHA MAHA_SOURCE)
     if(NOT DEFINED ${required})
@@ -49,7 +50,7 @@ file(WRITE "${project}/primitive.scene.json" "{
 }\n")
 run_tool(resolved "${MAHA}" modules resolve --project "${project}" --json)
 run_tool(built "${MAHA}" build --project "${project}" --json)
-run_tool(rendered "${MAHA}" run --project "${project}" --headless --ticks 2 --gpu-debug
+run_tool(rendered "${MAHA}" run --project "${project}" --headless --ticks 2 --gpu-debug ${test_dx12_args}
     --capture "${evidence}/cooked-mesh.bmp" --json)
 
 string(JSON capture_tick GET "${rendered}" result capture_tick)
@@ -84,7 +85,7 @@ file(SHA256 "${asset_path}" legacy_hash)
 file(READ "${record_path}" ready_record)
 string(JSON legacy_record SET "${ready_record}" asset_sha256 "\"${legacy_hash}\"")
 file(WRITE "${record_path}" "${legacy_record}\n")
-run_tool(legacy "${MAHA}" run --project "${project}" --headless --ticks 1 --gpu-debug
+run_tool(legacy "${MAHA}" run --project "${project}" --headless --ticks 1 --gpu-debug ${test_dx12_args}
     --capture "${evidence}/legacy-bind-pose.bmp" --json)
 string(JSON legacy_joints GET "${legacy}" result render_snapshot mesh_draws 0 palette_joints)
 string(JSON legacy_errors GET "${legacy}" result gpu errors)

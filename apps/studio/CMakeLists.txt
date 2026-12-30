@@ -60,6 +60,7 @@ if(TARGET assetcook)
 endif()
 
 if(BUILD_TESTING)
+    target_compile_definitions(MachStudio PRIVATE MAHA_STUDIO_TEST_BUILD)
     add_executable(asset_studio_ui_tests "${PROJECT_SOURCE_DIR}/tests/asset_studio_ui.cpp")
     target_compile_options(asset_studio_ui_tests PRIVATE /utf-8)
     target_link_libraries(asset_studio_ui_tests PRIVATE studio_editor shell32 dwmapi)
@@ -80,6 +81,10 @@ if(BUILD_TESTING)
     # Nested project and asset staging paths need headroom below Win32 MAX_PATH.
     set_tests_properties(studio_setup studio_contributed_settings PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/out")
+    # Software rasterization on the hosted VM can exceed two minutes for the full setup flow.
+    if("$ENV{MAHA_TEST_WARP}" STREQUAL "1")
+        set_tests_properties(studio_setup PROPERTIES TIMEOUT 420)
+    endif()
     if(MAHA_NODE_COMMAND)
         target_compile_definitions(studio_setup_tests PRIVATE MAHA_STUDIO_WIKI_AVAILABLE)
         # The development-only worker uses the user's MachAI virtual environment.

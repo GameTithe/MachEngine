@@ -49,7 +49,9 @@ Stamp source_file(const fs::path& path)
     if (!path.is_absolute()) throw std::runtime_error("절대 경로가 필요합니다.");
     const auto file = path.lexically_normal();
     check_local_file(file);
-    const auto checked = assets::project_file(file.parent_path(), file);
+    // Windows can return TEMP with an 8.3 alias. The importer compares against long paths.
+    const auto root = fs::canonical(file.parent_path());
+    const auto checked = assets::project_file(root, file.filename());
     return {checked, fs::last_write_time(checked), fs::file_size(checked)};
 }
 

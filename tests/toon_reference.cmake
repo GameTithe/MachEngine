@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
+include("${CMAKE_CURRENT_LIST_DIR}/dx12_test.cmake")
 
 foreach(required IN ITEMS GPU_TEST ASSETCOOK MAHA_CLI MAHA_SOURCE)
     if(NOT DEFINED ${required})
@@ -79,7 +80,7 @@ file(WRITE "${project}/primitive.scene.json" "{
 }\n")
 run_checked(resolved "${MAHA_CLI}" modules resolve --project "${project}" --json)
 run_checked(built "${MAHA_CLI}" build --project "${project}" --json)
-run_checked(rendered "${MAHA_CLI}" run --project "${project}" --headless --ticks 2 --gpu-debug
+run_checked(rendered "${MAHA_CLI}" run --project "${project}" --headless --ticks 2 --gpu-debug ${test_dx12_args}
     --capture "${evidence}/reports/toon-player.bmp" --json)
 string(JSON provider GET "${rendered}" result render_style provider)
 string(JSON errors GET "${rendered}" result gpu errors)

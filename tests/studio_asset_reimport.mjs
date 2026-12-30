@@ -97,7 +97,7 @@ async function scenario(style) {
         assert.equal(s.revision, 0);
         assert.equal(s.dirty, false);
         assert.equal(s.renderer.errors, 0);
-        assert.equal(s.renderer.software, false);
+        assert.equal(s.renderer.software, process.env.MAHA_TEST_WARP === "1");
         for (const listing of both(path => invoke(null, "asset", "list", "--project", path))) {
             assert.equal(listing.revision, s.revision);
             assert.deepEqual(listing.assets, s.assets);
