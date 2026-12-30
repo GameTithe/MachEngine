@@ -171,6 +171,29 @@ void set_loadout(const fs::path& root, Json& scene, Json& settings, const std::s
 
 }
 
+void Draft::place_asset(const Json& value, const Json& assets)
+{
+    if (!value.is_object() || value.size() != 2 || !value.contains("asset_id") || !value.contains("translation") ||
+        !value.at("asset_id").is_string() || !value.at("translation").is_array() ||
+        value.at("translation").size() != 3 ||
+        !std::ranges::all_of(value.at("translation"), [](const Json& n) {
+            return n.is_number() && std::isfinite(n.get<double>());
+        }))
+        throw ValidationError("E_ARGUMENT", "/value", "모델 에셋과 위치를 확인하세요.");
+    const auto asset_id = value.at("asset_id").get<std::string>();
+    if (std::ranges::none_of(assets, [&](const Json& asset) {
+            return asset.at("asset_id") == asset_id && !asset.value("stale", false);
+        }))
+        throw ValidationError("E_ASSET_STALE", "/value/asset_id", "등록 상태를 확인하고 에셋을 다시 가져오세요.");
+    const auto id = kernel::Uuid::generate().str();
+    const Json transform{{"translation", value.at("translation")}, {"rotation", {0,0,0,1}}, {"scale", {1,1,1}}};
+    const Json mesh{{"asset_id", asset_id}, {"color", {1,1,1,1}}};
+    scene["entities"].push_back({{"id", id}, {"parent", nullptr}, {"name", "Model"},
+        {"components", {{"transform", transform}, {"mesh_renderer", mesh}}}});
+    selected = id;
+    label = "모델 배치";
+}
+
 void Draft::change(const fs::path& root, const modules::Catalog& catalog, const Json& command)
 {
     if (command.at("op") == "project_section") {
@@ -253,30 +276,8 @@ void Draft::change(const fs::path& root, const modules::Catalog& catalog, const 
         label = "플레이어 모델과 장비";
         return;
     }
-    if (field == "create_asset") {
-        const auto& value = command.at("value");
-        if (!value.is_object() || value.size() != 2 || !value.contains("asset_id") || !value.contains("translation") ||
-            !value.at("asset_id").is_string() || !value.at("translation").is_array() ||
-            value.at("translation").size() != 3 ||
-            !std::ranges::all_of(value.at("translation"), [](const Json& n) {
-                return n.is_number() && std::isfinite(n.get<double>());
-            }))
-            throw ValidationError("E_ARGUMENT", "/value", "모델 에셋과 위치를 확인하세요.");
-        const auto asset_id = value.at("asset_id").get<std::string>();
-        const auto assets = commands::list_assets(root).at("assets");
-        if (std::ranges::none_of(assets, [&](const Json& asset) {
-                return asset.at("asset_id") == asset_id && !asset.value("stale", false);
-            }))
-            throw ValidationError("E_ASSET_STALE", "/value/asset_id", "등록 상태를 확인하고 에셋을 다시 가져오세요.");
-        const auto id = kernel::Uuid::generate().str();
-        const Json transform{{"translation", value.at("translation")}, {"rotation", {0,0,0,1}}, {"scale", {1,1,1}}};
-        const Json mesh{{"asset_id", asset_id}, {"color", {1,1,1,1}}};
-        scene["entities"].push_back({{"id", id}, {"parent", nullptr}, {"name", "Model"},
-            {"components", {{"transform", transform}, {"mesh_renderer", mesh}}}});
-        selected = id;
-        label = "모델 배치";
-        return;
-    }
+    if (field == "create_asset")
+        return place_asset(command.at("value"), commands::list_assets(root).at("assets"));
     const auto id = field == "create" ? kernel::Uuid::generate().str() : command.at("entity").get<std::string>();
     const Json value = field == "duplicate" ? Json(kernel::Uuid::generate().str()) : command.at("value");
     const auto* before = find_entity(scene, id);

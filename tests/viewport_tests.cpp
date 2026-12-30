@@ -1,6 +1,8 @@
 #include "apps/studio/viewport.hpp"
 
+#include "engine/assets/ready.hpp"
 #include "engine/commands/authoring.hpp"
+#include "engine/modules/resolver.hpp"
 
 #include <array>
 #include <cmath>
@@ -101,6 +103,78 @@ struct Window {
     }
 };
 
+void reuse_meshes(const std::filesystem::path& project, const Json& inspected)
+{
+    namespace fs = std::filesystem;
+    struct Scratch {
+        fs::path root = fs::temp_directory_path() / ("maha-mesh-" + maha::kernel::Uuid::generate().str());
+        Scratch() { require(fs::create_directory(root), "Could not isolate the asset fixture"); }
+        ~Scratch() { std::error_code ec; fs::remove_all(root, ec); }
+    } scratch;
+    const auto& root = scratch.root;
+    fs::create_directory(root / ".maha");
+    fs::copy(project / ".maha" / "assets", root / ".maha" / "assets",
+             fs::copy_options::recursive | fs::copy_options::skip_symlinks);
+    Viewport viewport;
+    viewport.load(root, inspected);
+    const auto draw = [&]() {
+        for (const auto& item : viewport.snapshot().mesh_draws)
+            if (item.entity && item.entity->str() == actor) return item;
+        throw std::runtime_error("Actor mesh missing");
+    };
+    const auto before = draw();
+    const auto& scene = inspected.at("scene");
+    const auto& settings = inspected.at("settings");
+    const auto repaint = [&]() {
+        return maha::commands::edit_scene(root, scene, settings, actor, "color", Json::array({.25,.5,.75,1}));
+    };
+    auto changed = inspected;
+    changed["scene"] = repaint();
+    viewport.load(root, changed);
+    require(draw().asset == before.asset && draw().tint[0] == .25f, "An ordinary edit must share only mesh data");
+    viewport.load(root, inspected);
+    require(draw().asset == before.asset && draw().tint == before.tint, "Undo did not restore the original tint");
+
+    // Only damage the disposable copy, even when the test runs on a real project.
+    const auto id = find(scene.at("entities"), "id", actor).at("components").at("mesh_renderer").at("asset_id").get<std::string>();
+    const auto folder = root / ".maha" / "assets";
+    const auto record_path = folder / "records" / (id + ".json");
+    const auto record_text = maha::assets::read_file(record_path, maha::assets::max_ready_bytes);
+    auto record = Json::parse(record_text);
+    const auto object = folder / "objects" / record.at("key").get<std::string>();
+    const auto metadata = object / "asset.json";
+    const auto pixels = object / "textures.rgba";
+    const auto rewrite = [](const auto& path, const std::string& text) {
+        const auto time = std::filesystem::last_write_time(path);
+        maha::modules::replace_file_atomically(path, text);
+        std::filesystem::last_write_time(path, time);
+    };
+    for (const auto& path : {metadata, pixels, record_path}) {
+        const auto original = maha::assets::read_file(path, maha::assets::max_metadata_bytes);
+        auto corrupt = original;
+        if (corrupt.empty()) corrupt.push_back('!');
+        else corrupt.front() ^= 1;
+        rewrite(path, corrupt);
+        expect_rejected(repaint);
+        expect_rejected([&] { viewport.load(root, changed); });
+        require(draw().asset == before.asset && draw().tint == before.tint, "Damaged data replaced a working scene");
+        rewrite(path, original);
+        viewport.load(root, inspected);
+    }
+    const auto original = maha::assets::read_file(metadata, maha::assets::max_metadata_bytes);
+    const auto replacement = original + " ";
+    record["asset_sha256"] = maha::modules::sha256(replacement);
+    rewrite(metadata, replacement);
+    rewrite(record_path, record.dump());
+    viewport.load(root, inspected);
+    require(draw().asset != before.asset && draw().asset->content_id != before.asset->content_id,
+            "A replacement under the same UUID retained old geometry");
+    rewrite(metadata, original);
+    rewrite(record_path, record_text);
+    viewport.load(root, inspected);
+    require(draw().asset->content_id == before.asset->content_id, "Original geometry not restored");
+}
+
 void run(const std::filesystem::path& root)
 {
     auto source = maha::commands::snapshot_project(root);
@@ -112,6 +186,7 @@ void run(const std::filesystem::path& root)
     Window w;
     auto& viewport = w.viewport;
     viewport.load(root, inspected);
+    reuse_meshes(root, inspected);
     w.frame();
     w.frame();
     const auto initial = viewport.state();

@@ -1,4 +1,5 @@
 #include "apps/player/asset_render_session.hpp"
+#include "engine/assets/verified_reference.hpp"
 #include "engine/contracts/primitive_mesh.hpp"
 #include "engine/contracts/avatar_grip.hpp"
 
@@ -19,11 +20,19 @@ AssetRenderSession::AssetRenderSession(std::filesystem::path project, const modu
 {
 }
 
-bool AssetRenderSession::ensure_loaded(kernel::Uuid id)
+bool AssetRenderSession::ensure_loaded(kernel::Uuid id, const Cache* previous)
 {
     const auto key = id.str();
     if (entries_.contains(key)) return true;
-    const auto ready = assets::read_ready_asset(project_, id);
+    if (previous) {
+        const auto old = previous->entries.find(key);
+        if (old != previous->entries.end() &&
+            assets::VerifiedReference::matches(project_, id, old->second.asset.geometry->content_id)) {
+            entries_.emplace(key, old->second);
+            return true;
+        }
+    }
+    const auto ready = previous ? assets::VerifiedReference::load(project_, id) : assets::read_ready_asset(project_, id);
     if (!ready) return false;
 
     Entry entry;

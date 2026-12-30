@@ -175,6 +175,7 @@ struct Item {
 
 struct Scene {
     std::filesystem::path project;
+    runtime::AssetRenderSession::Cache meshes;
     render::SceneStyleShaders shaders;
     contracts::RenderSnapshot authored, frame;
     std::map<std::string, std::size_t, std::less<>> lookup;
@@ -207,7 +208,7 @@ struct Scene {
         inverse = std::move(inverses);
     }
 
-    void load(const std::filesystem::path& root, const Json& inspected)
+    void load(const std::filesystem::path& root, const Json& inspected, const Scene& previous)
     {
         project = root;
         const std::array definitions{modules::RegisterModule_maha_dassets(), modules::RegisterModule_maha_danimation()};
@@ -215,10 +216,13 @@ struct Scene {
         const std::array<std::string, 2> order{"maha.assets", "maha.animation"};
         if (!host.start(order)) throw ValidationError("E_VIEWPORT", "/modules", "Cannot start viewport asset services");
         runtime::AssetRenderSession assets(root, host);
+        const runtime::AssetRenderSession::Cache empty;
+        const auto& cached = root == previous.project ? previous.meshes : empty;
         const auto source = checked(world::AuthoringWorld::from_json(inspected.at("scene"),
-            [&](kernel::Uuid id) { return assets.ensure_loaded(id); }));
+            [&](kernel::Uuid id) { return assets.ensure_loaded(id, &cached); }));
         authored = checked(source.create_play_world()->capture(0, inspected.at("revision").get<std::uint64_t>(), 1.0));
         assets.append_mesh_draws(authored);
+        meshes = std::move(assets).release_assets();
 
         const auto& style = inspected.at("bindings").at("render.style").get_ref<const std::string&>();
         const auto& settings = inspected.at("settings");
