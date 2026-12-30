@@ -72,28 +72,46 @@ bool id_character(char c)
 
 }
 
-VfxCatalog read_vfx_catalog(const fs::path& project)
+VfxCatalog read_vfx_catalog(const fs::path& project, const Json& settings)
 {
     const auto directory = project / "assets" / "vfx";
     const auto manifest = directory / "manifest.json";
-    if (!ordinary_path(directory.parent_path(), true) || !ordinary_path(directory, true) ||
-        !ordinary_path(manifest, false)) return {};
-
+    const bool stored = ordinary_path(directory.parent_path(), true) && ordinary_path(directory, true);
     VfxCatalog result;
     try {
-        const auto catalog = Json::parse(read_file(manifest, 65536));
-        const auto& effects = catalog.at("effects");
-        check(catalog.at("version") == 1 && effects.is_array() && effects.size() <= 32,
-              path_text(manifest), "Invalid VFX manifest version or count");
+        auto& effects = result.effects;
+        if (stored && ordinary_path(manifest, false)) {
+            const auto catalog = Json::parse(read_file(manifest, 65536));
+            effects = catalog.at("effects");
+            check(catalog.at("version") == 1 && effects.is_array() && effects.size() <= 32,
+                  path_text(manifest), "Invalid VFX manifest version or count");
+        }
+        // Generated bindings belong to the project revision, so undo never rewrites the artist's manifest.
+        const auto authored = effects.size();
+        if (settings.contains("combat") && settings.at("combat").contains("effects")) {
+            const auto& extra = settings.at("combat").at("effects");
+            check(stored && extra.is_array() && extra.size() <= 5, "combat.effects", "Invalid player effects");
+            result.project_bindings = extra.size();
+            effects.insert(effects.end(), extra.begin(), extra.end());
+        }
         std::set<std::string> ids;
-        for (const auto& entry : effects) {
+        std::set<std::string> slots;
+        for (std::size_t i = 0; i < effects.size(); ++i) {
+            const auto& entry = effects.at(i);
             const auto id = entry.at("id").get<std::string>();
             const auto hash = entry.at("sha256").get<std::string>();
             check(!id.empty() && id.size() <= 64 && std::ranges::all_of(id, id_character) && ids.insert(id).second &&
                 digest_text(hash), path_text(manifest), "Invalid VFX id, duplicate id or digest");
             const auto& trigger = entry.at("trigger");
+            if (i >= authored) {
+                check((trigger == "startup" || trigger == "player_attack_started" || trigger == "player_hit" ||
+                    trigger == "player_death" || trigger == "player_slash") && entry.at("enabled") == true &&
+                    slots.insert(trigger.get<std::string>()).second, id, "Invalid or duplicate player effect");
+            } else {
+                check(trigger == "startup" || trigger == "attack_started" || trigger == "hit" || trigger == "death",
+                      id, "Invalid VFX trigger");
+            }
             check(entry.size() == 7 && entry.at("enabled").is_boolean() && entry.at("loop").is_boolean() &&
-                  (trigger == "startup" || trigger == "attack_started" || trigger == "hit" || trigger == "death") &&
                   (trigger == "startup" || !entry.at("loop").get<bool>()), id, "Invalid VFX binding");
             const auto& offset = entry.at("offset");
             const auto& scale = entry.at("scale");
@@ -108,7 +126,6 @@ VfxCatalog read_vfx_catalog(const fs::path& project)
             validate_source(Json::parse(bytes), id);
             result.documents.emplace(hash, std::move(bytes));
         }
-        result.effects = effects;
     } catch (const Json::exception& error) {
         throw modules::ValidationError("E_VFX_ASSET", path_text(manifest), error.what());
     }
@@ -129,7 +146,11 @@ void stage_vfx(const VfxCatalog& catalog, const fs::path& stage)
     fs::create_directories(directory);
     for (const auto& [hash, bytes] : catalog.documents)
         modules::create_file_atomically(directory / (hash + ".json"), bytes);
-    modules::create_file_atomically(directory / "manifest.json", catalog.active_manifest().dump(2) + '\n');
+    auto staged = catalog.active_manifest();
+    // Player-specific bindings are already in the packaged session.
+    auto& entries = staged.at("effects");
+    entries.erase(entries.end() - catalog.project_bindings, entries.end());
+    modules::create_file_atomically(directory / "manifest.json", staged.dump(2) + '\n');
 }
 
 }

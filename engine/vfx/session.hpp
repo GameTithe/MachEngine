@@ -12,6 +12,7 @@ public:
     ~Session();
 
     void reset();
+    bool handles(std::string_view event) const;
     void trigger(std::string_view event, kernel::Vec3 origin, double yaw = 0);
     void advance();
     void append(contracts::RenderSnapshot& snapshot);

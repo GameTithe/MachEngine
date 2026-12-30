@@ -175,6 +175,25 @@ json verify(const json& cooked, const json& foreign, const json& reference)
     near(value(skin_position(input, skin, loop.joint_palette)), reference.at("bind_position"), "Loop wraps to beginning");
     near(loop.node_globals.at(3).rows[3][2], reference.at("step_before").get<double>(), "Loop cleared final STEP key");
     near(value(animator.sample(190)).node_globals.at(3).rows[3][2], reference.at("step_at_key").get<double>(), "Loop exact STEP key");
+    auto transition = animator;
+    auto strike = animator;
+    ok(strike.on_event(190, clip, Playback::once, Motion::in_place, 10, ClipTiming{30,6,22}));
+    const auto contact = [&](std::uint64_t t) { return value(strike.sample(t)).node_globals.at(3).rows[3][2]; };
+    near(contact(196), reference.at("step_at_key"), "Contact coincides with first damage tick");
+    near(value(skin_position(input, skin, value(strike.sample(212)).joint_palette)), reference.at("tick_60_position"),
+         "Attack recovers at the end of the game window");
+    ok(strike.on_event(213, clip, Playback::once, Motion::in_place, 3, ClipTiming{30,0,1}));
+    near(contact(213), reference.at("step_at_key"), "Zero windup starts at contact");
+    fails(strike.on_event(214, clip, Playback::once, Motion::in_place, 0, ClipTiming{30,6,6}), "E_ANIMATION_TIMING");
+    fails(strike.on_event(214, clip, Playback::loop, Motion::in_place, 0, ClipTiming{30,6,22}), "E_ANIMATION_TIMING");
+    ok(transition.on_event(190, clip, Playback::loop, Motion::in_place, 6));
+    const auto height = [&](std::uint64_t tick) { return value(transition.sample(tick)).node_globals.at(3).rows[3][2]; };
+    const double start = reference.at("step_at_key"), end = reference.at("step_before");
+    near(height(190), start, "Blend retains previous pose");
+    near(height(193), (start + end) * .5, "Half blend");
+    ok(transition.on_event(193, clip, Playback::loop, Motion::in_place, 4));
+    near(height(193), (start + end) * .5, "Interrupted blend is continuous");
+    near(height(197), end, "Transition complete");
 
     const std::array bad_sockets{sockets[0], sockets[0]};
     fails(animator.sample(160, bad_sockets), "E_ANIMATION_SOCKET");

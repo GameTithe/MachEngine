@@ -218,13 +218,15 @@ bool pump_display(Display& display, bool realtime)
 
 #if defined(MAHA_PLAYER_HAS_VFX) && defined(MAHA_PLAYER_HAS_MELEE)
 void trigger_effects(vfx::Session& effects, const world::PlayWorld& world, std::span<const combat::Event> events,
-                     const kernel::Uuid& player, const std::optional<contracts::AimIntent>& aim)
+                     const kernel::Uuid& player, const std::optional<contracts::AimIntent>& aim,
+                     bool slash, double facing)
 {
     const auto feet = [&](const kernel::Uuid& entity) {
         const auto transform = require(world.world_transform(require(world.resolve(entity))));
         const auto& origin = transform.rows[3];
         return kernel::Vec3{origin[0], origin[1], origin[2]};
     };
+    if (slash) effects.trigger("player_slash", feet(player), facing);
     for (const auto& event : events) {
         const auto source = feet(event.source);
         const auto origin = event.target ? feet(*event.target) : source;
@@ -234,6 +236,8 @@ void trigger_effects(vfx::Session& effects, const world::PlayWorld& world, std::
             direction = aim->ray->unit_direction;
         const double yaw = std::hypot(direction.x, direction.y) > 1e-6 ? std::atan2(direction.y, direction.x) : 0.;
         effects.trigger(combat::event_name(event.kind), origin, yaw);
+        if (event.source == player)
+            effects.trigger("player_" + std::string(combat::event_name(event.kind)), origin, event.target ? yaw : facing);
     }
 }
 #endif
@@ -666,7 +670,7 @@ struct CharacterSession {
     void step(const modules::ModuleHost& host, std::uint64_t tick, platform::Window* display_window,
               std::uint32_t width, std::uint32_t height, std::span<const contracts::MoveIntent> scripted,
 #ifdef MAHA_PLAYER_HAS_MELEE
-              const CombatSession* session,
+              CombatSession* session,
 #endif
               bool movement_enabled = true, std::string_view automated_move = {})
     {
@@ -785,6 +789,7 @@ struct CharacterSession {
         update_camera(host, frame, intents.look, width, height, movement_enabled ? intent.velocity_mps : kernel::Vec3{});
 #ifdef MAHA_PLAYER_HAS_MELEE
         slash.advance(trigger_slash, loadout_yaw);
+        if (session && session->has_motion_set()) session->locomotion(require(motor.state(actor)));
 #endif
     }
 
@@ -966,7 +971,12 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
     const auto scene_style = select_scene_style(request, project_root, bindings, host);
     AssetRenderSession assets(project_root, host);
 #ifdef MAHA_PLAYER_HAS_VFX
-    vfx::Session effects(assets::read_vfx_catalog(project_root));
+    vfx::Session effects(assets::read_vfx_catalog(project_root, request));
+    const bool custom_slash = effects.handles("player_slash");
+#elif defined(MAHA_PLAYER_HAS_MELEE)
+    constexpr bool custom_slash = false;
+    if (request.contains("combat") && request.at("combat").contains("effects"))
+        throw ValidationError("E_BUILD_STALE", "combat.effects", "Player needs AetherFX support");
 #endif
     const auto authoring = require(world::AuthoringWorld::load(scene, [&](const kernel::Uuid& id) { return assets.ensure_loaded(id); }));
 #ifdef MAHA_PLAYER_HAS_CHARACTER_PRESENTATION
@@ -1200,6 +1210,7 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                                          saved->yaw, saved->pitch};
         character->update_camera(host, input::ActionFrame{.tick = saved->script.tick, .focused = false},
                                  look, display->width, display->height);
+        character->loadout_yaw = arena_round->combat().facing(character->loadout_yaw);
     }
 #endif
     const bool realtime = !headless && !measured;
@@ -1320,8 +1331,10 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
                 }
 #endif
                 const auto events = arena_round->after_motor(character->combat_aim, character->restart_pressed);
+                character->loadout_yaw = arena_round->combat().facing(character->loadout_yaw);
 #ifdef MAHA_PLAYER_HAS_VFX
-                trigger_effects(effects, *play, events, character->player, character->combat_aim);
+                trigger_effects(effects, *play, events, character->player, character->combat_aim,
+                                character->slash.triggered(), character->loadout_yaw);
                 effects.advance();
 #endif
 #ifdef MAHA_DEVELOPMENT_OVERLAY
@@ -1351,8 +1364,10 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
 #ifdef MAHA_PLAYER_HAS_MELEE
                 if (melee_session) {
                     const auto events = melee_session->step(clock.ticks() - steps + index + 1, character->actor, character->combat_aim);
+                    character->loadout_yaw = melee_session->facing(character->loadout_yaw);
 #ifdef MAHA_PLAYER_HAS_VFX
-                    trigger_effects(effects, *play, events, character->player, character->combat_aim);
+                    trigger_effects(effects, *play, events, character->player, character->combat_aim,
+                                    character->slash.triggered(), character->loadout_yaw);
 #endif
                 }
 #endif
@@ -1437,7 +1452,7 @@ Json run_primitive(const Json& request, const fs::path& request_directory, std::
             effects.append(snapshot);
 #endif
 #ifdef MAHA_PLAYER_HAS_MELEE
-            if (character && character->slash.visible()) {
+            if (character && character->slash.visible() && !custom_slash) {
                 character->slash.append(snapshot, require(character->motor.state(character->actor)).foot_position);
             }
 #endif

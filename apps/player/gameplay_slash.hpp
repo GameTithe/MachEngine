@@ -12,6 +12,8 @@ class GameplaySlash {
 public:
     void advance(bool trigger, double yaw)
     {
+        rising_ = trigger && !held_;
+        held_ = trigger;
         if (remaining_) --remaining_;
         if (trigger) {
             ++triggers_;
@@ -21,6 +23,7 @@ public:
     }
 
     std::uint64_t triggers() const { return triggers_; }
+    bool triggered() const { return rising_; }
     bool visible() const { return remaining_ != 0; }
 
     void append(contracts::RenderSnapshot& snapshot, kernel::Vec3 feet) const
@@ -56,6 +59,7 @@ public:
 private:
     static constexpr unsigned duration = 12;
     unsigned remaining_{};
+    bool held_{}, rising_{};
     std::uint64_t triggers_{};
     double yaw_{};
 };

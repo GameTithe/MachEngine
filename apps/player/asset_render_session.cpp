@@ -105,16 +105,21 @@ void AssetRenderSession::append_mesh_draws(contracts::RenderSnapshot& snapshot, 
     if (character && character->presentation.loadout()) {
         const auto& slots = *character->presentation.loadout();
         const kernel::Mat4* arm_pose = nullptr;
-        // Only the arena rig defines joint 1 as Attack arm. Never apply its clip to a generated rig.
         if (slots.weapon && actor_pose && actor_pose->entity == slots.actor && actor_pose->skin == 0 &&
-            actor_pose->pose && actor_pose->pose->tick == snapshot.tick && actor_pose->pose->joint_palette.size() == 2) {
-            const auto arena = entries_.find(contracts::arena_avatar);
-            if (arena != entries_.end() && arena->second.bind_palettes.contains(0) &&
-                arena->second.bind_palettes.at(0).skeleton_sha256 == actor_pose->skeleton_sha256 &&
-                std::ranges::any_of(snapshot.draws, [&](const auto& draw) {
-                    return draw.entity == slots.actor && draw.mesh == contracts::arena_avatar;
-                }))
-                arm_pose = &actor_pose->pose->joint_palette[1];
+            actor_pose->pose && actor_pose->pose->tick == snapshot.tick) {
+            const auto& palette = actor_pose->pose->joint_palette;
+            for (const auto& draw : snapshot.draws) {
+                if (draw.entity != slots.actor) continue;
+                const auto owner = entries_.find(draw.mesh);
+                if (owner == entries_.end() || !owner->second.bind_palettes.contains(0)) continue;
+                const auto& bind = owner->second.bind_palettes.at(0);
+                if (bind.skeleton_sha256.empty() || bind.skeleton_sha256 != actor_pose->skeleton_sha256 ||
+                    palette.size() != bind.palette.size()) continue;
+                if (actor_pose->hand_joint && *actor_pose->hand_joint < palette.size())
+                    arm_pose = &palette[*actor_pose->hand_joint];
+                else if (draw.mesh == contracts::arena_avatar && palette.size() == 2)
+                    arm_pose = &palette[1];
+            }
         }
         character->presentation.face_aim(snapshot.draws, character->yaw, arm_pose);
     }

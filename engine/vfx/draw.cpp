@@ -78,7 +78,25 @@ Rect sprite_uv(const Texture& texture, const struct aetherfx_particle_system_inf
     const float w = 1.f / (columns * texture.frames), h = 1.f / rows;
     const float x = (frame * columns + cell % columns) * w, y = (cell / columns) * h;
     const float dx = .5f / texture.image->width, dy = .5f / texture.image->height;
-    return {x + dx, y + dy, x + w - dx, y + h - dy};
+    // In AetherFX +V points along the billboard up axis, including within flipbook cells.
+    return {x + dx, y + h - dy, x + w - dx, y + dy};
+}
+
+// AetherFX feathers untextured trails across their width. Share one mask between all frames.
+const std::shared_ptr<const contracts::RenderTextureMip>& trail_mask()
+{
+    static const std::shared_ptr<const contracts::RenderTextureMip> mask = [] {
+        auto image = std::make_shared<contracts::RenderTextureMip>();
+        image->width = 1;
+        image->height = 65;
+        for (unsigned y = 0; y < image->height; ++y) {
+            const float t = 1.f - std::abs(2.f * y / (image->height - 1) - 1.f);
+            const auto alpha = static_cast<std::uint8_t>(255.f * t * t * (3.f - 2.f * t) + .5f);
+            image->rgba.insert(image->rgba.end(), {255, 255, 255, alpha});
+        }
+        return image;
+    }();
+    return mask;
 }
 
 struct Painter {
@@ -295,6 +313,7 @@ struct Painter {
         struct aetherfx_trail_info info{};
         check_status(aetherfx_trail_info(runtime, index, &info), "trail");
         auto s = surface(info.material_id, nullptr, info.blend);
+        if (!s.batch.texture) s.batch.texture = trail_mask();
         for (std::size_t i = 0; i < info.ribbon_count && !frame.truncated; ++i) {
             const aetherfx_trail_vertex* vertices{};
             std::size_t count{};

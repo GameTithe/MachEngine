@@ -111,6 +111,7 @@ struct ActorRenderPose {
     std::size_t skin{};
     std::string skeleton_sha256;
     std::shared_ptr<const RenderPose> pose;
+    std::optional<std::size_t> hand_joint;
 };
 
 struct RenderMeshDraw {
