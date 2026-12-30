@@ -522,7 +522,8 @@ void Editor::dockspace()
 
 void Editor::shortcuts()
 {
-    if (ImGui::GetIO().WantTextInput || modifying_ || popup() || ImGui::IsAnyItemActive()) return;
+    if (ImGui::GetIO().WantTextInput || modifying_ || popup() || ImGui::IsAnyItemActive() ||
+        ImGui::IsMouseDown(ImGuiMouseButton_Right)) return;
     const auto pressed = [](ImGuiKeyChord chord) { return ImGui::IsKeyChordPressed(chord); };
     if (pressed(ImGuiMod_Ctrl | ImGuiKey_Comma)) submit({{"op","panel"},{"panel","modules"},{"visible",true}});
     if (play_.active()) {

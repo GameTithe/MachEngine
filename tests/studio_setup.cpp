@@ -170,6 +170,23 @@ void test(bool extension)
         frame();
     }
     for (int i = 0; i < 5; ++i) frame();
+    const auto rect = control("scene.viewport").at("bounds");
+    const auto previous_tool = control("scene.viewport").at("value");
+    io.AddMousePosEvent(rect[0].get<float>() + rect[2].get<float>() * 0.5f,
+                        rect[1].get<float>() + rect[3].get<float>() * 0.5f);
+    frame();
+    const auto camera_before = editor.snapshot().lighting.eye_m;
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+    io.AddKeyEvent(ImGuiKey_E, true);
+    frame();
+    frame("fly.png");
+    check(editor.snapshot().lighting.eye_m.z > camera_before.z, "E did not raise the camera");
+    io.AddKeyEvent(ImGuiKey_E, false);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+    frame();
+    frame();
+    check(control("scene.viewport").at("value") == previous_tool, "Flight changed the transform tool");
+    click("reset_view");
     chord(ImGuiKey_O);
     check(control("project.open.Arena").at("enabled") == true, "New project missing from workspace");
     click("project.cancel");
