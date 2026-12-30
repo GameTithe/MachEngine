@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { invokeCodex, type CodexInvoker } from "../agent/codex_process.ts";
 import { AgentError, type RecordValue } from "../agent/protocol.ts";
-import { propose, ProviderError, type ProviderEvidence } from "../agent/provider.ts";
+import { propose, ProviderError, type ProviderEvidence, type ReasoningEffort } from "../agent/provider.ts";
 import type { Studio } from "./client.ts";
 import { modelContext } from "./context.ts";
 import { creationInstructions } from "./creation.ts";
@@ -80,9 +80,9 @@ export function failure(error: unknown, provider?: ProviderEvidence) {
     return { ok: false as const, error: detail, provider: error instanceof ProviderError ? error.attempt : provider };
 }
 
-type Options = { model?: string; prompt: string; expected?: Guard; signal: AbortSignal; invoke?: CodexInvoker };
+type Options = { model?: string; effort?: ReasoningEffort; prompt: string; expected?: Guard; signal: AbortSignal; invoke?: CodexInvoker };
 
-export async function ask(studio: Studio, { prompt, model, expected, signal, invoke = invokeCodex }: Options) {
+export async function ask(studio: Studio, { prompt, model, effort, expected, signal, invoke = invokeCodex }: Options) {
     let provider: ProviderEvidence | undefined;
     try {
         if (!prompt.trim() || prompt.length > 4096 || !prompt.isWellFormed() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(prompt)) {
@@ -99,7 +99,8 @@ export async function ask(studio: Studio, { prompt, model, expected, signal, inv
         if (art) directions.push(creationInstructions);
         if (art && !rules) directions.push("For this turn retain all player logic, source must be null.");
         const { change: command, evidence } = await propose({
-            model: model ?? process.env.MAHA_CODEX_MODEL, timeoutMs: rules || art ? 150_000 : 60_000, taskId: randomUUID(), prompt, context: modelContext(state, rules, art), signal,
+            model: model ?? process.env.MAHA_CODEX_MODEL, effort,
+            timeoutMs: rules || art ? 150_000 : 60_000, taskId: randomUUID(), prompt, context: modelContext(state, rules, art), signal,
         }, invoke, schema, value => {
             try {
                 return checkedProposal(value, state, rules, art);

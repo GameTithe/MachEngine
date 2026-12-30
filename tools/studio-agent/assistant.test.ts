@@ -24,11 +24,13 @@ const color = { op: "scene", entity, field: "color", value: [1, 0, 0, 1] };
 function session(reply: unknown, scene = state) {
     const requests: Request[] = [];
     const calls: string[] = [];
+    const execution: string[] = [];
     let input: Record<string, unknown> | undefined;
     let schema: unknown;
     const invoke: CodexInvoker = async (args, options) => {
         calls.push(args[0]);
         if (args[0] === "login") return { code: 0, stdout: "Logged in using ChatGPT", stderr: "" };
+        execution.push(...args);
         input = JSON.parse(options.input!);
         schema = JSON.parse(await readFile(join(options.cwd, "proposal.schema.json"), "utf8"));
         await writeFile(join(options.cwd, "proposal.json"), JSON.stringify(reply));
@@ -43,7 +45,7 @@ function session(reply: unknown, scene = state) {
         return request.op === "state" ? scene : { status: "succeeded", revision: 3, context: "session-8" };
     };
     const options = { prompt, invoke, expected: guard(state), signal: new AbortController().signal };
-    return { requests, calls, options, studio, input: () => input, schema: () => schema };
+    return { requests, calls, execution, options, studio, input: () => input, schema: () => schema };
 }
 
 test("art-only prompts expose creation tools without sending or changing any script", async () => {
@@ -75,6 +77,19 @@ test("art-only prompts expose creation tools without sending or changing any scr
         assert.deepEqual(injected.schema(),artProposalSchema);
         assert.doesNotMatch(JSON.stringify(injected.input()),/private-(player|melee)-code/);
         assert.deepEqual(injected.requests,[{op:"state"}]);
+    }
+});
+
+test("assistant sends explicit reasoning as a separate Codex override and omits it by default", async () => {
+    for (const effort of [undefined, "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"] as const) {
+        const run = session({ command: color });
+        const result = await ask(run.studio, { ...run.options, model: "example-1", effort });
+        assert(result.ok);
+        assert.equal(result.result.provider.reasoning_effort, effort);
+        assert.equal(run.execution[run.execution.indexOf("--model") + 1], "example-1");
+        const overrides = run.execution.filter(arg => arg.startsWith("model_reasoning_effort="));
+        assert.deepEqual(overrides, effort ? ['model_reasoning_effort="' + effort + '"'] : []);
+        if (effort) assert.equal(run.execution[run.execution.indexOf(overrides[0]) - 1], "-c");
     }
 });
 

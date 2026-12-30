@@ -84,7 +84,11 @@ maha asset reimport --project .\MyProject --id $hero.asset_id --source assets/he
 
 ## AI 모델과 플레이어 게임 로직
 
-**AI 어시스턴트 → AI 모델**에 로그인한 계정이 지원하는 Codex 모델 ID를 입력한다. 포커스를 옮기면 PC의 `out/studio/assistant-model.txt`에 저장된다. **기본값**을 누르면 `MAHA_CODEX_MODEL` 또는 내장 기본값을 사용한다. 터미널에서는 `node tools/studio-agent/cli.ts ask --model <ID>`에 요청문을 표준 입력으로 보낸다. 이 설정은 에디터의 대화에만 적용된다.
+**AI 어시스턴트 → AI 모델**에서 이름이나 ID를 검색해 모델을 선택하고, **추론 강도**에서 별도로 단계를 정한다. 검색 결과가 없으면 유효한 모델 ID를 직접 선택할 수 있다. 모델의 기본값은 `MAHA_CODEX_MODEL` 또는 내장 모델을 사용한다. 추론의 기본값은 Codex에 맡긴다.
+
+시작할 때 Codex 홈의 `models_cache.json`에서 표시 가능한 모델과 지원 단계를 읽는다. 목록이 비어 있으면 기본 후보를 표시한다. 실제 사용 가능 여부는 계정에 따라 다르다. 모델 변경 시 기존 추론 강도를 지원하면 유지하고, 지원하지 않으면 기본값으로 돌아간다. 설정은 이 PC의 `out/studio/assistant-model.txt` 첫째 줄과 둘째 줄에 저장한다. 예전 한 줄짜리 모델 설정도 읽는다.
+
+터미널에서는 `node tools/studio-agent/cli.ts ask --model gpt-6.3-astra --effort medium`처럼 두 옵션을 함께 또는 각각 지정하고 표준 입력으로 요청을 보낸다. 이 설정은 에디터의 대화에만 적용된다.
 
 플레이를 정지하고 변경 내용을 저장한 뒤 아래처럼 요청한다.
 
