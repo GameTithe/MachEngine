@@ -1,6 +1,6 @@
 #include "engine/commands/authoring.hpp"
 
-#include "engine/assets/ready.hpp"
+#include "engine/assets/verified_reference.hpp"
 #include "engine/commands/launch.hpp"
 #include "engine/commands/prefab.hpp"
 #include "engine/modules/player_profile.hpp"
@@ -218,9 +218,21 @@ Json select_preset(const Json& active, const Json& preset)
 }
 
 namespace {
-void check_scene(const fs::path& root, const Json& document)
+world::AssetResolver scene_assets(const fs::path& root)
 {
-    const auto resolve = [&](const kernel::Uuid& id) { return assets::read_ready_asset(root, id).has_value(); };
+    // A synchronous edit only changes the in-memory scene. Check each distinct
+    // reference once for its input and output. Publishing starts a fresh check.
+    return [root, verified = std::set<std::string>{}](const kernel::Uuid& id) mutable {
+        const auto key = id.str();
+        if (verified.contains(key)) return true;
+        if (!assets::VerifiedReference::ready(root, id)) return false;
+        verified.insert(key);
+        return true;
+    };
+}
+
+void check_scene(const Json& document, const world::AssetResolver& resolve)
+{
     const auto next = checked(world::AuthoringWorld::from_json(document, resolve));
     checked(next.collider_bodies());
     checked(next.character_motors());
@@ -230,10 +242,10 @@ void check_scene(const fs::path& root, const Json& document)
 Json edit_scene(const fs::path& root, Json document, const Json& settings,
                 std::string_view entity, std::string_view field, const Json& value)
 {
-    const auto resolve = [&](const kernel::Uuid& id) { return assets::read_ready_asset(root, id).has_value(); };
+    const auto resolve = scene_assets(root);
     const auto scene = checked(world::AuthoringWorld::from_json(document, resolve));
     edit(document.at("entities"), scene, settings, checked(kernel::Uuid::parse(entity)).str(), field, value);
-    check_scene(root, document);
+    check_scene(document, resolve);
     return document;
 }
 
@@ -250,7 +262,7 @@ Json plan_draft(const fs::path& root, const modules::Catalog& catalog, const Pro
     }
     validate_prefabs(edited_scene, candidate.at("settings"));
     if (edited_scene != original_scene) {
-        check_scene(root, edited_scene);
+        check_scene(edited_scene, scene_assets(root));
         const auto bytes = edited_scene.dump(2) + '\n';
         const auto hash = modules::sha256(bytes);
         const auto path = snapshot_path(root, hash);

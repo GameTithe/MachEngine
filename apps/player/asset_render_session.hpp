@@ -4,6 +4,7 @@
 #include "engine/modules/module_host.hpp"
 
 #include <map>
+#include <utility>
 
 namespace maha::camera { struct ViewDescription; }
 namespace maha::presentation { class CharacterPresentation; struct OwnerHeadView; }
@@ -22,7 +23,8 @@ class AssetRenderSession {
 public:
     AssetRenderSession(std::filesystem::path project, const modules::ModuleHost& host);
 
-    bool ensure_loaded(kernel::Uuid id);
+    class Cache;
+    bool ensure_loaded(kernel::Uuid id, const Cache* previous = nullptr);
     void append_mesh_draws(contracts::RenderSnapshot& snapshot, const contracts::ActorRenderPose* actor_pose = nullptr,
         const CharacterPresentationFrame* character = nullptr) const;
 #ifdef MAHA_PLAYER_HAS_CHARACTER_PRESENTATION
@@ -40,6 +42,20 @@ private:
         std::map<std::size_t, BindPose> bind_palettes;
     };
 
+public:
+    class Cache {
+        friend class AssetRenderSession;
+        std::map<std::string, Entry, std::less<>> entries;
+    };
+
+    Cache release_assets() &&
+    {
+        Cache cache;
+        cache.entries = std::move(entries_);
+        return cache;
+    }
+
+private:
     std::filesystem::path project_;
     const modules::ModuleHost& host_;
     std::map<std::string, Entry, std::less<>> entries_;

@@ -517,7 +517,7 @@ Viewport& Viewport::operator=(Viewport&&) noexcept = default;
 void Viewport::load(const std::filesystem::path& project, const Json& inspected)
 {
     Scene scene;
-    scene.load(project, inspected);
+    scene.load(project, inspected, impl_->scene);
     const bool opened = project != impl_->scene.project;
     impl_->scene = std::move(scene);
     impl_->drag.reset();
