@@ -284,6 +284,7 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         auto result = build_player(args.required_path(L"--project"), catalog,
                                    utf8(args.get(L"--configuration", L"development")));
         revision = result.at("revision");
+        if (catalog_root.empty()) record_game_change(args.required_path(L"--project"), catalog, result, "cli_build");
         return result;
     }
     if (command == L"run") {
@@ -319,6 +320,9 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         }
         auto result = run_player(args.required_path(L"--project"), catalog, options);
         revision = result.at("revision");
+        if (catalog_root.empty() && !args.options.contains(L"--candidate") && result.contains("verification") &&
+            result.at("verification").value("verified",false))
+            record_game_change(args.required_path(L"--project"), catalog, result, "cli_run");
         return result;
     }
     if (command == L"package") {

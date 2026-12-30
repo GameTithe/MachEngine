@@ -24,7 +24,7 @@ const eventLabel: Record<string, string> = {
     asset_reimport: "에셋 다시 가져오기", asset: "에셋 등록", refresh: "외부 변경 불러오기",
     undo: "저장한 변경 취소", redo: "저장한 변경 다시 실행", sync: "저장 상태 재대조",
     watch: "외부 변경 감지", pin: "엔진 버전 변경", tested: "에디터 플레이 검증",
-    cli: "CLI 게임 변경",
+    cli: "CLI 게임 변경", cli_run:"CLI 플레이 검증", cli_build:"CLI 플레이어 빌드",
 };
 type Snapshot = {
     version: number; id: string; root: string; current: Evidence; commit?: string;

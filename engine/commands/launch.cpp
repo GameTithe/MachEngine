@@ -1304,19 +1304,21 @@ Json project_wiki(const fs::path& project, const modules::Catalog& catalog, Json
         return std::move(reply.at("result"));
     };
     // Revoking a grant must not depend on valid scenes, imported assets or a playable build.
-    if (action.at("op") == "status" || action.at("op") == "detach" || event == "cli") {
+    const bool automatic = action.at("op") == "sync";
+    if (action.at("op") == "status" || action.at("op") == "detach" || automatic) {
         const auto manifest = Json::parse(assets::read_file(root / "project.maha.json", 32ull * 1024 * 1024));
-        if (event != "cli") {
+        if (!automatic) {
             try { revision = snapshot_project(root).revision; }
             catch (const std::exception&) { /* A broken journal does not invalidate the project identity. */ }
         }
         auto result = send({{"project", path_text(root)}, {"id", manifest.at("project_id")},
-            {"action", event == "cli" ? Json{{"op","status"}} : action},
+            {"action", automatic ? Json{{"op","status"}} : action},
             {"trigger", {{"event",std::string(event)},{"revision",revision}}}});
-        if (event != "cli" || !result.value("automatic",false)) return result;
+        if (!automatic || !result.value("automatic",false)) return result;
+        action["expected_binding"] = result.at("binding_id");
     }
     auto saved = inspect_project(root, catalog);
-    if (event == "cli" && saved.at("revision") != revision)
+    if (automatic && saved.at("revision") != revision)
         throw ValidationError("E_STALE_REVISION", "", "Game changed before the Wiki update");
     revision = saved.at("revision").get<std::uint64_t>();
     const auto manifest = assets::read_file(root / "project.maha.json", 32ull * 1024 * 1024);
@@ -1326,7 +1328,7 @@ Json project_wiki(const fs::path& project, const modules::Catalog& catalog, Json
     return send(wiki_request(root, saved, std::move(action), event));
 }
 
-void record_game_change(const fs::path& project, const modules::Catalog& catalog, Json& committed)
+void record_game_change(const fs::path& project, const modules::Catalog& catalog, Json& committed, std::string_view event)
 {
     // Documentation errors must never invalidate an already committed game transaction.
     try {
@@ -1335,11 +1337,12 @@ void record_game_change(const fs::path& project, const modules::Catalog& catalog
             const auto length = GetEnvironmentVariableW(key, buffer.data(), static_cast<DWORD>(buffer.size()));
             return length && length < buffer.size() ? fs::path(buffer.data()) : fs::path{};
         };
+        if (environment(L"MAHA_AGENT_TRANSACTION") == L"1") return;
         auto home = environment(L"MAHA_WIKI_HOME");
         if (home.empty()) home = environment(L"LOCALAPPDATA") / L"MachEngine/Studio/Wiki";
         if (!home.is_absolute() || !fs::is_directory(home)) return;
         auto revision = committed.at("revision").get<std::uint64_t>();
-        auto result = project_wiki(project, catalog, {{"op","sync"}}, "cli", revision);
+        auto result = project_wiki(project, catalog, {{"op","sync"}}, event, revision);
         if (result.value("connected", false))
             committed["wiki"] = {{"automatic",result.at("automatic")},{"writes",result.at("writes")}};
     } catch (const ValidationError& error) {
@@ -1353,16 +1356,24 @@ Json studio_wiki(Json request)
 {
     auto& trigger = request.at("trigger");
     const auto& op = request.at("action").at("op");
-    if (trigger.contains("verification") && trigger.at("verification").is_object() &&
-        (op == "open" || op == "sync" || op == "manual" || op == "attach" || op == "settings")) {
+    if (trigger.contains("verification") && (op == "sync" || op == "manual" ||
+        ((op == "attach" || op == "settings") && trigger.at("verification").is_object()))) {
         // Assets and the source scene can change outside Studio without a new project revision.
         auto& proof = trigger.at("verification");
         try {
             const auto root = fs::u8path(request.at("project").get<std::string>());
-            const auto active = snapshot_project(root);
-            std::string inputs;
-            validate_action_candidate(root, active.document, &inputs);
-            if (read_verification(root, cached_player(root), active, inputs) != proof) proof = nullptr;
+            proof = nullptr;
+            if (fs::is_regular_file(root / ".maha" / "build.json")) {
+                const auto player = cached_player(root);
+                if (fs::is_regular_file(player.directory / "verification.json")) {
+                    const auto active = snapshot_project(root);
+                    std::string inputs;
+                    validate_action_candidate(root, active.document, &inputs);
+                    const auto checked = read_verification(root, player, active, inputs);
+                    if (checked.value("verified",false) && checked.at("revision") == trigger.at("revision")
+                        && checked.at("project_id") == request.at("id")) proof = checked;
+                }
+            }
         } catch (const std::exception&) {
             proof = nullptr;
         }

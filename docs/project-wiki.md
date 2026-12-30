@@ -81,7 +81,9 @@ $game = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'MachProjects/Mo
 
 `--directory`를 생략하면 게임의 `Wiki` 폴더를 사용합니다. CLI 연결은 자동 기록이 켜지고 AI 공유가 꺼진 상태가 기본입니다. 명시적으로 `--share on`을 사용하면 `maha ask`도 기획서를 참조합니다. `status`는 마지막으로 저장한 대조 결과를 읽고 `sync`는 현재 상태를 다시 대조합니다. `maha wiki disconnect --project $game`은 연결을 해제합니다.
 
-기본 모듈 카탈로그에서 `maha change apply`와 `maha ask`가 성공하면 연결된 게임의 자동 기록 설정을 확인합니다. 이미 저장된 게임은 문서 오류로 취소되지 않습니다. 이때 응답의 `wiki.warning`을 확인하고 연결을 복구한 뒤 동기화하세요. 실행 중인 편집기의 상태와 연계할 때는 [MachStudio AI와 MCP](../tools/studio-agent/README.md)를 참고하세요.
+기본 모듈 카탈로그에서 변경 적용, 에셋 재가져오기, 빌드 및 검증된 Player 실행이 성공하면 연결된 게임의 자동 기록 설정을 확인합니다. `maha ask`가 후보를 검사하거나 실패한 변경을 복구하는 중간 단계는 기록하지 않습니다. `maha run`의 검증 결과에는 해당 저장 버전과 실제 입력 파일이 일치해야 합니다. 임시 후보 실행이나 소프트웨어 DX12는 하드웨어 실행 증거로 쓰지 않습니다. 숨김 실행에서 실제 장면 렌더링까지 확인하려면 `& $maha run --project $game --headless --ticks 5 --capture out/verify.bmp`처럼 화면 캡처도 지정하세요.
+
+이미 저장된 게임은 문서 오류로 취소되지 않습니다. 이때 응답의 `wiki.warning`을 확인하고 연결을 복구한 뒤 동기화하세요. 실행 중인 편집기의 상태와 연계할 때는 [MachStudio AI와 MCP](../tools/studio-agent/README.md)를 참고하세요.
 
 ## 개발 환경에서 재현
 

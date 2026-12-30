@@ -60,7 +60,8 @@ Json studio_wiki(Json request);
 Json wiki_request(const std::filesystem::path& project, const Json& saved, Json action, std::string_view event);
 Json project_wiki(const std::filesystem::path& project, const modules::Catalog& catalog, Json action,
                   std::string_view event, std::uint64_t& revision);
-void record_game_change(const std::filesystem::path& project, const modules::Catalog& catalog, Json& committed);
+void record_game_change(const std::filesystem::path& project, const modules::Catalog& catalog, Json& committed,
+                        std::string_view event = "cli");
 Json produce_assets(const std::filesystem::path& python, const std::filesystem::path& cook, const Json& gameplay,
                    const std::filesystem::path& project, const std::filesystem::path& job, const Json& request,
                    std::stop_token stop, const std::function<void(std::string)>& status);

@@ -188,7 +188,15 @@ await runStudio(studio, space, ["--project",project],async ctx => {
     assert.equal(readFileSync(fixture,"utf8"),design);
     console.log("restart, privacy and second project isolation passed");
 });
+const run = JSON.parse(launch(cli,["run","--project",project,"--headless","--ticks","5",
+    "--capture",join(root,"cli-view.bmp")],undefined,90000)).result;
+assert.equal(run.verification.verified,true);
+assert.equal(run.wiki.automatic,true);
+assert(run.wiki.writes > 0);
 const last = wiki("status");
+assert.match(last.last,/CLI 플레이 검증/);
+assert(readFileSync(join(book,"MachStudio","05 개발","검증 기록.md"),"utf8").includes(run.verification.run_id));
+console.log("CLI Player verification synchronized",run.verification.run_id);
 assert.equal(last.revision,3);
 assert.equal(last.verified,true);
 const sceneFile = join(project,"primitive.scene.json");
