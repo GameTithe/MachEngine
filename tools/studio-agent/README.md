@@ -88,10 +88,11 @@ maha asset reimport --project .\MyProject --id $hero.asset_id --source assets/he
 
 플레이를 정지하고 변경 내용을 저장한 뒤 아래처럼 요청한다.
 
+- “로봇을 만들고 오른손에 새 청록 수정검을 장착해 줘. 묵직한 공격 동작과 좌클릭 시 검격, 명중 시 금빛 파편을 넣어 줘.”
 - “좌클릭할 때마다 검 베기 이펙트를 보여줘. 체력이 30 이하면 이동 속도를 1.5배로 바꿔줘.”
 - “플레이어를 등록된 용사 모델로 바꾸고 오른손에 기본칼을 장착해. 좌클릭 시 베기 효과를 넣어줘.”
 
-두 번째 요청에는 해당 이름으로 식별할 수 있는 3D 에셋이 필요하다. 원화만 있는 경우 장착할 수 없다. **Player → 인스펙터 → 플레이어 장비**에서도 캐릭터와 오른손 모델을 선택할 수 있다. 무기는 자식 오브젝트로 배치되며 생성한 리그는 손잡이 위치와 크기를 직접 조정할 수 있다. 장비만 바꾸면 장면 초안으로 남는다.
+첫 요청은 [모델·동작·이펙트 제작](../../docs/creative.md)을 함께 실행한다. 세 번째 요청에는 해당 이름으로 식별할 수 있는 3D 에셋이 필요하다. 원화만 있는 경우 장착할 수 없다. **Player → 인스펙터 → 플레이어 장비**에서도 캐릭터와 오른손 모델을 선택할 수 있다. 무기는 자식 오브젝트로 배치되며 생성한 리그는 손잡이 위치와 크기를 직접 조정할 수 있다. 기존 장비만 바꾸는 장면 명령은 초안으로 남는다.
 
 플레이어 로직은 **Luau → 플레이어 로직 보기**에서 확인한다. `action.*` 프로젝트에서 근접 전투와 Luau 모듈을 켜야 한다. `gameplay_update(frame: GameplayFrame): GameplayDecision`은 60Hz 틱마다 체력, 공격 대기 틱, 이동 축, 공격 누름·유지, 대시와 상호작용 입력을 받는다. 반환값은 이동 배율 `speed_scale`(0~2), `attack`, `dash`, 검격 효과 `slash`이다. 장면 파일이나 외부 API에 직접 접근하는 코드는 지원하지 않는다.
 
@@ -137,8 +138,14 @@ if ($LASTEXITCODE -eq 0) {
 | `studio_screenshot` | 편집기 PNG를 이미지 블록으로 반환 |
 | `studio_asset_library` | 후보와 품질 기록, 스타일, 작업 큐 검색 |
 | `studio_action` | `action`과 동일한 버전 두 개와 명령 한 개를 검사하고 전송 |
+| `studio_compose` | 플레이어, 장비, 동작, 배치할 모델, 발동 조건별 효과와 선택적 Luau를 한 번에 제작하고 검증 |
+| `studio_job` | `{"id":"작업 UUID"}`로 진행 단계, 성공 여부, 에셋 ID, 검증 결과 확인 |
+
+제작 요청이 `accepted`이면 반환된 `job`으로 조회한다. CLI에서는 `node tools/studio-agent/cli.ts job --pipe <세션 ID> --id <작업 UUID>`로 확인한다. 같은 세션에서 전송 결과가 불분명할 때만 원래 요청 ID와 동일한 명령으로 재조회한다. 새 세션에서 이전 ID를 다시 사용하면 제작을 거부한다. `studio_action`으로 `cancel_job`을 호출하면 반영 직전까지 취소할 수 있다.
 
 명령 구조는 `tools/list`에 포함된다. MCP 조회에는 모델 호출이 없다. 생성과 시각 검증을 지시하는 명령은 CLI와 같은 계정과 참조 자료를 사용한다. 연결한 클라이언트가 프로젝트 데이터와 편집 화면을 읽고 편집 명령을 실행할 수 있으므로 신뢰하는 클라이언트만 연결한다.
+
+`test:creative`는 별도 프로젝트에서 숨김 에디터를 열고 [로컬 제작과 전투 검증](../../docs/creative.md)을 실행한다. 에디터에 직접 연결한 상태여야 하는 `test:native`와 별개로 실행하며, 두 검사 모두 추가 ChatGPT 호출이 없다.
 
 ## 검증
 
@@ -147,6 +154,7 @@ npm.cmd --prefix tools/agent ci --ignore-scripts --no-audit --no-fund
 npm.cmd --prefix tools/studio-agent run check
 npm.cmd --prefix tools/studio-agent test
 npm.cmd --prefix tools/studio-agent run test:native
+npm.cmd --prefix tools/studio-agent run test:creative
 ```
 
 기본 테스트는 별도 Windows 파이프 서버와 주입한 Codex 응답으로 경계 조건을 검사한다. `test:native`는 `MAHA_STUDIO_PIPE`에 지정한 실제 편집기에서 프로젝트를 열어 둔 상태로 실행한다. 선택과 패널을 바꾸지 않은 채 CLI 및 MCP 상태, 명령 목록, PNG와 만료된 context 거부를 검사한다. 두 테스트는 모델을 호출하지 않는다. 엔진의 `script_editor` CTest는 CLI와 DX12 Player로 기본 규칙, 새 규칙, 재시작, 오류 거부 뒤 기존 동작과 실행 취소를 확인한다.

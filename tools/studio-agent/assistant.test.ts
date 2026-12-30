@@ -6,7 +6,7 @@ import type { CodexInvoker } from "../agent/codex_process.ts";
 import { AgentError } from "../agent/protocol.ts";
 import { ask } from "./assistant.ts";
 import type { Request, Studio } from "./client.ts";
-import { guard, proposalSchema, scriptProposalSchema } from "./commands.ts";
+import { artProposalSchema, guard, proposalSchema, scriptProposalSchema } from "./commands.ts";
 import { modelContext } from "./context.ts";
 
 const entity = "00000000-0000-0000-0000-000000000110";
@@ -45,6 +45,38 @@ function session(reply: unknown, scene = state) {
     const options = { prompt, invoke, expected: guard(state), signal: new AbortController().signal };
     return { requests, calls, options, studio, input: () => input, schema: () => schema };
 }
+
+test("art-only prompts expose creation tools without sending or changing any script", async () => {
+    const hero = { id:entity, name:"Player", components:{character_motor:{}} };
+    const project = { ...state, mode:"stopped", dirty:false, busy:false, scene:{ entities:[hero] },
+        creation:{ allow_art:false, recipes:{}, takes:[] },
+        gameplay:{ id:"gameplay", source:"private-player-code", sha256:"d".repeat(64) },
+        script:{ id:"melee_rules", source:"private-melee-code" } };
+    const command = { op:"compose", entity, source:null, props:[], effects:[], motion:null, weapon:null,
+        avatar:{method:"atlas",primary:"#102938",secondary:"#1CBEA5",accent:"#FAD340"} };
+    const run = session({command}, project);
+    const response = await ask(run.studio,{...run.options,prompt:"새 청록색 로봇 주인공으로 부탁해"});
+    assert(response.ok);
+    assert.deepEqual(run.schema(),artProposalSchema);
+    assert.doesNotMatch(JSON.stringify(run.input()),/private-(player|melee)-code/);
+    const tools = (run.input()?.context as {creation:{local_methods:string[],additional_methods:string[]}}).creation;
+    assert(tools.local_methods.includes("kit"));
+    assert.deepEqual(tools.additional_methods,[]);
+    assert(!("allow_art" in tools));
+    const dispatch = run.requests.at(-1);
+    assert(dispatch?.op === "action");
+    assert.equal(dispatch.command.op,"compose");
+    assert.equal(dispatch.command.expected_sha256,project.gameplay.sha256);
+    assert.equal(dispatch.command.allow_art,false);
+    assert.equal(dispatch.command.source,null);
+    for (const prompt of ["로봇에게 새 무기를 만들어 장착해 줘", "Equip a new weapon", "금색 이펙트로 바꿔 줘"]) {
+        const injected = session({command:{...command,source:"--!strict\nreturn {}"}},project);
+        assert(!(await ask(injected.studio,{...injected.options,prompt})).ok);
+        assert.deepEqual(injected.schema(),artProposalSchema);
+        assert.doesNotMatch(JSON.stringify(injected.input()),/private-(player|melee)-code/);
+        assert.deepEqual(injected.requests,[{op:"state"}]);
+    }
+});
 
 test("the provider receives visible state and one command applies with the original guards and usage", async () => {
     const run = session({ command: color });

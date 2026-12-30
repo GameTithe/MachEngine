@@ -6,6 +6,7 @@
   "scripts": {
     "test": "node --test assistant.test.ts commands.test.ts wire.test.ts",
     "test:native": "node --test native.test.ts",
+    "test:creative": "node --test creative.native.test.ts",
     "check": "node ../agent/node_modules/typescript/bin/tsc --noEmit"
   }
 }

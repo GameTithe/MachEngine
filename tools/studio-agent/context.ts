@@ -13,6 +13,8 @@ function controls(value: unknown) {
     const enabled: string[] = [], disabled: string[] = [], active: string[] = [];
     for (const item of rows(value)) {
         if (typeof item.id !== "string" || item.visible === false) continue;
+        // The checkbox authorizes extra provider usage only. Advertise the effective tools below.
+        if (item.id === "assistant.allow_art") continue;
         if (item.focused || item.active) active.push(item.id);
         if (/^hierarchy\.[0-9a-f-]{36}$/.test(item.id)) continue;
         const id = item.id.replace(/^(transform\.\w+)\.[XYZ]$/, "$1");
@@ -23,7 +25,7 @@ function controls(value: unknown) {
 }
 
 // The model needs scene identity and command values. MCP still returns the exact native snapshot.
-export function modelContext(state: RecordValue, includeSource = false): RecordValue {
+export function modelContext(state: RecordValue, includeSource = false, includeArt = false): RecordValue {
     if (!object(state.scene) || !Array.isArray(state.scene.entities)) {
         throw new AgentError("E_PROTOCOL", "Missing MachStudio scene");
     }
@@ -74,6 +76,13 @@ export function modelContext(state: RecordValue, includeSource = false): RecordV
         },
         gameplay: includeSource ? pick(state.gameplay, ["id","origin","callback","types","max_bytes","source"]) : undefined,
         models: state.registered_models,
+        creation: includeArt && object(state.creation) ? {
+            ...pick(state.creation, ["recipes","takes"]),
+            local_methods: ["blender","atlas","kit","motion","slash","burst","lightning","aura","fire"],
+            additional_methods: state.creation.allow_art === true ? ["pixal","custom"] : [],
+            max_props:4, max_effects:5,
+        } : undefined,
+        effects: rows(state.vfx).map(e => pick(e, ["id", "trigger", "enabled", "loop", "scale"])),
         enemy: object(state.settings) ? pick(state.settings.arena, ["enemy"]).enemy : undefined,
         equipment: object(state.settings) ? pick(state.settings.character_presentation, ["loadout"]).loadout : undefined,
         script_tab: state.script_tab,

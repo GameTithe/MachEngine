@@ -11,6 +11,63 @@ const state = {
 const action = (command: unknown) => ({ ...guard(state), command });
 const scene = (field: string, value: unknown) => ({ op: "scene", entity, field, value });
 
+const palette = {primary:"#18d7b3", secondary:"#FFC132", accent:"#152743"};
+const sword = {method:"blender",category:"weapon",shape:"sword",prompt:"비취빛 검", ...palette,size:1,detail:"ornate",seed:123};
+const slash = {style:"slash", trigger:"slash", color:palette.primary, accent:palette.secondary, duration:.45,
+    intensity:1,density:1,scale:1,loop:false,seed:42,arc:130,tilt:18,offset:null,prompt:null};
+const motion = {style:"sword",weight:.5,stride:1,breath:.5,reach:.54,cadence:1,idle_seconds:3,jump_height:.4,edits:[],take:null};
+const compose = { op:"compose",entity,source:null,avatar:{method:"atlas",...palette},weapon:sword,props:[],motion,effects:[slash] };
+const stopped = {...state,mode:"stopped",busy:false,dirty:false,creation:{allow_art:false,takes:[]},
+    scene:{entities:[{id:entity,components:{character_motor:{}}}]},
+    settings:{arena:{enemy:other}},gameplay:{id:"gameplay",sha256:"1".repeat(64)}};
+
+test("only an exact coincident reflection may be dropped from an AI design", () => {
+    const core = { kind:"cylinder",center:[0,.19,-.03],size:[.1,.1,.18],rotation:[90,0,0],material:"steel",mirror:true };
+    const wing = { ...core,kind:"box",center:[-.3,0,0] };
+    const drone = { ...sword,method:"kit",shape:null,category:"prop",parts:[core,wing] };
+    const command = {...compose,props:[{name:"Scout",translation:[1,2,1],replace:null,model:drone}]};
+    const checked = checkedProposal({command},stopped,true);
+    assert.deepEqual((checked.props as typeof command.props)[0].model.parts,[{...core,mirror:false},wing]);
+    assert.equal(core.mirror,true);
+    assert.throws(()=>checkedAction(action({...checked,props:command.props})), {code:"E_UNSUPPORTED"});
+    core.rotation[2] = 35;
+    assert.throws(()=>checkedProposal({command},stopped,true), {code:"E_UNSUPPORTED"});
+});
+
+test("one proposal builds a guarded recipe, without granting the model file or usage permissions", () => {
+    const accepted = checkedProposal({command:compose},stopped,true);
+    assert.equal(accepted.expected_sha256,stopped.gameplay.sha256);
+    assert.equal(accepted.allow_art,false);
+    assert.match(String(accepted.request_id),/^[0-9a-f-]{36}$/);
+    assert.deepEqual(checkedAction(action(accepted)).command,accepted);
+    for (const patch of [{allow_art:true},{expected_sha256:"1".repeat(64)},{request_id:other},
+        {motion:{...motion,_source:"c:/project/hero.glb"}},{weapon:{...sword,script:"source()"}},
+        {avatar:{method:"blender",category:"character"}},{motion:{...motion,cadence:1.5}}])
+        assert.throws(()=>checkedProposal({command:{...compose,...patch}},stopped,true),{code:"E_PROTOCOL"});
+    for (const changed of [{dirty:true},{busy:true},{mode:"playing"},{script_draft:"--!strict"},
+        {settings:{arena:{enemy:entity}}}])
+        assert.throws(()=>checkedProposal({command:compose},{...stopped,...changed},true),{code:"E_UNSUPPORTED"});
+    assert.throws(()=>checkedProposal({command:compose},stopped,false),{code:"E_PROTOCOL"});
+    assert.equal(checkedProposal({command:compose}, stopped, false, true).source, null);
+    assert.throws(() => checkedProposal({command:{...compose,source:"--!strict\nreturn {}"}},stopped,false,true),
+        {code:"E_PROTOCOL"});
+});
+
+test("composition checks capture provenance, per-slot effects, consent and active selection", () => {
+    const take={sha256:"3".repeat(64),slot:"walk"};
+    const image={...sword,method:"pixal",shape:null};
+    const custom={...slash,style:"custom",arc:null,tilt:null,prompt:"고대 마법진"};
+    for (const change of [{entity:other},{weapon:image},{effects:[custom]},{effects:[slash,slash]},
+        {effects:[{...slash,loop:true}]},{motion:{...motion,take}},{weapon:other},
+        {motion:{...motion,edits:[{clip:"attack",channel:"r_wrist",at:.5,radius:.2,offset:[0,.15,0]}]}}])
+        assert.throws(()=>checkedProposal({command:{...compose,...change}},stopped,true),{code:"E_UNSUPPORTED"});
+    const request = {...compose,weapon:image,effects:[custom],motion:{...motion,take}};
+    const allowed = checkedProposal({command:request},{...stopped,creation:{allow_art:true,takes:[take]}},true);
+    assert.equal(allowed.allow_art,true);
+    const prop = {name:"선택한 모델",translation:[0,0,0],replace:other,model:sword};
+    assert.throws(()=>checkedProposal({command:{...compose,props:[prop]}},stopped,true),{code:"E_SELECTION"});
+});
+
 test("asset actions allow project inputs and keep provider calls out of chat proposals", () => {
     const item = {category:"prop",image:"assets/참조.png",count:2};
     const enqueue = {op:"asset_studio",action:"enqueue",items:[item],start:false};
