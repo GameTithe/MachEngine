@@ -4,6 +4,7 @@
 #include "engine/contracts/animation_pose.hpp"
 #include "engine/modules/player_profile.hpp"
 #include "engine/assets/render_asset.hpp"
+#include "engine/assets/player_motion.hpp"
 #include "engine/assets/vfx_catalog.hpp"
 #include "engine/render/toon_material.hpp"
 #include "engine/world/world.hpp"
@@ -84,6 +85,7 @@ void validate_animation(const Json& settings, const assets::ReadyAsset& asset)
     auto rig = require(animation::Rig::from_cooked(asset.metadata, binding.value("skin", std::size_t{})));
     auto clip = require(animation::Clip::from_cooked(asset.metadata, binding.value("attack_clip", std::size_t{})));
     animation::Animator animator(std::move(rig));
+    if (binding.contains("motion_set")) assets::player_motion(asset.metadata, binding, animator);
     require(animator.on_event(0, std::make_shared<animation::Clip>(std::move(clip)), animation::Playback::once));
     require(animator.sample(0));
 }
@@ -153,7 +155,7 @@ Json list_assets(const fs::path& project)
                     {"vfx", Json::array()}};
         // Keep the editor available for repair, even when a published effect is damaged.
         try {
-            result["vfx"] = assets::read_vfx_catalog(project).effects;
+            result["vfx"] = assets::read_vfx_catalog(project, snapshot.document.at("settings")).effects;
         } catch (const ValidationError& error) {
             result["vfx_error"] = {{"code", error.code}, {"path", error.location}, {"message", error.what()}};
         }

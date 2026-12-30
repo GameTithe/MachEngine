@@ -5,6 +5,7 @@
 #define NOMINMAX
 #endif
 #include "editor.hpp"
+#include "creation.hpp"
 #include "engine/assets/vfx_catalog.hpp"
 
 #include "engine/commands/launch.hpp"
@@ -21,6 +22,7 @@
 #include <atomic>
 #include <format>
 #include <fstream>
+#include <mutex>
 #include <string_view>
 
 namespace maha::studio {
@@ -88,6 +90,7 @@ Json command_list()
         {"scene", "Edit an entity field. translation/scale XYZ, rotation XYZW, color RGBA, name, parent UUID or null, delete true. create takes XYZ. create_asset takes {asset_id,translation}. duplicate copies a visual mesh. loadout on the player takes {model,weapon} asset IDs, null retains that slot."},
         {"asset_studio", "Navigate the character panel, preview a model, sync, edit, enqueue, run, pause, remove, retry, validate, activate, save_style, select_style or preview_style. Read asset_library for state, queue and versions."},
         {"gameplay", "Replace player gameplay Luau with expected_sha256 and source (null resets). Optional loadout is null or {entity,model,weapon}."},
+        {"compose", "Create models, motion, effects and optional player Luau in one verified edit. See studio_compose. Null retains each slot. Query job with request_id."},
         {"script", "Validate and replace the active combat Luau source on a clean stopped project. Supply expected_sha256 and source or null to reset."},
         {"asset_settings", "Show or hide import settings by asset_id and visible"},
         {"asset_reimport", "Reimport asset_id with expected_key. Optional project-relative source and variants, style and target"},
@@ -144,6 +147,14 @@ void validate_shape(const Json& command)
         const auto fields = command.contains("preset") + command.contains("damage") + command.contains("movement_speed") +
                             command.contains("fields");
         require(fields && command.size() == 1u + fields);
+    } else if (op == "compose") {
+        exact({"entity","source","avatar","weapon","motion","props","effects","allow_art","request_id","expected_sha256"});
+        const auto id = command.at("request_id").get<std::string>();
+        const auto parsed = kernel::Uuid::parse(id);
+        require(parsed && parsed->str() == id && command.at("allow_art").is_boolean() &&
+                command.at("entity").is_string() && command.at("expected_sha256").is_string() &&
+                command.at("props").is_array() && command.at("props").size() <= 4 &&
+                command.at("effects").is_array() && command.at("effects").size() <= 5);
     } else if (op == "gameplay") {
         if (command.contains("loadout")) {
             exact({"expected_sha256","source","loadout"});
@@ -194,10 +205,15 @@ struct Editor::WorkControl {
     enum Phase { preparing, cancelled, publishing };
     std::atomic<Phase> phase{preparing};
     std::atomic<commands::BuildStep> step{commands::BuildStep::configure};
+    std::stop_source stop;
+    std::mutex progress_lock;
+    std::string production;
     bool cancel()
     {
         auto expected = preparing;
-        return phase.compare_exchange_strong(expected, cancelled);
+        if (!phase.compare_exchange_strong(expected, cancelled)) return false;
+        stop.request_stop();
+        return true;
     }
     void advance(commands::BuildStep next)
     {
@@ -392,9 +408,12 @@ void Editor::install(Document next)
         prompt_.clear();
         asset_id_.clear();
         last_prompt_.clear();
+        assistant_result_job_.clear();
+        assistant_script_job_.clear();
         answer_.clear();
         provider_ = nullptr;
         assistant_error_.clear();
+        allow_art_ = false;
     } else if (document_.saved.at("assets") != next.saved.at("assets")) {
         asset_client_.invalidate();
     }
@@ -445,6 +464,7 @@ void Editor::start_work(std::string op, const fs::path& path, const std::string&
     if (id.empty()) id = kernel::Uuid::generate().str();
     Document doc{document_.root, document_.base, document_.migrated_base, document_.saved, document_.current};
     auto control = op == "asset_reimport" || op == "open" || op == "refresh" ? nullptr : std::make_shared<WorkControl>();
+    if (op == "compose") control->production = "제작 계획 확인 중";
     if (op == "reload") gate_ = std::make_shared<ReloadGate>();
     play_after_job_ = op == "play";
     if (play_after_job_) {
@@ -455,6 +475,17 @@ void Editor::start_work(std::string op, const fs::path& path, const std::string&
     work_ = std::async(std::launch::async, [this, op, path, preset, id, arguments = std::move(arguments),
         gate = gate_, control, doc = std::move(doc)]() mutable {
         const auto progress = [&](commands::BuildStep step) { control->advance(step); };
+        if (op == "compose") {
+            const auto report = [&](std::string message) {
+                std::lock_guard lock(control->progress_lock);
+                control->production = std::move(message);
+            };
+            auto summary = compose(doc, catalog_, arguments, control->stop.get_token(), report);
+            report({});
+            auto published = doc.publish(catalog_, op, id, {}, progress);
+            published.saved["production"] = std::move(summary);
+            return published;
+        }
         if (op == "reload") {
             doc.current.change(doc.root, catalog_, arguments);
             if (!doc.dirty()) reject("E_UNCHANGED", "No changes to apply");
@@ -525,6 +556,13 @@ void Editor::poll_work()
     if (!work_.valid()) return;
     if (work_.wait_for(0ms) != std::future_status::ready) {
         if (work_control_ && job_.at("status") == "running" && !play_.reloading() && job_.at("op") != "create") {
+            if (job_.at("op") == "compose") {
+                std::lock_guard lock(work_control_->progress_lock);
+                if (!work_control_->production.empty()) {
+                    job_["detail"] = work_control_->production;
+                    return;
+                }
+            }
             switch (work_control_->step.load()) {
             case commands::BuildStep::configure: job_["detail"] = "빌드 설정 중"; break;
             case commands::BuildStep::compile: job_["detail"] = "Player 컴파일 중"; break;
@@ -539,6 +577,10 @@ void Editor::poll_work()
         auto result = work_.get();
         if (gate_) play_.commit_reload();
         install(std::move(result));
+        if (op == "compose") {
+            job_["production"] = document_.saved.at("production");
+            job_["verification"] = verification();
+        }
         if (op == "gameplay" || op == "script") {
             gameplay_tab_ = op == "gameplay";
             script_text_ = document_.saved.at(op).at("source").get<std::string>();
@@ -642,6 +684,15 @@ void Editor::apply(const Json& command, bool local)
         if (busy()) reject("E_BUSY", "Wait for the current job");
         require(!asset_options_.is_null() && asset_options_.at("asset_id") == command.at("asset_id"));
         asset_options_ = nullptr;
+    } else if (op == "compose") {
+        if (!can_edit() || dirty_) reject("E_UNSAVED", "플레이를 멈추고 장면과 Luau 초안을 먼저 저장하세요.");
+        if (command.at("allow_art") == true && !allow_art_)
+            reject("E_PERMISSION", "추가 ChatGPT 사용은 현재 프로젝트의 AI 어시스턴트에서 직접 허용하세요.");
+        if (asset_client_.snapshot().at("running") == true || asset_client_.pending())
+            reject("E_BUSY", "진행 중인 에셋 등록이 끝난 다음 제작할 수 있습니다.");
+        start_work(op, {}, {}, command, command.at("request_id").get<std::string>());
+        job_["request_sha256"] = modules::sha256(command.dump());
+        job_["project_id"] = document_.saved.at("project_id");
     } else if (op == "script" || op == "gameplay") {
         if (!can_edit() || dirty_) reject("E_UNSAVED", "Finish editing and stop the Game before changing scripts");
         start_work(op, {}, {}, command);
@@ -713,7 +764,7 @@ void Editor::apply(const Json& command, bool local)
             const auto& build = document_.saved.at("build");
             if (op == "play" && !dirty_ && !build.is_null() && build.at("configuration") == "development" &&
                 build.at("cmake_config") == "Release" && build.at("studio_ready") == true &&
-                assets::read_vfx_catalog(document_.root).effects == document_.saved.at("vfx")) start_play();
+                assets::read_vfx_catalog(document_.root, draft().project.at("settings")).effects == document_.saved.at("vfx")) start_play();
             else start_work(op);
         } else {
             Draft next;
@@ -817,7 +868,18 @@ Json Editor::state() const
     if (auto& list = history.at("entries"); list.size() > 32)
         list.erase(list.begin(), list.end() - 32);
     Json models = Json::array();
+    const auto& generated = document_.saved.at("generated_models");
+    for (const auto& asset : document_.saved.at("assets")) {
+        const auto& id = asset.at("asset_id").get_ref<const std::string&>();
+        if (!generated.contains(id) || asset.value("stale",false) ||
+            !asset.at("source").get_ref<const std::string&>().starts_with("assets/generated/")) continue;
+        auto info = generated.at(id);
+        info["registered"] = Json::array({id});
+        models.push_back(std::move(info));
+        if (models.size() == 100) break;
+    }
     for (const auto& item : asset_client_.snapshot().at("assets")) {
+        if (models.size() == 100) break;
         Json ids = Json::array();
         for (const auto& version : item.at("versions")) {
             if (!version.is_object() || !version.contains("asset_id") || !version.at("asset_id").is_string()
@@ -826,10 +888,10 @@ Json Editor::state() const
         }
         models.push_back({{"name",item.value("name","")},{"category",item.value("category","")},
                           {"registered",std::move(ids)}});
-        if (models.size() == 100) break;
     }
     return {{"registered_models",std::move(models)},{"renderer",std::move(renderer)},{"startup",false},{"project_path",utf8(document_.root)},
         {"settings",project.at("settings")},
+        {"creation",creation_context(document_, allow_art_)},
         {"project", project.at("name")}, {"project_id", project.at("project_id")},
         {"preset", project.at("preset").at("id")}, {"revision", revision()}, {"edit_revision", edit_revision_},
         {"context", context()}, {"selected", selected().empty() ? Json(nullptr) : Json(selected())},
@@ -870,11 +932,12 @@ Json Editor::dispatch(const Json& message)
             message.at("expected_revision").is_number_unsigned() && message.at("expected_context").is_string());
     const auto& command = message.at("command");
     // A disconnected creator may only have its original guards and client-generated UUID.
-    if (command.is_object() && command.value("op","") == "create_project") {
+    if (command.is_object() && (command.value("op","") == "create_project" || command.value("op","") == "compose")) {
         validate_shape(command);
         const auto job = find_job(command.at("request_id"));
         if (!job.is_null()) {
-            if (job.value("request_sha256","") != modules::sha256(command.dump()))
+            if (job.value("request_sha256","") != modules::sha256(command.dump()) ||
+                (command.at("op") == "compose" && job.at("project_id") != document_.saved.at("project_id")))
                 reject("E_REQUEST_CONFLICT", "The request ID already refers to a different operation");
             return {{"status","accepted"},{"job",job.at("id")},{"replayed",true},{"context",context()},{"revision",revision()}};
         }
@@ -919,7 +982,7 @@ void Editor::poll_assistant()
             } else {
                 const auto& command = result.at("command");
                 const std::string op = command.at("op").get<std::string>();
-                if ((op == "gameplay" || op == "script") && result.contains("job"))
+                if ((op == "gameplay" || op == "script" || op == "compose") && result.contains("job"))
                     assistant_script_job_ = result.at("job").get<std::string>();
                 const auto name = op == "scene" ? command.at("field").get<std::string>() : op;
                 answer_ = name + (result.at("status") == "accepted" ? " 작업을 시작했습니다." :
@@ -934,12 +997,22 @@ void Editor::poll_assistant()
     if (!assistant_script_job_.empty()) {
         const auto job = find_job(assistant_script_job_);
         const auto status = job.is_object() ? job.value("status","") : "unknown";
-        if (status == "running") {
-            answer_ = "Player에서 게임 로직을 검증하고 있습니다.";
+        if (status == "running" || status == "cancelling") {
+            answer_ = job.value("detail", "Player에서 게임 로직을 검증하고 있습니다.");
         } else {
             assistant_script_job_.clear();
             if (status == "succeeded") {
-                answer_ = "검증 후 저장했습니다. Luau 탭에서 코드를 보고 플레이로 확인하세요. 실행 취소로 되돌릴 수 있습니다.";
+                if (job.contains("production")) {
+                    assistant_result_job_ = job.at("id").get<std::string>();
+                    const auto& made = job.at("production");
+                    answer_ = "DX12 검증 후 저장했어요.";
+                    if (!made.at("avatar").is_null()) answer_ += " 캐릭터 적용.";
+                    if (!made.at("weapon").is_null()) answer_ += " 무기 장착.";
+                    if (made.at("animated") == true) answer_ += " 동작 5종 적용.";
+                    if (!made.at("props").empty()) answer_ += std::format(" 장면 모델 {}개 적용.", made.at("props").size());
+                    if (!made.at("effects").empty()) answer_ += std::format(" 효과 {}개 변경.", made.at("effects").size());
+                    if (made.at("gameplay") == true) answer_ += " 게임 로직 변경.";
+                } else answer_ = "검증 후 저장했습니다. Luau 탭에서 코드를 보고 플레이로 확인하세요. 실행 취소로 되돌릴 수 있습니다.";
             } else {
                 answer_ = job.is_null() ? "검증 이력을 확인하세요." : "변경을 적용하지 않았습니다.";
                 if (job.is_object()) assistant_error_ = job.value("code","") + "  " + job.value("detail","");
@@ -948,6 +1021,7 @@ void Editor::poll_assistant()
     }
     if (!send_ || assistant_.valid()) return;
     assistant_script_job_.clear();
+    assistant_result_job_.clear();
     send_ = false;
     last_prompt_ = std::exchange(prompt_, {});
     answer_.clear();

@@ -1,5 +1,6 @@
 #include "document.hpp"
 #include "project_sections.hpp"
+#include "creation.hpp"
 
 #include "engine/assets/render_asset.hpp"
 #include "engine/contracts/avatar_grip.hpp"
@@ -100,10 +101,12 @@ void set_loadout(const fs::path& root, Json& scene, Json& settings, const std::s
         throw ValidationError("E_ENTITY", "/value/weapon", "장착된 무기의 연결 상태를 확인하세요.");
     const auto previous = player->at("components").at("mesh_renderer").at("asset_id").get<std::string>();
     if (weapon.is_null() && model == previous) return;
+    Json restored;
     if (!model.is_null() && previous != model.get_ref<const std::string&>()) {
         const auto uuid = kernel::Uuid::parse(model.get<std::string>());
         const auto ready = uuid ? assets::read_ready_asset(root, *uuid) : std::nullopt;
         if (!ready) throw ValidationError("E_ASSET_STALE", "/value/model", "모델을 다시 가져오세요.");
+        restored = saved_motion(settings, model.get_ref<const std::string&>(), ready->metadata);
         const auto render = assets::load_render_asset(*ready);
         auto& heads = presentation.at("head_sections").get_ref<Json::array_t&>();
         std::erase_if(heads, [&](const Json& head) { return head.at("mesh_entity") == id; });
@@ -115,12 +118,41 @@ void set_loadout(const fs::path& root, Json& scene, Json& settings, const std::s
         }
         player->at("components")["mesh_renderer"] = {{"asset_id",model},{"color",{1,1,1,1}}};
     }
-    const auto origin = contracts::weapon_origin(
-        player->at("components").at("mesh_renderer").at("asset_id").get_ref<const std::string&>());
+    const auto& active = player->at("components").at("mesh_renderer").at("asset_id").get_ref<const std::string&>();
+    auto origin = contracts::weapon_origin(active);
+    auto old_origin = contracts::weapon_origin(previous);
+    bool animated_grip = false;
+    bool previous_grip = false;
+    if (active == contracts::arena_avatar && active != previous && settings.contains("combat") &&
+        !settings.at("combat").contains("animation"))
+        settings.at("combat")["animation"] = {{"asset_id",active},{"skin",0},{"attack_clip",0}};
+    if (settings.contains("combat") && settings.at("combat").contains("animation")) {
+        auto& animation = settings.at("combat").at("animation");
+        if (animation.contains("motion_set") && animation.at("asset_id") == previous) {
+            previous_grip = true;
+            old_origin = animation.at("motion_set").at("grip").get<std::array<double,3>>();
+            if (active == previous) {
+                animated_grip = true;
+                origin = old_origin;
+            } else if (active == contracts::arena_avatar) {
+                animation = {{"asset_id",active},{"skin",0},{"attack_clip",0}};
+            } else settings.at("combat").erase("animation");
+        }
+    }
+    if (!restored.is_null()) {
+        animated_grip = true;
+        origin = restored.at("motion_set").at("grip").get<std::array<double,3>>();
+        settings.at("combat")["animation"] = std::move(restored);
+    }
     if (held != entities.end()) {
-        auto& translation = held->at("components").at("transform").at("translation");
+        auto& transform = held->at("components").at("transform");
+        auto& translation = transform.at("translation");
         // A model switch can update the default grip without resetting manual placement.
-        if (translation == Json(contracts::weapon_origin(previous))) translation = origin;
+        if (translation == Json(old_origin)) translation = origin;
+        if (previous_grip && !animated_grip && transform.at("rotation") == Json(contracts::animated_weapon_rotation))
+            transform["rotation"] = contracts::default_weapon_rotation;
+        if (animated_grip && !previous_grip && transform.at("rotation") == Json(contracts::default_weapon_rotation))
+            transform["rotation"] = contracts::animated_weapon_rotation;
     }
     if (!weapon.is_null()) {
         const Json mesh{{"asset_id",weapon},{"color",{1,1,1,1}}};
@@ -128,7 +160,7 @@ void set_loadout(const fs::path& root, Json& scene, Json& settings, const std::s
             held->at("components")["mesh_renderer"] = mesh;
         } else {
             loadout["weapon"] = kernel::Uuid::generate().str();
-            const Json grip{{"translation",origin},{"rotation",{0,0.3826834324,0,0.9238795325}},
+            const Json grip{{"translation",origin},{"rotation",animated_grip ? contracts::animated_weapon_rotation : contracts::default_weapon_rotation},
                             {"scale",{1,1,1}}};
             entities.push_back({{"id",loadout.at("weapon")},{"parent",id},{"name","Right hand weapon"},
                 {"components",{{"transform",grip},{"mesh_renderer",mesh}}}});
@@ -278,6 +310,7 @@ Document Document::load(const fs::path& root, const modules::Catalog& catalog, s
         doc.migrated_base->at("settings")["project_sections"] = std::move(sections);
     }
     doc.saved = commands::inspect_project(doc.root, catalog);
+    doc.saved["takes"] = motion_takes(doc.root);
     doc.saved["script"] = commands::combat_script(doc.base.document, catalog);
     auto registry = commands::list_assets(doc.root);
     doc.saved["assets"] = std::move(registry.at("assets"));
@@ -292,7 +325,20 @@ Document Document::load(const fs::path& root, const modules::Catalog& catalog, s
     if (!find_entity(scene, selected)) selected.clear();
     doc.current = {doc.migrated_base ? *doc.migrated_base : doc.base.document, scene, std::move(selected),
                    "저장한 장면", saved.at("lock").at("activation_order")};
+    doc.saved["generated_models"] = generated_models(doc.current);
     return doc;
+}
+
+std::string Document::asset_name(const Json& asset) const
+{
+    const auto& id = asset.at("asset_id").get_ref<const std::string&>();
+    const auto& source = asset.at("source").get_ref<const std::string&>();
+    if (source.starts_with("assets/generated/") && saved.contains("generated_models")) {
+        const auto& models = saved.at("generated_models");
+        if (models.contains(id)) return models.at(id).at("name").get<std::string>();
+        return "제작 모델 " + id.substr(0, 8);
+    }
+    return utf8(fs::u8path(source).filename());
 }
 
 bool Document::dirty() const

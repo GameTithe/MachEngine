@@ -87,15 +87,28 @@ private:
     friend class Animator;
 };
 
+// Match a contact in an authored one-shot clip to an event on the game clock.
+struct ClipTiming {
+    unsigned source_tick;
+    unsigned event_tick;
+    unsigned duration_ticks;
+};
+
 class Animator {
 public:
     explicit Animator(Rig rig);
 
     kernel::Result<void> on_event(std::uint64_t fixed_tick, std::shared_ptr<const Clip> clip,
-        Playback playback, Motion motion = Motion::in_place);
+        Playback playback, Motion motion = Motion::in_place, unsigned blend_ticks = 0,
+        std::optional<ClipTiming> timing = {});
     kernel::Result<PosePalette> sample(std::uint64_t fixed_tick, std::span<const Socket> sockets = {}) const;
 
 private:
+    using Locals = std::vector<std::optional<kernel::Transform>>;
+    Locals local_pose(std::uint64_t fixed_tick) const;
+    Locals transition_;
+    unsigned blend_ticks_{};
+    std::optional<ClipTiming> timing_;
     Rig rig_;
     std::shared_ptr<const Clip> clip_;
     std::uint64_t started_tick_{};

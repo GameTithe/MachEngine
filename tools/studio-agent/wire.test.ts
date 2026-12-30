@@ -19,6 +19,35 @@ const job = { id: accepted.job, status: "running", cancellable: true };
 const action = { ...guard(state), command: { op: "save" } };
 const stale = { code: "E_STALE_CONTEXT", message: "문맥이 변경되었습니다." };
 
+test("CLI job reads only the requested session job UUID", async t => {
+    const uuid = randomUUID();
+    const { id, requests } = await pipe(t, socket =>
+        socket.end(JSON.stringify({ ok:true, result:{ ...job, id:uuid } }) + "\n"));
+    const reply = await app("cli.ts", id, ["job", "--id", uuid]);
+    assert.equal(reply.rows[0].result.id, uuid);
+    assert.equal((await app("cli.ts", id, ["job", "--id", "../file"])).code, 1);
+    assert.deepEqual(requests, [{ op:"job", id:uuid }]);
+});
+
+test("compose MCP entry point and job report cannot be used as an unguarded editor action", async t => {
+    const uuid = randomUUID();
+    const { id, requests } = await pipe(t);
+    const command = { op:"compose", entity:uuid, request_id:randomUUID(), expected_sha256:"1".repeat(64),
+        avatar:{method:"atlas",primary:"#12ffaa",secondary:"#eeeeca",accent:"#331259"},weapon:null,
+        motion:null,props:[],effects:[],source:null,allow_art:false };
+    const {rows} = await app("mcp.ts",id,[],init("2025-11-25")
+        + tool(2,"studio_compose",action)
+        + tool(3,"studio_compose",{...guard(state),command})
+        + tool(4,"studio_job",{id:uuid})
+        + tool(5,"studio_job",{id:"../../file"}));
+    assert.equal(rows[1].result.isError,true);
+    assert.equal(rows[2].result.structuredContent.status,"accepted");
+    assert.equal(rows[3].result.isError,true); // The test server returned a different job ID.
+    assert.equal(rows[4].result.isError,true);
+    assert.deepEqual(requests.map(r=>r.op),["action","job"]);
+    assert.deepEqual(requests[0],{op:"action",...guard(state),command});
+});
+
 async function pipe(t: TestContext, custom?: (socket: Socket, request: Request) => void) {
     const id = randomUUID();
     const sockets = new Set<Socket>();
@@ -173,7 +202,8 @@ test("MCP stdio handshake, discovery, state, catalogue, PNG and guarded action i
     assert.deepEqual(rows.map(row => row.id), [1, 2, 3, 4, 5, 6, 7]);
     assert.equal(rows[0].result.protocolVersion, "2025-11-25");
     assert.deepEqual(rows[1].result.tools.map((tool: { name: string }) => tool.name),
-        ["studio_state", "studio_commands", "studio_screenshot", "studio_action", "studio_asset_library"]);
+        ["studio_state", "studio_commands", "studio_screenshot", "studio_action", "studio_asset_library",
+            "studio_compose", "studio_job"]);
     assert.equal(rows[1].result.tools[3].annotations.destructiveHint, true);
     assert.deepEqual(rows[2].result.structuredContent, state);
     assert.deepEqual(JSON.parse(rows[3].result.content[0].text), commands);

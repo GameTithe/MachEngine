@@ -6,6 +6,8 @@
 
 #include <deque>
 #include <filesystem>
+#include "engine/assets/player_motion.hpp"
+#include "engine/contracts/character_motor.hpp"
 
 namespace maha::runtime {
 
@@ -23,6 +25,10 @@ public:
     std::vector<combat::Event> step(std::uint64_t tick, kernel::Handle actor, const std::optional<contracts::AimIntent>& aim,
         std::optional<combat::TargetAttack> targeted = {});
     void step_inactive(std::uint64_t tick);
+    void finish_motion(std::uint64_t tick);
+    void locomotion(const contracts::movement::CharacterState& state);
+    bool has_motion_set() const { return motions_.has_value(); }
+    double facing(double aim_yaw) const;
     std::optional<contracts::ActorRenderPose> render_pose(std::uint64_t render_tick) const;
     std::vector<combat::Status> fighters() const;
     const combat::Rules& rules() const { return rules_; }
@@ -34,6 +40,11 @@ public:
 #endif
 
 private:
+    void update_motion(std::uint64_t tick, bool attack);
+    std::optional<assets::PlayerMotion> motions_;
+    std::size_t desired_clip_{1}, current_clip_{1};
+    std::uint64_t attack_end_{}, pose_tick_{};
+    double attack_yaw_{};
     combat::Rules rules_;
     std::unique_ptr<combat::Melee> melee_;
     kernel::Uuid player_;

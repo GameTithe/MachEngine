@@ -159,7 +159,7 @@ std::vector<combat::Event> ArenaRound::after_motor(const std::optional<contracts
         } else {
             combat_.step_inactive(tick());
         }
-    }
+    } else combat_.finish_motion(tick());
     require(script_->post_physics());
     const auto next = require(script_->round_update(subscription_, frame(restart)));
     if (next != state_) transitions_.push_back({{"tick", tick()}, {"round", arena::name(next)}});
@@ -240,6 +240,7 @@ void ArenaRound::restore(const arena::Checkpoint& state)
     combat_.restore(state.combat, state.fighters, combat_enabled_);
     require(script_->restore_arena(state.script));
     state_ = state.script.round;
+    if (state_ != arena::RoundState::playing) combat_.finish_motion(tick());
     enemy_state_ = state.enemy_state;
     transitions_ = Json::array({{{"tick", tick()}, {"round", arena::name(state_)},
                                 {"enemy", arena::name(enemy_state_)}, {"restored", true}}});

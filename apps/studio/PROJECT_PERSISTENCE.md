@@ -16,6 +16,7 @@
 | 게임 설정 | settings에 이동 속도, combat의 액터·규칙·적용한 Luau 소스, 캐릭터 표시와 모듈별 설정을 유지한다. 카메라 거리·회전, 이동 모드, 상호작용 등의 기본값은 모듈에서 오므로 동일 버전을 사용한다. |
 | 장면과 프리팹 | 원본 `primitive.scene.json`을 보존한다. 편집한 객체 UUID, 계층, 이름, 변환, 메시와 색은 `scenes/<sha256>.scene.json`에 둔다. `settings.scene_snapshot`이 원본 및 스냅샷 해시를 참조한다. `settings.editor.prefabs`의 원본과 인스턴스 정보는 장면과 함께 검증한다. |
 | 에셋 | 원본과 재질 변형 파일, `.maha/assets/records`의 UUID 레코드 및 `objects`의 변환 결과가 필요하다. 재임포트는 정지한 깨끗한 프로젝트에서 자체 검증 후 즉시 반영한다. Ctrl+Z 대상에 포함되지 않는다. |
+| AI 제작 | [제작 도구](../../docs/creative.md)의 설정은 `settings.project_sections["studio.creative"]`에, 실제 동작·이펙트 연결은 `settings.combat`에 저장한다. `assets/generated`와 `assets/vfx`에는 검증한 파일을 두고 `.maha/production`에는 중복 실행 방지용 요청 ID를 남긴다. 실행 취소는 장면, 로직과 연결을 함께 복원한다. 원본 및 등록된 에셋은 재사용을 위해 유지한다. |
 | 저장 이력 | `.maha/revision.json`에 리비전, 요청 영수증과 프로필 이력을 보관한다. Ctrl+Z/Y는 먼저 메모리 초안, 다음으로 저장된 이력을 따른다. |
 | 실행과 진행 | `.maha/build.json`은 로컬 빌드 영수증이다. 컴퓨터나 엔진이 바뀌면 다시 빌드한다. [게임 진행 슬롯](PLAY_MODE.md)은 로컬 앱 데이터의 `MachEngine/Games/<project_id>`에 별도 보관한다. 같은 ID의 복사본은 슬롯을 공유한다. 실행 후 **불러오기**로 호환되는 체크포인트를 복원한다. |
 | 편집기 개인 상태 | 도킹은 엔진의 `out/studio/layout.ini`를 사용한다. 편집 카메라, 선택, 격자, 스냅, 작업 목록, AI 대화, 적용 전 텍스트와 실행 중 월드는 프로젝트 저장 범위에서 제외한다. |

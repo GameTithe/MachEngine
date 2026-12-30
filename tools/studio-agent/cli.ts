@@ -2,7 +2,7 @@ import { parseArgs } from "node:util";
 import { AgentError } from "../agent/protocol.ts";
 import { ask, failure } from "./assistant.ts";
 import { editor, utf8 } from "./client.ts";
-import { checkedAction, checkedLibrary, guard } from "./commands.ts";
+import { checkedAction, checkedJob, checkedLibrary, guard } from "./commands.ts";
 
 async function stdin() {
     let bytes = 0;
@@ -21,15 +21,17 @@ async function stdin() {
 
 function options() {
     const usage = new AgentError("E_ARGUMENT",
-        "Expected --pipe ID state|commands|asset_library|screenshot|action|ask [--revision N --context ID] [--model ID]");
+        "Expected --pipe ID state|commands|asset_library|screenshot|action|job|ask [--id UUID] [--revision N --context ID] [--model ID]");
     try {
         const { values, positionals } = parseArgs({
-            options: { model: { type: "string" }, pipe: { type: "string" }, revision: { type: "string" }, context: { type: "string" } },
+            options: { model: { type: "string" }, pipe: { type: "string" }, revision: { type: "string" }, context: { type: "string" }, id: { type: "string" } },
             allowPositionals: true,
         });
         const [op] = positionals;
         if (positionals.length !== 1) throw usage;
-        const { pipe, revision, context, model } = values;
+        const { pipe, revision, context, model, id } = values;
+        if (op === "job" && !revision && !context && !model) return { pipe, op, id: checkedJob({ id }) };
+        if (id !== undefined || op === "job") throw usage;
         if (model !== undefined && (op !== "ask" || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(model))) throw usage;
         if (revision === undefined && context === undefined) return { pipe, op, model };
         if (op !== "ask" || !revision || !/^\d+$/.test(revision) || !context) throw usage;
@@ -40,11 +42,12 @@ function options() {
 }
 
 async function run() {
-    const { pipe, op, model, expected } = options();
+    const { pipe, op, model, expected, id } = options();
     const studio = editor(pipe ?? process.env.MAHA_STUDIO_PIPE);
     const stop = new AbortController();
     process.once("SIGINT", () => stop.abort());
     process.once("SIGTERM", () => stop.abort());
+    if (op === "job" && id) return { ok: true, result: await studio({ op, id }, stop.signal) };
     if (op === "ask") {
         return ask(studio, { prompt: (await stdin()).trim(), expected, model, signal: stop.signal });
     }

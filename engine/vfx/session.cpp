@@ -110,6 +110,12 @@ void Session::reset()
     trigger("startup", {});
 }
 
+bool Session::handles(std::string_view event) const
+{
+    for (const auto& binding : state_->bindings) if (binding.trigger == event) return true;
+    return false;
+}
+
 void Session::trigger(std::string_view event, kernel::Vec3 origin, double yaw)
 {
     auto& state = *state_;
@@ -117,17 +123,28 @@ void Session::trigger(std::string_view event, kernel::Vec3 origin, double yaw)
     for (const auto& instance : state.instances) live_pixels += instance.binding->resources->pixels;
     for (auto& binding : state.bindings) {
         if (binding.trigger != event) continue;
+        auto transform = binding.transform;
+        transform.origin.x += origin.x;
+        transform.origin.y += origin.y;
+        transform.origin.z += origin.z;
+        transform.yaw = yaw;
+        if (event == "player_slash") {
+            // Match the built-in single sweep even when the script sends rapid pulses.
+            const auto current = std::ranges::find(state.instances, &binding, &Instance::binding);
+            if (current != state.instances.end()) {
+                check_status(aetherfx_runtime_reset(current->runtime.get()), binding.id);
+                current->transform = transform;
+                current->time = 0.;
+                ++binding.started;
+                continue;
+            }
+        }
         if (state.instances.size() >= 64 || live_pixels + binding.resources->pixels > max_live_pixels) {
             ++state.dropped;
             continue;
         }
         Runtime runtime(aetherfx_runtime_create(binding.resources->plan.get()), aetherfx_runtime_free);
         if (!runtime) fail(binding.id, aetherfx_last_error());
-        auto transform = binding.transform;
-        transform.origin.x += origin.x;
-        transform.origin.y += origin.y;
-        transform.origin.z += origin.z;
-        transform.yaw = yaw;
         state.instances.push_back({std::move(runtime), &binding, transform});
         live_pixels += binding.resources->pixels;
         ++binding.started;

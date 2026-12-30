@@ -52,6 +52,7 @@ public:
     bool combat_enabled() const { return combat_enabled_; }
     bool navigation_enabled() const { return navigation_enabled_; }
     const CombatSession& combat() const { return combat_; }
+    CombatSession& combat() { return combat_; }
 
 private:
     arena::Frame frame(bool restart) const;

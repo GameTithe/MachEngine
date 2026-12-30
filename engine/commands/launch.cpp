@@ -81,7 +81,8 @@ private:
     bool registered_{};
 };
 
-DWORD wait_for_agent(HANDLE process, const fs::path& cancel_file, DWORD budget, std::stop_token stop)
+DWORD wait_for_agent(HANDLE process, const fs::path& cancel_file, DWORD budget, std::stop_token stop,
+                     const std::function<void()>& pulse)
 {
     auto deadline = GetTickCount64() + budget;
     bool cancelling = false;
@@ -90,6 +91,7 @@ DWORD wait_for_agent(HANDLE process, const fs::path& cancel_file, DWORD budget, 
         if (result != WAIT_TIMEOUT) return result;
         const auto now = GetTickCount64();
         if (stop.stop_requested()) throw ValidationError("E_CANCELLED", "", "Studio request cancelled");
+        if (pulse) pulse();
         if (!cancelling && agent_cancel_requested.load(std::memory_order_relaxed)) {
             NativeHandle request(CreateFileW(cancel_file.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
                                              CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr));
@@ -156,7 +158,7 @@ DWORD wait_for_studio_player(HANDLE process, const std::stop_token& stop)
 DWORD run_process(const fs::path& executable, const std::vector<std::wstring>& arguments,
                   const fs::path& working, const fs::path& log, const fs::path& error_log,
                   std::optional<std::string_view> agent_input = std::nullopt, DWORD process_timeout = INFINITE,
-                  const StudioRun* studio = nullptr, std::stop_token stop = {})
+                  const StudioRun* studio = nullptr, std::stop_token stop = {}, const std::function<void()>& pulse = {})
 {
     SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
     const DWORD output_sharing = FILE_SHARE_READ | (agent_input ? FILE_SHARE_DELETE : 0);
@@ -248,7 +250,7 @@ DWORD run_process(const fs::path& executable, const std::vector<std::wstring>& a
         throw ValidationError("E_PROCESS", "", "Cannot start isolated child process");
     }
     const auto wait = studio ? wait_for_studio_player(handle.get(), studio->stop)
-        : agent_input ? wait_for_agent(handle.get(), log.parent_path() / "cancel", process_timeout, stop)
+        : agent_input ? wait_for_agent(handle.get(), log.parent_path() / "cancel", process_timeout, stop, pulse)
                       : WaitForSingleObject(handle.get(), process_timeout);
     if (wait == WAIT_TIMEOUT) {
         if (!agent_input) {
@@ -563,7 +565,7 @@ std::string playback_digest(const fs::path& root, const Json& project, const fs:
 {
     try {
         Json inputs{{"scene", modules::sha256(read_all(scene))}};
-        const auto vfx = assets::read_vfx_catalog(root);
+        const auto vfx = assets::read_vfx_catalog(root, project.at("settings"));
         if (!vfx.documents.empty()) inputs["vfx"] = vfx.active_manifest();
         const auto& settings = project.at("settings");
         if (settings.contains("combat") && settings.at("combat").contains("animation")) {
@@ -781,7 +783,7 @@ Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const
     fs::create_directories(build_dir);
     const auto selected_lock = build_dir / "selected.lock.json";
     modules::write_lock(selected_lock, lock);
-    const bool use_vfx = scene_profile && !assets::read_vfx_catalog(root).documents.empty();
+    const bool use_vfx = scene_profile && !assets::read_vfx_catalog(root, active.document.at("settings")).documents.empty();
     const auto compiler = action_compile_directory(build_dir, lock, toolchain_hash, configuration, use_vfx);
 
     const auto suffix = configuration == "tests" ? "build-test" : configuration;
@@ -857,7 +859,7 @@ Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active,
     std::set<std::string> references;
     std::vector<std::wstring> arguments{(build_dir / "selected.lock.json").native()};
     if (modules::is_scene_profile(lock.at("project_profile").get_ref<const std::string&>())) {
-        if (receipt.contains("aetherfx") != !assets::read_vfx_catalog(root).documents.empty())
+        if (receipt.contains("aetherfx") != !assets::read_vfx_catalog(root, active.document.at("settings")).documents.empty())
             throw ValidationError("E_BUILD_STALE", "assets/vfx", "Rebuild the Player after enabling or disabling AetherFX");
         auto request = primitive_request(root, active, options);
         const auto& settings = active.document.at("settings");
@@ -960,7 +962,7 @@ BuildInspection inspect_build(const fs::path& project, const ProjectSnapshot& ac
         const auto player = cached_player(project);
         if (!matches_build(player, active, lock)) return result;
         if (modules::is_scene_profile(lock.at("project_profile").get_ref<const std::string&>()) &&
-            player.receipt.contains("aetherfx") != !assets::read_vfx_catalog(project).documents.empty()) return result;
+            player.receipt.contains("aetherfx") != !assets::read_vfx_catalog(project, active.document.at("settings")).documents.empty()) return result;
         result.build = {{"build_id", player.receipt.at("build_id")}, {"engine_build_id", player.receipt.at("engine_build_id")},
                 {"configuration", player.receipt.at("configuration")}, {"cmake_config", player.cmake_config},
                 {"studio_ready", player.cmake_config == "Release" && player.receipt.contains("studio_player_version") &&
@@ -1096,9 +1098,11 @@ PreparedChange prepare_action_change(const fs::path& project, const modules::Cat
     const char* script_path = nullptr;
     if (script(original, "gameplay") != script(candidate, "gameplay")) script_path = "/settings/combat/gameplay";
     else if (script(original, "script") != script(candidate, "script")) script_path = "/settings/combat/script";
-    const std::uint64_t smoke_ticks = script_path ? 180 : 2;
+    const auto creative = script(original, "effects") != script(candidate, "effects") ||
+                          script(original, "animation") != script(candidate, "animation");
+    const std::uint64_t smoke_ticks = script_path || creative ? 180 : 2;
     auto player = launch_prepared_player(root, active, lock, catalog, verified,
-        {.headless = true, .software_dx12 = software_dx12, .ticks = smoke_ticks, .capture = capture}, script_path ? 90'000 : 30'000, script_path);
+        {.headless = true, .software_dx12 = software_dx12, .ticks = smoke_ticks, .capture = capture}, smoke_ticks > 2 ? 90'000 : 30'000, script_path);
     const auto& log = player.at("run_log").get_ref<const std::string&>();
     const auto gpu = player.value("gpu", Json::object());
     const auto shared = gpu.value("shared_scene", Json::object());
@@ -1115,7 +1119,7 @@ PreparedChange prepare_action_change(const fs::path& project, const modules::Cat
         gpu.value("submitted_frames", std::uint64_t{}) != smoke_ticks ||
         shared.value("frames", std::uint64_t{}) != smoke_ticks ||
         shared.value("visible_mesh_draws", std::uint64_t{}) == 0 || arena.value("process_id", std::uint32_t{}) == 0) {
-        throw ValidationError("E_ACTION_SMOKE", log, "Candidate did not render and capture two DX12 arena frames");
+        throw ValidationError("E_ACTION_SMOKE", log, "Candidate did not render and capture the expected DX12 arena frames");
     }
     validate_action_candidate(root, candidate);
     if (modules::resolve(catalog, candidate) != lock) {
@@ -1159,7 +1163,7 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     fs::create_directories(destination.parent_path());
     PackageStage stage(destination.parent_path());
     std::set<std::string> referenced_assets;
-    const auto vfx = assets::read_vfx_catalog(root);
+    const auto vfx = assets::read_vfx_catalog(root, active.document.at("settings"));
     if (receipt.contains("aetherfx") != !vfx.documents.empty())
         throw ValidationError("E_BUILD_STALE", "assets/vfx", "Rebuild the shipping Player after changing VFX support");
     if (!vfx.documents.empty()) {
@@ -1254,7 +1258,7 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     }
     const auto latest = snapshot_project(root);
     if (latest.revision != active.revision || latest.document != active.document
-        || assets::read_vfx_catalog(root).active_manifest() != vfx.active_manifest()
+        || assets::read_vfx_catalog(root, active.document.at("settings")).active_manifest() != vfx.active_manifest()
         || Json::parse(read_all(root / ".maha" / "build.json")) != receipt) {
         throw ValidationError("E_BUILD_STALE", path_text(root), "Project or build changed while staging the package");
     }
@@ -1285,6 +1289,46 @@ Json ask_studio(std::string_view pipe, std::string_view prompt, std::uint64_t re
         !reply.contains(status == 0 ? "result" : "error"))
         throw ValidationError("E_PROTOCOL", "", "Unexpected response from Studio AgentHost");
     return reply;
+}
+
+Json produce_assets(const fs::path& python, const fs::path& cook, const Json& gameplay, const fs::path& project, const fs::path& job,
+                   const Json& request, std::stop_token stop, const std::function<void(std::string)>& status)
+{
+    const auto script = source_root / "tools" / "creative" / "worker.py";
+    if (!fs::is_regular_file(script) || !fs::is_regular_file(cook) || !fs::is_regular_file(python))
+        throw ValidationError("E_CREATION_TOOLS", "", "Check MachAI Python, tools/creative and assetcook.exe");
+    if (!gameplay.is_null()) {
+        status("게임 로직 타입과 입력에 따른 동작 검증 중");
+        const auto probe = cook.parent_path() / "MachGameplayCheck.exe";
+        const auto output = job / "script.json";
+        const auto text = gameplay.dump();
+        const auto result = run_process(probe, {}, source_root, output, {}, text, 30'000, nullptr, stop);
+        if (result == 1) {
+            const auto issue = Json::parse(assets::read_file(output, 128 * 1024));
+            throw ValidationError(issue.at("code"), "/settings/combat/gameplay", issue.at("message"));
+        }
+        if (result) throw ValidationError("E_SCRIPT_API", "", "게임 로직 사전 검사를 완료하지 못했습니다.");
+    }
+    const auto report = job / "result.json";
+    const auto pulse = [&] {
+        const auto path = job / "progress.json";
+        try {
+            if (assets::ordinary_path(path, false))
+                status(Json::parse(assets::read_file(path, 2048)).at("message").get<std::string>());
+        } catch (const std::exception&) {
+            // A progress file can be replaced between polls. Only the final report is authoritative.
+        }
+    };
+    const auto input = request.dump();
+    const auto code = run_process(python, {L"-I", L"-X", L"utf8", script.native(), L"--project", project.native(),
+        L"--assetcook", cook.native(), L"--output", job.native()}, source_root, job / "worker.log", {}, input,
+        7'200'000, nullptr, stop, pulse);
+    if (!assets::ordinary_path(report, false))
+        throw ValidationError("E_CREATION_TOOLS", "", "Check the MachAI Python environment and tools/creative");
+    const auto reply = Json::parse(assets::read_file(report, 128 * 1024));
+    if (code != 0 || reply.at("ok") != true)
+        throw ValidationError("E_CREATION", "", reply.value("error", "Asset production failed"));
+    return reply.at("result");
 }
 
 Json ask_player(const fs::path& project, std::wstring_view prompt, std::string_view request_id,

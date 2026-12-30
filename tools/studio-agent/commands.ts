@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { AgentError, hashString, object, revision, type RecordValue } from "../agent/protocol.ts";
+import { omitDuplicateReflections, validateCreation } from "./creation.ts";
 
 // Keep tool discovery, Codex structured output and the runtime allowlist in sync.
 type Field = { schema: RecordValue; accepts: (input: unknown) => boolean };
@@ -129,8 +131,7 @@ const context: Field = {
     accepts: value => typeof value === "string" && /^[!-~]{1,256}$/.test(value),
 };
 
-// Only direct, guarded MCP/CLI requests can schedule generation and send reference
-// art. The chat proposal schema below contains navigation and placement only.
+// Only direct, guarded MCP/CLI requests can submit reference files to the asset studio.
 function options(required: Record<string, Field>, extra: Record<string, Field>): Field {
     const all = { ...required, ...extra };
     const schema = shape(all).schema;
@@ -201,9 +202,65 @@ const assetActions = [
     asset("select_style", {style_id: text(64)}), asset("save_style", {style}, {duplicate: flag, activate: flag}),
     asset("preview_style", {prompt: text(4000), category}, {style}),
 ];
+const colorHex: Field = {
+    schema: { type: "string", pattern: "^#[0-9a-fA-F]{6}$" },
+    accepts: value => typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value),
+};
+const seed = integer(0, 2147483647);
+const palette = { primary: colorHex, secondary: colorHex, accent: colorHex };
+const part = shape({
+    kind: literals("box","cylinder","sphere","cone","torus","crystal"), center: vector(3,range(-4,4)),
+    size: vector(3,range(.01,4)), rotation: vector(3,range(-360,360)),
+    material: literals("primary","secondary","accent","steel","dark"), mirror: flag,
+});
+const look = { prompt: text(1600), ...palette, size: range(.1, 8), detail: literals("simple", "ornate"), seed };
+const noShape: Field = { schema: { type: "null" }, accepts: v => v === null };
+const weaponTypes = literals("sword","axe","spear","staff","shield");
+const mesh = (held: boolean) => [
+    shape({ method: literals("blender"), category: held ? literals("weapon") : literals("weapon","prop","environment"),
+        shape: held ? weaponTypes : literals("sword","axe","spear","staff","shield","chest","potion","crystal","pillar"), ...look }),
+    shape({ method: literals("kit"), category: held ? literals("weapon") : literals("weapon","prop","vehicle","environment"),
+        shape: noShape, ...look, parts: arrayOf(part,1,32) }),
+    shape({ method: literals("pixal"), category: held ? literals("weapon") : category, shape: noShape, ...look }),
+];
+const keyframe = shape({
+    clip: literals("attack","idle","walk","run","jump"), channel: literals("r_wrist","l_wrist","chest","head"),
+    at: range(0,1), radius: range(.02,.5), offset: vector(3, range(-25,25)),
+});
+const motion = shape({
+    style: literals("sword","punch"), weight: range(0,1), stride: range(.5,1.45), breath: range(0,1),
+    reach: range(.35,.56), cadence: range(.7,1.4), idle_seconds: range(1,6), jump_height: range(.1,.7),
+    edits: arrayOf(keyframe,0,16),
+    take: nullable(shape({ sha256: digest, slot: literals("attack","idle","walk","run","jump") })),
+});
+const trigger = literals("slash","attack_started","hit","death","startup");
+const effect = shape({
+    style: literals("slash","burst","lightning","aura","fire","custom"), trigger, prompt: nullable(text(1600)),
+    color: colorHex, accent: colorHex, duration: range(.15,3), intensity: range(.25,2), density: range(.25,2),
+    scale: range(.1,5), loop: flag, seed, arc: nullable(range(65,220)), tilt: nullable(range(-60,60)),
+    offset: nullable(vector(3,range(-1000,1000))),
+});
+const creation = {
+    op: literals("compose"), entity, source,
+    avatar: oneOf(nullableId, shape({ method: literals("atlas"), ...palette }),
+        shape({ method: literals("pixal"), category: literals("character"), shape: noShape, ...look })),
+    weapon: oneOf(nullableId, ...mesh(true)), motion: nullable(motion),
+    props: arrayOf(shape({ model: oneOf(...mesh(false)), name: text(80), translation: vector(3,range(-10000,10000)), replace: nullableId }),0,4),
+    effects: arrayOf(oneOf(effect, shape({ style: literals("remove"), trigger })),0,5),
+};
+const compose = shape({ ...creation, expected_sha256: digest, request_id: entity, allow_art: flag });
+const guards = {
+    expected_revision: { schema: { type: "integer", minimum: 0 }, accepts: revision }, expected_context: context,
+};
+export const composeSchema = shape({ ...guards, command: compose }).schema;
+export const jobSchema = shape({ id: entity }).schema;
+export function checkedJob(value: RecordValue): string {
+    if (Object.keys(value).length !== 1 || !entity.accepts(value.id))
+        throw new AgentError("E_ARGUMENT", "Expected a Studio job UUID");
+    return value.id as string;
+}
 const action = shape({
-    expected_revision: { schema: { type: "integer", minimum: 0 }, accepts: revision },
-    expected_context: context, command: oneOf(...commands, ...assetActions, camera(true),
+    ...guards, command: oneOf(...commands, ...assetActions, camera(true), compose, shape({ op: literals("cancel_job"), id: entity }),
         shape({ op: script, expected_sha256: digest, source }),
         shape({ ...gameplay, expected_sha256: digest }),
         shape({ op: profile, damage }), shape({ op: profile, preset }), shape({ op: profile, preset, damage })),
@@ -216,6 +273,7 @@ export type Action = Guard & { command: RecordValue };
 export function checkedAction(value: unknown): Action {
     if (!action.accepts(value)) throw new AgentError("E_ARGUMENT", "Expected a guarded MachStudio editor command");
     const { command } = value as Action;
+    if (command.op === "compose") validateCreation(command);
     if (command.op === "scene" && (
         (command.field === "parent" && command.entity === command.value)
         || (command.field === "rotation" && (command.value as number[]).every(n => n === 0))
@@ -234,14 +292,16 @@ export function guard(state: RecordValue): Guard {
 const choices = [...commands, camera(false), shape({ op: profile, damage: nullable(damage), preset: nullable(preset) }),
     shape({ op: literals("answer"), text: text(512) }), shape({ op: literals("reject") })];
 const proposal = shape({ command: oneOf(...choices) });
-const proposalWithScript = shape({ command: oneOf(...choices, shape(gameplay), shape({ op: script, source })) });
+const proposalWithArt = shape({ command: oneOf(...choices, shape({ ...creation, source: noShape })) });
+const proposalWithScript = shape({ command: oneOf(...choices, shape(gameplay), shape({ op: script, source }), shape(creation)) });
 export const proposalSchema = proposal.schema;
+export const artProposalSchema = proposalWithArt.schema;
 export const scriptProposalSchema = proposalWithScript.schema;
 
-export function checkedProposal(value: unknown, state: RecordValue, allowScript = false): RecordValue {
-    const format = allowScript ? proposalWithScript : proposal;
+export function checkedProposal(value: unknown, state: RecordValue, allowScript = false, allowArtEdit = false): RecordValue {
+    const format = allowScript ? proposalWithScript : allowArtEdit ? proposalWithArt : proposal;
     if (!format.accepts(value)) throw new AgentError("E_PROTOCOL", "Invalid editor proposal");
-    const command = { ...(value as { command: RecordValue }).command };
+    const command = structuredClone((value as { command: RecordValue }).command);
     if (command.op === "quick_save" || command.op === "quick_load") {
         const runtime = state.runtime;
         if ((state.mode !== "playing" && state.mode !== "paused") || state.busy !== false
@@ -265,14 +325,19 @@ export function checkedProposal(value: unknown, state: RecordValue, allowScript 
             }
         }
     }
-    if (command.op === "script" || command.op === "gameplay") {
-        const script = state[command.op];
+    if (command.op === "script" || command.op === "gameplay" || command.op === "compose") {
+        const script = state[command.op === "compose" ? "gameplay" : command.op];
         if (!object(script) || script.id !== (command.op === "script" ? "melee_rules" : "gameplay") || !hashString(script.sha256)
             || typeof state.script_draft === "string" || state.mode !== "stopped"
             || state.dirty !== false || state.busy !== false) {
             throw new AgentError("E_UNSUPPORTED", "플레이를 멈추고 장면과 Luau 초안을 먼저 저장하세요.");
         }
-        if (!equip && (command.source === script.source || (command.source === null && script.origin === "module"))) {
+        if (command.op === "compose") {
+            omitDuplicateReflections(command);
+            command.request_id = randomUUID();
+            command.allow_art = object(state.creation) && state.creation.allow_art === true;
+            validateCreation(command, state);
+        } else if (!equip && (command.source === script.source || (command.source === null && script.origin === "module"))) {
             throw new AgentError("E_UNSUPPORTED", "기존 Luau 코드와 같습니다.");
         }
         command.expected_sha256 = script.sha256;

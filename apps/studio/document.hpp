@@ -33,6 +33,7 @@ struct Document {
     std::deque<Draft> past, future;
 
     static Document load(const fs::path& root, const modules::Catalog& catalog, std::string selected = {});
+    std::string asset_name(const Json& asset) const;
     bool dirty() const;
     bool can_undo() const;
     bool can_redo() const;

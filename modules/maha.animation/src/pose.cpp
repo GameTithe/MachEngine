@@ -93,7 +93,7 @@ Vec4 track_value(Channel channel, Interpolation interpolation, std::span<const d
 Animator::Animator(Rig rig) : rig_(std::move(rig)) {}
 
 kernel::Result<void> Animator::on_event(std::uint64_t fixed_tick, std::shared_ptr<const Clip> clip,
-    Playback playback, Motion motion)
+    Playback playback, Motion motion, unsigned blend_ticks, std::optional<ClipTiming> timing)
 {
     if (motion != Motion::in_place) {
         return std::unexpected(diagnostic("E_ANIMATION_OWNERSHIP", "Character Transform belongs to the movement motor"));
@@ -110,23 +110,35 @@ kernel::Result<void> Animator::on_event(std::uint64_t fixed_tick, std::shared_pt
         })) {
         return std::unexpected(diagnostic("E_ANIMATION_SKELETON", "Clip does not match the active rig"));
     }
+    if (timing && (playback != Playback::once || timing->event_tick >= timing->duration_ticks ||
+        timing->source_tick >= clip->duration_ * kernel::FixedClock::ticks_per_second)) {
+        return std::unexpected(diagnostic("E_ANIMATION_TIMING", "Contact must be inside a one-shot clip"));
+    }
+    // Freeze the outgoing local pose, including an interrupted fade. Blending skin matrices can shear limbs.
+    blend_ticks = clip_ ? blend_ticks : 0;
+    transition_ = blend_ticks ? local_pose(fixed_tick) : Locals{};
+    blend_ticks_ = timing ? std::min(blend_ticks, timing->event_tick) : blend_ticks;
+    timing_ = timing;
     clip_ = std::move(clip);
     started_tick_ = fixed_tick;
     playback_ = playback;
     return {};
 }
 
-kernel::Result<PosePalette> Animator::sample(std::uint64_t fixed_tick, std::span<const Socket> sockets) const
+Animator::Locals Animator::local_pose(std::uint64_t fixed_tick) const
 {
-    if (clip_ && fixed_tick < started_tick_) {
-        return std::unexpected(diagnostic("E_ANIMATION_TICK", "Cannot sample before the current gameplay event"));
-    }
-    std::vector<std::optional<kernel::Transform>> animated(rig_.nodes_.size());
+    Locals animated(rig_.nodes_.size());
     if (clip_) {
         const auto elapsed_ticks = fixed_tick - started_tick_;
         constexpr double rate = kernel::FixedClock::ticks_per_second;
         double seconds = static_cast<double>(elapsed_ticks) / rate;
-        if (playback_ == Playback::loop && clip_->duration_ > 0) {
+        if (timing_) {
+            const auto [marker, event, end] = *timing_;
+            const auto tick = double(std::min<std::uint64_t>(elapsed_ticks, end));
+            const double contact = marker / rate;
+            seconds = tick < event ? contact * (tick / event) :
+                std::lerp(contact, clip_->duration_, (tick - event) / (end - event));
+        } else if (playback_ == Playback::loop && clip_->duration_ > 0) {
             seconds = std::fmod(static_cast<double>(elapsed_ticks), clip_->duration_ * rate) / rate;
         }
         for (const auto& track : clip_->tracks_) {
@@ -141,6 +153,32 @@ kernel::Result<PosePalette> Animator::sample(std::uint64_t fixed_tick, std::span
         }
     }
 
+    if (fixed_tick - started_tick_ < blend_ticks_) {
+        const double t = double(fixed_tick - started_tick_) / blend_ticks_;
+        const double u = t * t * (3. - 2. * t);
+        const auto mix = [u](kernel::Vec3 a, kernel::Vec3 b) {
+            return kernel::Vec3{std::lerp(a.x,b.x,u), std::lerp(a.y,b.y,u), std::lerp(a.z,b.z,u)};
+        };
+        for (std::size_t i = 0; i < animated.size(); ++i) {
+            if (!transition_[i] && !animated[i]) continue;
+            const auto& rest = *rig_.nodes_[i].rest;
+            const auto& from = transition_[i] ? *transition_[i] : rest;
+            const auto& to = animated[i] ? *animated[i] : rest;
+            const auto a = from.rotation, b = to.rotation;
+            const auto q = slerp({a.x,a.y,a.z,a.w}, {b.x,b.y,b.z,b.w}, u);
+            animated[i] = kernel::Transform{mix(from.translation, to.translation),
+                {q.x,q.y,q.z,q.w}, mix(from.scale, to.scale)};
+        }
+    }
+    return animated;
+}
+
+kernel::Result<PosePalette> Animator::sample(std::uint64_t fixed_tick, std::span<const Socket> sockets) const
+{
+    if (clip_ && fixed_tick < started_tick_) {
+        return std::unexpected(diagnostic("E_ANIMATION_TICK", "Cannot sample before the current gameplay event"));
+    }
+    const auto animated = local_pose(fixed_tick);
     PosePalette output;
     output.fixed_tick = fixed_tick;
     output.node_globals.resize(rig_.nodes_.size());

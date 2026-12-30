@@ -53,6 +53,28 @@ int main() try {
     assets::stage_vfx(catalog, stage);
     const auto shipped = assets::read_vfx_catalog(stage);
     check(shipped.effects == Json::array({entry}) && shipped.documents.at(hash) == bytes, "staged wrong data");
+    auto slash = entry;
+    slash.update({{"id","mach_player_slash"},{"trigger","player_slash"},{"loop",false}});
+    const auto settings = Json{{"combat",{{"effects",Json::array({slash})}}}};
+    const auto mixed = assets::read_vfx_catalog(project.path, settings);
+    check(mixed.project_bindings == 1 && mixed.documents.size() == 1 && mixed.effects.size() == 3,
+          "Revision bindings did not share resources with the catalog");
+    const auto combined_stage = project.path / "combined";
+    assets::stage_vfx(mixed, combined_stage);
+    check(assets::read_vfx_catalog(combined_stage).effects == Json::array({entry}), "Leaked revision binding into manifest");
+    check(assets::read_vfx_catalog(combined_stage, settings).active_manifest() == mixed.active_manifest(),
+          "Package did not recreate the same bindings");
+    write(Json::array());
+    check(assets::read_vfx_catalog(project.path, settings).effects == Json::array({slash}), "Missing standalone player effect");
+    auto second = slash;
+    second["id"] = "conflicting";
+    auto duplicate = settings;
+    duplicate.at("combat").at("effects").push_back(second);
+    try {
+        assets::read_vfx_catalog(project.path, duplicate);
+        throw std::runtime_error("Duplicate event binding accepted");
+    } catch (const modules::ValidationError& e) { if (e.code != "E_VFX_ASSET") throw; }
+    reject({slash});
     reject({entry, entry});
     for (const auto& patch : Json::array({{{"trigger", "hit"}}, {{"trigger", "unknown"}}, {{"scale", 0}},
              {{"offset", {0, 0, 1001}}}, {{"sha256", "../attack"}}, {{"id", ""}}, {{"enabled", "true"}}})) {
