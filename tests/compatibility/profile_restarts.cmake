@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
+include("${CMAKE_CURRENT_LIST_DIR}/../dx12_test.cmake")
 
 foreach(required IN ITEMS MAHA_CLI MAHA_SOURCE PREPARED_ACTION_PROJECTS N12_REPORT)
     if(NOT DEFINED ${required})
@@ -88,12 +89,13 @@ foreach(revision RANGE 1 20)
     set(plan_path "${evidence}/plan-${revision}.plan.json")
     file(WRITE "${plan_path}" "${plan}\n")
 
-    invoke(applied "apply-${revision}" change apply --project "${project}" --plan "${plan_path}"
+    invoke(applied "apply-${revision}" change apply ${test_dx12_args} --project "${project}" --plan "${plan_path}"
         --expected-revision "${base}" --request-id "compat-${nonce}-${revision}")
     require_field("${applied}" committed result status)
     require_field("${applied}" "${revision}" project_revision)
     require_field("${applied}" "${revision_source}" result build source_revision)
     require_field("${applied}" OFF result build source_dirty)
+    require_field("${applied}" "${test_software_adapter}" result player gpu software_adapter)
     require_field("${applied}" 2 result player gpu submitted_frames)
 
     file(READ "${project}/modules.lock.json" active_lock)
@@ -115,8 +117,9 @@ foreach(revision RANGE 1 20)
     endforeach()
 
     set(capture "${evidence}/revision-${revision}.bmp")
-    invoke(running "run-${revision}" run --project "${project}" --headless --gpu-debug --ticks 2 --capture "${capture}")
+    invoke(running "run-${revision}" run --project "${project}" --headless --gpu-debug ${test_dx12_args} --ticks 2 --capture "${capture}")
     require_field("${running}" "${revision}" project_revision)
+    require_field("${running}" "${test_software_adapter}" result gpu software_adapter)
     require_field("${running}" 0 result gpu errors)
     require_field("${running}" 2 result capture_tick)
     string(JSON artifact GET "${applied}" result build artifact)

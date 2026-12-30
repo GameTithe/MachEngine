@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
+include("${CMAKE_CURRENT_LIST_DIR}/dx12_test.cmake")
 
 foreach(required IN ITEMS MAHA_CLI MAHA_SOURCE ASSETCOOK COMBAT_TEST)
     if(NOT DEFINED ${required})
@@ -68,7 +69,7 @@ string(JSON scene SET "${scene}" entities 3 components mesh_renderer "${mesh}")
 file(WRITE "${project}/primitive.scene.json" "${scene}")
 call(graph "${MAHA_CLI}" 0 modules resolve --project "${project}" --json)
 call(built "${MAHA_CLI}" 0 build --project "${project}" --json)
-call(original "${MAHA_CLI}" 0 run --project "${project}" --headless --ticks 60 --gpu-debug --capture "${bundle}/combat-60.bmp" --json)
+call(original "${MAHA_CLI}" 0 run --project "${project}" --headless --ticks 60 --gpu-debug ${test_dx12_args} --capture "${bundle}/combat-60.bmp" --json)
 field("${original}" 60 result combat tick)
 field("${original}" 60 result combat visual_pose tick)
 field("${original}" 100 result combat actors 0 health)
@@ -110,7 +111,7 @@ field("${alternate_asset}" succeeded status)
 string(JSON alternate_id GET "${alternate_asset}" result asset_id)
 string(JSON alternate_scene SET "${scene}" entities 0 components mesh_renderer asset_id "\"${alternate_id}\"")
 file(WRITE "${project}/primitive.scene.json" "${alternate_scene}")
-call(mismatched "${MAHA_CLI}" 0 run --project "${project}" --headless --ticks 12 --gpu-debug
+call(mismatched "${MAHA_CLI}" 0 run --project "${project}" --headless --ticks 12 --gpu-debug ${test_dx12_args}
     --capture "${bundle}/mismatched-rig-12.bmp" --json)
 field("${mismatched}" attack_started result combat events 0 kind)
 field("${mismatched}" 0 result gpu errors)
@@ -126,7 +127,7 @@ set(gameplay [=["--!strict\nreturn {gameplay_update = function(frame: GameplayFr
 string(JSON adjusted SET "${authored}" settings combat gameplay "${gameplay}")
 file(WRITE "${bundle}/gameplay.json" "${adjusted}")
 call(gameplay_run "${MAHA_CLI}" 0 run --project "${project}" --candidate "${bundle}/gameplay.json" --headless
-    --ticks 15 --gpu-debug --capture "${bundle}/slash-15.bmp" --json)
+    --ticks 15 --gpu-debug ${test_dx12_args} --capture "${bundle}/slash-15.bmp" --json)
 field("${gameplay_run}" 15 result gameplay decisions)
 field("${gameplay_run}" 2 result gameplay slashes)
 field("${gameplay_run}" ON result gameplay visible)

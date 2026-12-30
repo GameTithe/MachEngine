@@ -5,6 +5,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include "dx12_test.hpp"
 
 #include <algorithm>
 #include <array>
@@ -268,7 +269,7 @@ void check_rejection(Dx12Renderer& renderer)
 int main()
 try {
     auto window = checked(maha::platform::Window::create(L"MachEngine VFX verification", 128, 128, false));
-    auto renderer = checked(Dx12Renderer::create(window.native_handle(), 128, 128, true));
+    auto renderer = checked(maha::dx12_test::create_renderer(window.native_handle(), 128, 128, true));
     check_gameplay_slash(renderer);
     check_blending(renderer);
     check_material(renderer);

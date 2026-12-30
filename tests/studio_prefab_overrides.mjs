@@ -64,6 +64,8 @@ async function save(revision) {
     assert.equal(s.revision, revision);
     assert.equal(s.dirty, false);
     assert.equal(s.renderer.errors, 0);
+    assert.equal(s.renderer.software, process.env.MAHA_TEST_WARP === "1");
+    if (s.renderer.software) assert.equal(s.verification.verified, false);
     return s;
 }
 

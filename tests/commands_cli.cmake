@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
+include("${CMAKE_CURRENT_LIST_DIR}/dx12_test.cmake")
 
 if(NOT DEFINED MAHA_CLI OR NOT EXISTS "${MAHA_CLI}" OR NOT DEFINED MAHA_SOURCE)
     message(FATAL_ERROR "Set MAHA_CLI and MAHA_SOURCE before running the CLI integration test.")
@@ -184,7 +185,7 @@ endif()
 call_cli(primitive_build succeeded build --project "${primitive_project}")
 set(primitive_frame "${CMAKE_CURRENT_BINARY_DIR}/primitive-frame-60.bmp")
 call_cli(primitive_run succeeded run --project "${primitive_project}" --headless --ticks 60
-    --capture "${primitive_frame}" --gpu-debug)
+    --capture "${primitive_frame}" --gpu-debug ${test_dx12_args})
 string(JSON primitive_service GET "${primitive_run}" result service_invoked)
 string(JSON actual_order GET "${primitive_run}" result activation_order)
 string(JSON expected_order GET "${primitive_lock}" activation_order)

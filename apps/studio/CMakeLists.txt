@@ -60,6 +60,7 @@ if(TARGET assetcook)
 endif()
 
 if(BUILD_TESTING)
+    target_compile_definitions(MachStudio PRIVATE MAHA_STUDIO_TEST_BUILD)
     add_executable(asset_studio_ui_tests "${PROJECT_SOURCE_DIR}/tests/asset_studio_ui.cpp")
     target_compile_options(asset_studio_ui_tests PRIVATE /utf-8)
     target_link_libraries(asset_studio_ui_tests PRIVATE studio_editor shell32 dwmapi)

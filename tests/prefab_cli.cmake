@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
+include("${CMAKE_CURRENT_LIST_DIR}/dx12_test.cmake")
 
 if(NOT EXISTS "${MAHA_CLI}")
     message(FATAL_ERROR "Pass the absolute path to maha.exe in MAHA_CLI")
@@ -43,7 +44,7 @@ function(commit name revision)
     set(plan "${bundle}/${name}.plan.json")
     cli("${name}-plan" ok ${ARGN} --project "${project}" --output-plan "${plan}")
     math(EXPR previous "${revision}-1")
-    cli(receipt_${name} ok change apply --project "${project}" --plan "${plan}"
+    cli(receipt_${name} ok change apply ${test_dx12_args} --project "${project}" --plan "${plan}"
         --expected-revision "${previous}" --request-id "prefab-${nonce}-${name}")
     set(receipt "${receipt_${name}}")
     check_field("${receipt}" "${revision}" project_revision)
@@ -51,7 +52,7 @@ function(commit name revision)
     check_field("${receipt}" "2" result player capture_tick)
     check_field("${receipt}" "2" result player gpu submitted_frames)
     check_field("${receipt}" "0" result player gpu errors)
-    check_field("${receipt}" "OFF" result player gpu software_adapter)
+    check_field("${receipt}" "${test_software_adapter}" result player gpu software_adapter)
     string(JSON adapter GET "${receipt}" result player gpu adapter)
     string(JSON pid GET "${receipt}" result player arena process_id)
     string(JSON log GET "${receipt}" result player run_log)

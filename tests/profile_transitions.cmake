@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
+include("${CMAKE_CURRENT_LIST_DIR}/dx12_test.cmake")
 
 foreach(required IN ITEMS MAHA_CLI ASSETCOOK)
     if(NOT DEFINED ${required} OR NOT EXISTS "${${required}}")
@@ -107,6 +108,7 @@ function(verify_player result expected_camera expected_style revision receipt ca
     field("${result}" "${expected_style}" result render_style provider)
     field("${result}" "2" result ticks)
     field("${result}" "2" result capture_tick)
+    field("${result}" "${test_software_adapter}" result gpu software_adapter)
     field("${result}" "0" result gpu errors)
     field("${result}" "2" result gpu shared_scene frames)
     verified_sha(capture_digest "${capture}")
@@ -147,7 +149,7 @@ function(assert_checkpoint name project before revision camera style)
     same("${after}" "${before}" "${name} checkpoint")
     file(READ "${project}/.maha/build.json" receipt)
     set(capture "${bundle}/${name}.bmp")
-    cli("${name}" 0 run --project "${project}" --headless --gpu-debug --ticks 2 --capture "${capture}")
+    cli("${name}" 0 run --project "${project}" --headless --gpu-debug ${test_dx12_args} --ticks 2 --capture "${capture}")
     verify_player("${${name}}" "${camera}" "${style}" "${revision}" "${receipt}" "${capture}")
     string(JSON result SET "{}" restored_player "${${name}}")
     string(JSON result SET "${result}" checkpoint "${after}")
@@ -194,7 +196,7 @@ foreach(camera IN ITEMS first_person third_person top_down)
         cli("${preset}.build" 0 build --project "${project}" --configuration development)
         string(JSON receipt GET "${${preset}.build}" result)
         set(capture "${bundle}/${preset}.bmp")
-        cli("${preset}.player" 0 run --project "${project}" --headless --gpu-debug --ticks 2 --capture "${capture}")
+        cli("${preset}.player" 0 run --project "${project}" --headless --gpu-debug ${test_dx12_args} --ticks 2 --capture "${capture}")
         set(player "${${preset}.player}")
         verify_player("${player}" "maha.camera.${camera}" "maha.render.${style}" 0 "${receipt}" "${capture}")
         authored_digest(after "${project}")
@@ -217,7 +219,7 @@ same("${code}" "0" "PBR-only fixture recook")
 field("${recook}" "${mesh_id}" result asset_id)
 checkpoint(unready_before "${unready}")
 file(READ "${unready}/.maha/build.json" unready_receipt)
-cli(unready_baseline 0 run --project "${unready}" --headless --gpu-debug --ticks 2 --capture "${bundle}/unready-baseline.bmp")
+cli(unready_baseline 0 run --project "${unready}" --headless --gpu-debug ${test_dx12_args} --ticks 2 --capture "${bundle}/unready-baseline.bmp")
 verify_player("${unready_baseline}" "maha.camera.top_down" "maha.render.pbr" 0
     "${unready_receipt}" "${bundle}/unready-baseline.bmp")
 cli(missing_variant 1 profile plan --project "${unready}" --preset action.top_down.toon)
@@ -298,9 +300,9 @@ ready_plan(plan camera_transition "${project}" action.third_person.pbr 0)
 ready_plan(stale stale_transition "${project}" action.top_down.pbr 0)
 string(JSON tampered SET "${plan}" plan_sha256 "\"0000000000000000000000000000000000000000000000000000000000000000\"")
 file(WRITE "${bundle}/tampered.plan.json" "${tampered}\n")
-cli(tampered_rejected 1 change apply --project "${project}" --plan "${bundle}/tampered.plan.json" --request-id "${nonce}-tampered")
+cli(tampered_rejected 1 change apply ${test_dx12_args} --project "${project}" --plan "${bundle}/tampered.plan.json" --request-id "${nonce}-tampered")
 field("${tampered_rejected}" "E_PLAN_HASH" diagnostics 0 code)
-cli(revision_rejected 1 change apply --project "${project}" --plan "${bundle}/camera_transition.plan.json"
+cli(revision_rejected 1 change apply ${test_dx12_args} --project "${project}" --plan "${bundle}/camera_transition.plan.json"
     --request-id "${nonce}-revision" --expected-revision 1)
 field("${revision_rejected}" "E_STALE_REVISION" diagnostics 0 code)
 assert_checkpoint(plan_integrity_restored "${project}" "${original}" 0 "maha.camera.first_person" "maha.render.pbr")
@@ -309,7 +311,7 @@ set(case_name candidate_build_rollback)
 set(forced_toolchain "${bundle}/candidate-configure-failure.cmake")
 set(failure_marker "MACH-74 fixture stopped candidate CMake configuration")
 file(WRITE "${forced_toolchain}" "message(FATAL_ERROR \"${failure_marker}\")\n")
-cli(build_rejected 1 change apply --project "${project}" --plan "${bundle}/camera_transition.plan.json"
+cli(build_rejected 1 change apply ${test_dx12_args} --project "${project}" --plan "${bundle}/camera_transition.plan.json"
     --request-id "${nonce}-build-rejected" --expected-revision 0)
 unset(forced_toolchain)
 string(JSON failure_code GET "${build_rejected}" diagnostics 0 code)
@@ -330,7 +332,7 @@ assert_checkpoint(build_failure_restored "${project}" "${original}" 0 "maha.came
 
 function(apply_and_verify label project plan_label preset camera style revision old_player)
     math(EXPR previous "${revision} - 1")
-    cli("${label}_apply" 0 change apply --project "${project}" --plan "${bundle}/${plan_label}.plan.json"
+    cli("${label}_apply" 0 change apply ${test_dx12_args} --project "${project}" --plan "${bundle}/${plan_label}.plan.json"
         --request-id "${nonce}-${label}" --expected-revision "${previous}")
     set(committed "${${label}_apply}")
     field("${committed}" "committed" result status)
@@ -342,6 +344,7 @@ function(apply_and_verify label project plan_label preset camera style revision 
     endif()
     field("${committed}" "${camera}" result player camera provider)
     field("${committed}" "${style}" result player render_style provider)
+    field("${committed}" "${test_software_adapter}" result player gpu software_adapter)
     field("${committed}" "0" result player gpu errors)
     file(READ "${project}/modules.lock.json" lock)
     field("${lock}" "${preset}" project_profile)
@@ -355,7 +358,7 @@ function(apply_and_verify label project plan_label preset camera style revision 
     authored_digest(after_files "${project}")
     same("${after_files}" "${source_files}" "scene, source and ready art after applying preset")
     set(capture "${bundle}/${label}.bmp")
-    cli("${label}_run" 0 run --project "${project}" --headless --gpu-debug --ticks 2 --capture "${capture}")
+    cli("${label}_run" 0 run --project "${project}" --headless --gpu-debug ${test_dx12_args} --ticks 2 --capture "${capture}")
     set(restarted "${${label}_run}")
     verify_player("${restarted}" "${camera}" "${style}" "${revision}" "${receipt}" "${capture}")
     string(JSON before_pid GET "${old_player}" result arena process_id)
@@ -378,10 +381,10 @@ apply_and_verify(camera_restart "${project}" camera_transition action.third_pers
 checkpoint(camera_checkpoint "${project}")
 
 set(case_name stale_revision_and_retry)
-cli(stale_rejected 1 change apply --project "${project}" --plan "${bundle}/stale_transition.plan.json"
+cli(stale_rejected 1 change apply ${test_dx12_args} --project "${project}" --plan "${bundle}/stale_transition.plan.json"
     --request-id "${nonce}-stale")
 field("${stale_rejected}" "E_STALE_REVISION" diagnostics 0 code)
-cli(idempotent_retry 0 change apply --project "${project}" --plan "${bundle}/camera_transition.plan.json"
+cli(idempotent_retry 0 change apply ${test_dx12_args} --project "${project}" --plan "${bundle}/camera_transition.plan.json"
     --request-id "${nonce}-camera_restart")
 field("${idempotent_retry}" "1" project_revision)
 assert_checkpoint(stale_revision_restored "${project}" "${camera_checkpoint}" 1 "maha.camera.third_person" "maha.render.pbr")

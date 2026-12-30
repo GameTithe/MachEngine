@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include "dx12_test.hpp"
 #include "apps/studio/editor.hpp"
 #include "engine/commands/project.hpp"
 #include "engine/kernel/kernel.hpp"
@@ -51,7 +52,7 @@ void test(bool extension)
     io.DisplaySize = ImVec2(width, height);
     Theme theme;
     theme.apply(1.f);
-    auto renderer = checked(render::Dx12Renderer::create(window, width, height, debug));
+    auto renderer = checked(maha::dx12_test::create_renderer(window, width, height, debug));
     Compositor compositor;
     checked(renderer.initialize_compositor(compositor));
     struct Drain {

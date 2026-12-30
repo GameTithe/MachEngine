@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include "dx12_test.hpp"
 #include "apps/studio/compositor.hpp"
 #include "apps/studio/preview_assets.hpp"
 #include <imgui_impl_dx12.h>
@@ -106,7 +107,7 @@ void gpu_test(const fs::path& root, const fs::path& sample, const fs::path& evid
     io.DisplaySize = ImVec2(width, height);
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     const bool debug = GetEnvironmentVariableW(L"MAHA_STUDIO_DEBUG", nullptr, 0) > 0;
-    auto renderer = checked(render::Dx12Renderer::create(window, width, height, debug));
+    auto renderer = checked(maha::dx12_test::create_renderer(window, width, height, debug));
     Compositor compositor;
     checked(renderer.initialize_compositor(compositor));
     struct Drain {

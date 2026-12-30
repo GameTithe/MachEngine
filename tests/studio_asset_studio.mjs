@@ -58,6 +58,7 @@ async function test(api) {
     assert(existsSync(join(project,version.thumbnail)));
     await navigate({asset:first.id,version:version.id,detail:"model"});
     const loaded = await until(s=>s.asset_studio.preview.loaded || s.asset_studio.preview.error);
+    assert.equal(loaded.renderer.software, process.env.MAHA_TEST_WARP === "1");
     assert.equal(loaded.asset_studio.preview.error,"");
     assert.equal(loaded.asset_studio.preview.triangles,version.triangles);
     assert(loaded.controls.some(c=>c.id.startsWith("asset_studio.")));
