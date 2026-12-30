@@ -24,6 +24,16 @@ test("local scope includes only relevant checks, PR always includes core", () =>
   assert.ok(!select("pr", hardware.map(n => "tests/"+n+".mjs")).tests.some(n => hardware.includes(n)));
   assert.throws(() => select("typo"));
 });
+test("source names resolve to their registered CTest even when target names differ", () => {
+  for (const lane of ["local", "pr"]) {
+    assert.ok(select(lane, ["tests/assetdb.cmake"]).tests.includes("asset_db"));
+    assert.ok(select(lane, ["tests/viewport_tests.cpp"]).build.includes("studio_viewport_tests"));
+  }
+  assert.deepEqual(select("local", ["tests/assetcook.cmake"]).tests, ["asset_cook"]);
+  assert.deepEqual(select("local", ["tests/character_player_cli.cmake"]).tests, ["character_player_cli","camera_player_cli"]);
+  assert.deepEqual(select("local", ["tests/compatibility/run.cmake"]).tests, ["arena_compatibility"]);
+  assert.ok(!select("pr", ["tests/studio_session.mjs"]).tests.includes("studio_wiki"));
+});
 const ctx = { eventName:"schedule", ref:"refs/heads/main", sha:"b".repeat(40), runId:42,
   repo:{owner:"GameTithe",repo:"MachEngine"} };
 function fixture() {

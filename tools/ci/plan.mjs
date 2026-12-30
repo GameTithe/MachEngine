@@ -58,6 +58,20 @@ const core = "build_smoke kernel_contracts module_catalog module_host_lifecycle 
 const render = "render_graph_contracts dx12_renderer_hardware dx12_scene_graph_hardware dx12_gpu_skin_parity dx12_vfx_hardware";
 const modules = "module_catalog module_resolver module_registry_generator module_host_lifecycle studio_contributed_settings";
 const studio = "studio_game_project studio_setup studio_authoring studio_save";
+// Shared fixtures and sources whose file stem differs from their CTest or executable.
+const sources = {
+  "animation_pose.cmake":"animation_pose_palette", "arena_rounds.cmake":"luau_arena_rounds",
+  "assetcook.cmake":"asset_cook", "assetdb.cmake":"asset_db", "asset_studio_ui.cpp":"studio_asset_studio_ui",
+  "authoring.mjs":"editor_authoring", "character_player_cli.cmake":"character_player_cli camera_player_cli",
+  "character_settings.mjs":"studio_module_fields", "interaction_settings.mjs":"studio_module_fields",
+  "combat_melee.cmake":"luau_melee_combat", "gpu_skin_parity.cmake":"dx12_gpu_skin_parity",
+  "model_preview.cpp":"studio_model_preview_dx12", "prefab_cli.cmake":"studio_prefab_dx12",
+  "prefab_tests.cpp":"studio_authoring", "viewport_tests.cpp":"studio_authoring",
+  "studio_character.cpp":"studio_character_authoring", "studio_play.cpp":"studio_play_dx12",
+  "studio_setup.cpp":"studio_setup studio_contributed_settings", "save_fixture.hpp":"studio_save studio_play_dx12",
+  "studio_session.mjs":"studio_asset_studio studio_jobs studio_persistence studio_wiki",
+  "dx12_test.cmake":render, "dx12_test.hpp":render,
+};
 const rules = [
   [/^(?:engine\/(?:kernel|platform|contracts)|apps\/player)/, "kernel_contracts win32_platform_contracts player_timing build_smoke"],
   [/^(?:engine\/(?:camera|input)|modules\/maha\.(?:aim|input|control|camera))/, "action_control_replay first_person_camera third_person_camera top_down_camera"],
@@ -94,12 +108,15 @@ export function select(lane, paths = []) {
         if (pattern.test(file)) { add(names); matched = true; }
       }
       if (/^tests\//.test(file)) {
-        const stem = file.split("/").at(-1).replace(/\.[^.]+$/, "");
-        for (const name of inventory) {
-          if (stem === name || words(targets[name]).includes(stem)) {
-            if (local || Object.hasOwn(groups.contracts, name) || Object.hasOwn(groups.editor, name)) tests.add(name);
-            matched = true;
-          }
+        const source = file.slice(6);
+        const stem = source.replace(/\.[^.]+$/, "");
+        const explicit = source.startsWith("compatibility/") ? "arena_compatibility" :
+          Object.hasOwn(sources, source) ? sources[source] : "";
+        const selected = explicit ? words(explicit) : inventory.filter(name =>
+          stem === name || (source.endsWith(".cpp") && name !== "arena_compatibility" && words(targets[name]).includes(stem)));
+        for (const name of selected) {
+          if (local || Object.hasOwn(groups.contracts, name) || Object.hasOwn(groups.editor, name)) tests.add(name);
+          matched = true;
         }
       }
       if (!matched) add("build_smoke kernel_contracts module_catalog");
