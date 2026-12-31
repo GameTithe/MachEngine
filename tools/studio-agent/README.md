@@ -42,6 +42,24 @@ AI 어시스턴트 입력창에서 Ctrl+V로 이미지를 붙여넣고 요청을
 
 질문은 `answered`와 `answer`를 반환한다. 명령은 구조와 대상 ID를 검사하고 첫 조회의 버전으로 편집기에 보낸다. 기존 장면 객체를 수정하는 자연어 요청은 선택된 한 객체에만 적용할 수 있다. 사용량은 `result.provider.usage`로 확인한다. 모델 호출 뒤 실패한 경우 확인된 사용량은 `provider`에 남긴다.
 
+## 네이티브 게임 설정
+
+`state.native_game`이 있으면 `settings.project_sections['studio.game'].data`에서 이 게임의 설정 목록(`fields`), 현재 값(`values`), 장면 역할과 엔티티 ID(`roles`)를 확인한다. 예를 들어 경기 시간을 초 단위로 공개한 게임에서는 “경기 시간을 45초로 바꿔 줘”라고 요청하거나 다음 명령으로 같은 초안을 만들 수 있다.
+
+```powershell
+$state = (node $cli state | ConvertFrom-Json).result
+$state.settings.project_sections.'studio.game'.data.fields
+@{
+    expected_revision = $state.revision
+    expected_context = $state.context
+    command = @{ op = 'game_setting'; key = 'round_seconds'; value = 45 }
+} | ConvertTo-Json -Compress | node $cli action
+```
+
+게임을 멈춘 상태에서 한 번에 한 항목을 수정한다. `undo`와 `redo`도 새로 조회한 revision과 context를 사용한다. 정수와 실수는 각 필드의 최솟값과 최댓값을 포함한다. 선택 항목은 0부터 시작하는 번호, 스위치는 불리언, 색은 RGB 정수다. 자연어 요청에서는 “HUD 강조색을 #32D4AB로 바꿔 줘”처럼 색을 지정할 수 있다. 오브젝트 위치와 색은 선택한 뒤 `scene` 명령으로 편집한다.
+
+네이티브 게임의 `ask`에는 게임 코드 본문을 보내지 않는다. `luau` 필드는 편집기나 직접 호출한 CLI·MCP `game_setting`에서 전체 소스(UTF-8 1~8,192바이트, NUL 제외)로 수정한다. 초안 반영과 저장 시 검증을 구분한다. 신뢰 권한은 사용자가 편집기에서 허용한다. 내보내기는 허용한 게임의 변경 사항을 저장한 뒤 편집기나 로컬 CLI `action`에서 `{"op":"export_game"}`을 명시한다. `ask`와 MCP는 신뢰 승인과 내보내기를 지원하지 않는다.
+
 ## AI 에셋 스튜디오
 
 네이티브 패널 ID는 `character`다. `state.asset_studio`에서 현재 탭, 선택 모델과 버전, 생성 입력, 검사 상태, 미리보기와 요청 상태를 읽는다. 최초 등록 모델 검색은 패널을 열거나 `asset_studio.sync`를 실행할 때 시작한다. 파일 목록은 `asset_library`로 따로 읽는다.
@@ -169,6 +187,8 @@ if ($LASTEXITCODE -eq 0) {
 명령 구조는 `tools/list`에 포함된다. MCP 조회에는 모델 호출이 없다. 생성과 시각 검증을 지시하는 명령은 CLI와 같은 계정과 참조 자료를 사용한다. 연결한 클라이언트가 프로젝트 데이터와 편집 화면을 읽고 편집 명령을 실행할 수 있으므로 신뢰하는 클라이언트만 연결한다.
 
 `test:creative`는 별도 프로젝트에서 숨김 에디터를 열고 [로컬 제작과 전투 검증](../../docs/creative.md)을 실행한다. 에디터에 직접 연결한 상태여야 하는 `test:native`와 별개로 실행하며, 두 검사 모두 추가 ChatGPT 호출이 없다.
+
+숫자 설정과 필수 메시 역할이 있는 네이티브 게임을 `MAHA_NATIVE_PROJECT`에 지정하고 `npm.cmd --prefix tools/studio-agent run test:game`을 실행하면 데이터와 에셋 복사본으로 숨김 Studio를 연다. 실제 DX12 어댑터와 디버그 레이어에서 CLI·MCP 설정 변경, 잘못된 요청 거부, 장면 이동, 실행 취소와 저장본 보존을 확인한다. 게임 빌드·실행이나 모델 호출은 하지 않는다. 기본 실행 파일 경로는 `out/build/windows-build-test/Release`이며 `MAHA_BIN`으로 지정할 수 있다.
 
 ## 검증
 
