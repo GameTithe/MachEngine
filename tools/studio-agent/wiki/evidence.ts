@@ -1,5 +1,6 @@
 import { AgentError, hashString, object, revision, type RecordValue } from "../../agent/protocol.ts";
 import { evidenceFiles, expectEvidence, sha } from "./evidence-files.ts";
+import { gameSchema } from "../game.ts";
 
 export { describeChanges, systemNotes } from "./evidence-notes.ts";
 export { audit, type AuditResult } from "./evidence-audit.ts";
@@ -9,6 +10,7 @@ export type Evidence = {
     id: string; name: string; revision: number; fingerprint: string;
     projectHash: string; sceneHash?: string; lockHash?: string; action?: string;
     facts: Record<string, Scalar>;
+    gameLabels?: Record<string, string>;
     resolved?: string[];
     disabled?: string[];
     modules: { id: string; version: string; direct: boolean }[];
@@ -90,24 +92,28 @@ function summarize(profile: RecordValue, scene: RecordValue | undefined, pin: Re
     for (const [slot, id] of Object.entries(dict(profile.bindings))) {
         if (moduleId.test(slot) && typeof id === "string" && moduleId.test(id)) fact("bindings." + slot, id);
     }
-    for (const k of ["simulation_hz", "movement_speed"]) fact("settings." + k, settings[k]);
-    for (const [k, v] of Object.entries(dict(settings.module_settings))) {
-        // Free text from future modules may contain private configuration. Keep known choices and numeric switches.
-        if (typeof v === "string" && k !== "movement_mode" && k !== "aim_mode") continue;
-        if (/^[a-z][a-z0-9_]{0,63}$/.test(k)) fact("settings.module_settings." + k, v);
+    const native = Object.hasOwn(dict(settings.project_sections), "studio.game");
+    if (!native) {
+        for (const k of ["simulation_hz", "movement_speed"]) fact("settings." + k, settings[k]);
+        for (const [k, v] of Object.entries(dict(settings.module_settings))) {
+            // Free text from future modules may contain private configuration. Keep known choices and numeric switches.
+            if (typeof v === "string" && k !== "movement_mode" && k !== "aim_mode") continue;
+            if (/^[a-z][a-z0-9_]{0,63}$/.test(k)) fact("settings.module_settings." + k, v);
+        }
+        for (const k of ["damage", "windup_ticks", "active_ticks", "recovery_ticks", "immunity_ticks", "reach_m"])
+            fact("settings.combat.rules." + k, dict(combat.rules)[k]);
     }
     for (const k of ["ambient", "shadow_strength", "softness", "face_fill", "light_lux", "exposure_ev"])
         fact("settings.toon." + k, dict(settings.toon)[k]);
-    for (const k of ["damage", "windup_ticks", "active_ticks", "recovery_ticks", "immunity_ticks", "reach_m"])
-        fact("settings.combat.rules." + k, dict(combat.rules)[k]);
+    const parts = scene ? rows(scene.entities, 16384).map(e => dict(e.components)) : [];
     if (scene) {
         fact("scene.entities", entities.length);
-        const parts = rows(scene.entities, 16384).map(e => dict(e.components));
         for (const k of ["character_motor", "mesh_renderer", "collider"]) fact("scene." + k, parts.filter(p => object(p[k])).length);
         const sources = Object.values(dict(dict(dict(settings.editor).prefabs).sources));
         fact("prefab.sources", sources.length);
         fact("prefab.instances", sources.reduce<number>((sum, s) => sum + Object.keys(dict(dict(s).instances)).length, 0));
-
+    }
+    if (scene && !native) {
         const enemy = text(dict(settings.arena).enemy);
         const loadout = dict(dict(settings.character_presentation).loadout);
         const players = entities.filter((e, i) => e.id !== enemy && object(parts[i].character_motor));
@@ -141,6 +147,8 @@ function summarize(profile: RecordValue, scene: RecordValue | undefined, pin: Re
             fact("weapon.primary", design.primary);
         }
     }
+    fact("assets.registered", assets.length);
+    if (native) return facts;
     for (const key of ["gameplay", "script"]) {
         const source = combat[key];
         fact("combat." + key, typeof source === "string" && !!source);
@@ -151,8 +159,33 @@ function summarize(profile: RecordValue, scene: RecordValue | undefined, pin: Re
     fact("animation.hand_joint", dict(animation.motion_set).hand_joint);
     fact("animation.motion_set", object(animation.motion_set));
     fact("effects.enabled", effects.filter(effect => effect.enabled).length);
-    fact("assets.registered", assets.length);
     return facts;
+}
+
+function gameFacts(section: unknown, facts: Evidence["facts"], entities: Evidence["entities"]) {
+    if (section === undefined) return;
+    const schema = gameSchema(section);
+    const values = dict(dict(dict(section).data).values);
+    const display: Record<string,string> = {};
+    facts["game.target"] = schema.target;
+    for (const field of schema.fields) {
+        const source = values[field.key];
+        const label = field.group + " · " + field.label;
+        if ("read_only" in field && typeof source === "string") {
+            const key = "game.rules." + field.key + ".sha256";
+            facts[key] = sha(source);
+            display[key] = label + " 해시";
+        } else if ("value" in field) {
+            const key = "game.values." + field.key;
+            facts[key] = field.value;
+            display[key] = label;
+        }
+    }
+    const present = new Set(entities.map(e => e.id));
+    for (const [role,binding] of Object.entries(schema.roles)) {
+        if (present.has(binding.entity)) facts["game.roles." + role] = binding.entity;
+    }
+    return display;
 }
 
 async function collect(root: string, parameters?: RecordValue): Promise<Evidence> {
@@ -186,7 +219,8 @@ async function collect(root: string, parameters?: RecordValue): Promise<Evidence
         return { id: String(value.asset_id), hash, source: source && !/(?:^\/|:|(?:^|\/)\.\.?(?:\/|$))/.test(source) ? source : undefined };
     });
     const creation = dict(dict(dict(profile.settings.project_sections)["studio.creative"]).data);
-    const effects = rows(dict(profile.settings.combat).effects, 256).map(effect => {
+    const game = dict(profile.settings.project_sections)["studio.game"];
+    const effects = rows(game === undefined ? dict(profile.settings.combat).effects : undefined, 256).map(effect => {
         const trigger = text(effect.trigger), id = text(effect.id);
         expectEvidence(trigger && id && typeof effect.enabled === "boolean", "전투 이펙트 연결을 확인하세요.");
         const recipe = dict(dict(creation.effects)[trigger.replace(/^player_/, "")]);
@@ -196,9 +230,10 @@ async function collect(root: string, parameters?: RecordValue): Promise<Evidence
         };
     });
     const facts = summarize(profile, scene?.value, pin?.value, entities, effects, assets);
+    const gameLabels = gameFacts(game, facts, entities);
     const resolved: string[] = [], disabled: string[] = [];
     // Defaults are intentionally absent from the file. Resolve from the same engine as the editor.
-    for (const k of Object.keys(parameters ?? {}).sort()) {
+    for (const k of Object.keys(gameLabels ? {} : parameters ?? {}).sort()) {
         if (!/^[a-z][a-z0-9_]{0,63}$/.test(k)) continue;
         const value = parameters![k];
         const key = k === "damage" ? "settings.combat.rules.damage" :
@@ -216,7 +251,7 @@ async function collect(root: string, parameters?: RecordValue): Promise<Evidence
         resolved.map(key => [key, facts[key]]), disabled]));
     return {
         id, name, revision: rev, fingerprint, projectHash, sceneHash: scene?.hash, lockHash: lock?.hash, action,
-        facts, resolved, disabled, modules, entities, assets, effects
+        facts, gameLabels, resolved, disabled, modules, entities, assets, effects
     };
 }
 

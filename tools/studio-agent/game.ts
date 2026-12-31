@@ -53,10 +53,16 @@ export function nativeGame(state: RecordValue): Game | undefined {
     const section = object(settings.project_sections) ? settings.project_sections["studio.game"] : undefined;
     const game = state.native_game;
     if (game == null && section === undefined) return;
-    if (!object(game) || typeof game.trusted !== "boolean" || !object(section) ||
-        section.version !== 1 || !object(section.data)) invalid();
+    if (!object(game) || typeof game.trusted !== "boolean") invalid();
+    const schema = gameSchema(section);
+    if (game.target !== schema.target) invalid();
+    return { ...schema, trusted:game.trusted };
+}
+
+export function gameSchema(section: unknown): Omit<Game, "trusted"> {
+    if (!object(section) || section.version !== 1 || !object(section.data)) invalid();
     const { target, fields, values, roles, positive_x_right } = section.data;
-    if (typeof target !== "string" || !gameKey.test(target) || game.target !== target ||
+    if (typeof target !== "string" || !gameKey.test(target) ||
         (positive_x_right !== undefined && typeof positive_x_right !== "boolean") ||
         !Array.isArray(fields) || fields.length > 128 || !object(values) ||
         Object.keys(values).length !== fields.length || !object(roles) || Object.keys(roles).length > 1024) invalid();
@@ -100,7 +106,7 @@ export function nativeGame(state: RecordValue): Game | undefined {
         }
         return [name, role] as const;
     });
-    return { target, trusted:game.trusted, positive_x_right, fields:editable, roles:Object.fromEntries(bindings) };
+    return { target, positive_x_right, fields:editable, roles:Object.fromEntries(bindings) };
 }
 
 export function checkedGameValue(game: Game, key: unknown, value: unknown) {

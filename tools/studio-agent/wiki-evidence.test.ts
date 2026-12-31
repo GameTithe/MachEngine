@@ -40,6 +40,35 @@ function fixture(t: TestContext) {
 const design = (body: string) => [{ id: "01 기획/기본 규칙", title: "기본 규칙", body }];
 const invalid = { code: "E_WIKI_EVIDENCE" };
 
+test("native game wiki records game values, roles and Luau digests without placeholder combat or source text", async t => {
+    const f = fixture(t);
+    const values = { timer:30, scoreRule:"return function() return 1979 end" };
+    const id = f.scene.entities[0].id;
+    f.project.settings.project_sections = { "studio.game": { version:1, data:{
+        target:"MyGame", roles:{ hero:{entity:id,required:true} }, values,
+        fields:[
+            { key:"timer",type:"integer",min:5,max:90,default:30,label:"제한 시간",group:"경기" },
+            { key:"scoreRule",type:"luau",default:values.scoreRule,label:"점수",group:"[[규칙]]" }
+        ]
+    } } };
+    f.save();
+    const first = await collectEvidence(f.root, { damage:10, movement_speed:5 });
+    assert.equal(first.facts["game.values.timer"],30);
+    assert.equal(first.facts["game.roles.hero"],id);
+    assert.equal(first.facts["game.rules.scoreRule.sha256"],createHash("sha256").update(values.scoreRule).digest("hex"));
+    assert.equal(first.facts["settings.movement_speed"],undefined);
+    assert.equal(first.facts["settings.combat.rules.damage"],undefined);
+    const notes = JSON.stringify(systemNotes(first));
+    assert.match(notes,/경기 · 제한 시간/);
+    assert.match(notes,/hero/);
+    assert.doesNotMatch(notes,/\[\[규칙\]\]|gameplay_update|settings\.combat|return 1979/);
+    assert.ok(!JSON.stringify(first).includes(values.scoreRule));
+    assert.equal(audit(first,design("- [ ] 시간 <!-- mach:game.values.timer = 30 -->")).items[0].status,"match");
+    values.timer = 45;
+    f.save();
+    assert.match(describeChanges(await f.read(),first).join(" "),/제한 시간 .*30.*45/);
+});
+
 test("unambiguous Korean goals use the saved engine's resolved values, ignoring drafts and arbitrary numbers", async t => {
     const f = fixture(t);
     const evidence = await collectEvidence(f.root, { damage:10, movement_speed:58, camera_distance:4, secret:"private" });
