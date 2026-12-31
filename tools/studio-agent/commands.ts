@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AgentError, hashString, object, revision, type RecordValue } from "../agent/protocol.ts";
 import { omitDuplicateReflections, validateCreation } from "./creation.ts";
+import { checkedGameValue, gameKey, gameSource, nativeGame } from "./game.ts";
 
 // Keep tool discovery, Codex structured output and the runtime allowlist in sync.
 type Field = { schema: RecordValue; accepts: (input: unknown) => boolean };
@@ -94,8 +95,7 @@ const assetMode = literals("lit", "wireframe", "normal", "texture", "uv", "skele
 const assetView = literals("front", "back", "left", "right", "top", "bottom", "reset");
 const slots = { model: nullableId, weapon: nullableId };
 const gameplay = { op: literals("gameplay"), source, loadout: nullable(shape({ entity, ...slots })) };
-const commands = [
-    shape({ field: literals("loadout"), op: scene, entity, value: shape(slots) }),
+const editorCommands = [
     shape({ action: literals("navigate"), op: assetStudio, tab: assetTab }),
     shape({ action: literals("preview"), op: assetStudio, options: oneOf(shape({ mode: assetMode }), shape({ view: assetView })) }),
     shape({ field: literals("create_asset"), op: scene, value: shape({asset_id: entity, translation: vector(3)}) }),
@@ -117,7 +117,12 @@ const commands = [
     shape({ op: literals("panel"), panel, visible: flag }),
     shape({ op: literals("tool"), tool: literals("select", "move", "rotate", "scale") }),
     shape({ op: literals("grid", "snap"), enabled: flag }),
-    shape({ op: literals("undo", "redo", "save", "quick_save", "quick_load", "play", "stop", "pause", "resume", "step", "build", "refresh", "reset_view") }),
+    shape({ op: literals("undo", "redo", "save", "play", "stop", "pause", "resume", "step", "refresh", "reset_view") }),
+];
+const commands = [
+    ...editorCommands,
+    shape({ field: literals("loadout"), op: scene, entity, value: shape(slots) }),
+    shape({ op: literals("quick_save", "quick_load", "build") }),
 ];
 
 const camera = (partial: boolean) => shape({
@@ -252,6 +257,14 @@ const compose = shape({ ...creation, expected_sha256: digest, request_id: entity
 const guards = {
     expected_revision: { schema: { type: "integer", minimum: 0 }, accepts: revision }, expected_context: context,
 };
+const gameSetting = (value: Field) => shape({
+    op: literals("game_setting"),
+    key: { schema:{ type:"string", pattern:gameKey.source }, accepts:v => typeof v === "string" && gameKey.test(v) },
+    value,
+});
+const gameNumber = range(-1e9, 1e9);
+const gameCode: Field = { schema: { type:"string", minLength:1, maxLength:8192 }, accepts:gameSource };
+const localExport = shape({ ...guards, command:shape({ op:literals("export_game") }) });
 export const composeSchema = shape({ ...guards, command: compose }).schema;
 export const jobSchema = shape({ id: entity }).schema;
 export function checkedJob(value: RecordValue): string {
@@ -260,7 +273,8 @@ export function checkedJob(value: RecordValue): string {
     return value.id as string;
 }
 const action = shape({
-    ...guards, command: oneOf(...commands, ...assetActions, camera(true), compose, shape({ op: literals("cancel_job"), id: entity }),
+    ...guards, command: oneOf(...commands, gameSetting(oneOf(gameNumber, flag, gameCode)),
+        ...assetActions, camera(true), compose, shape({ op: literals("cancel_job"), id: entity }),
         shape({ op: script, expected_sha256: digest, source }),
         shape({ ...gameplay, expected_sha256: digest }),
         shape({ op: profile, damage }), shape({ op: profile, preset }), shape({ op: profile, preset, damage })),
@@ -281,6 +295,11 @@ export function checkedAction(value: unknown): Action {
     return value as Action;
 }
 
+// Native export can execute a trusted project's build. Keep it out of MCP and Codex proposals.
+export function checkedCliAction(value: unknown): Action {
+    return localExport.accepts(value) ? value as Action : checkedAction(value);
+}
+
 export function guard(state: RecordValue): Guard {
     if (!revision(state.revision) || !context.accepts(state.context)) {
         throw new AgentError("E_PROTOCOL", "MachStudio did not supply a revision and editor context");
@@ -289,19 +308,42 @@ export function guard(state: RecordValue): Guard {
 }
 
 // Codex requires every property of a structured object to be present.
+const replies = [shape({ op: literals("answer"), text: text(512) }), shape({ op: literals("reject") })];
 const choices = [...commands, camera(false), shape({ op: profile, damage: nullable(damage), preset: nullable(preset) }),
-    shape({ op: literals("answer"), text: text(512) }), shape({ op: literals("reject") })];
+    ...replies];
+const gameProposal = shape({ command: oneOf(...editorCommands, camera(false),
+    gameSetting(oneOf(gameNumber, flag, colorHex)), ...replies) });
+const nativeEdits = new Set(["game_setting","scene","prefab","asset_reimport","save","play","undo","redo","refresh"]);
 const proposal = shape({ command: oneOf(...choices) });
 const proposalWithArt = shape({ command: oneOf(...choices, shape({ ...creation, source: noShape })) });
 const proposalWithScript = shape({ command: oneOf(...choices, shape(gameplay), shape({ op: script, source }), shape(creation)) });
 export const proposalSchema = proposal.schema;
 export const artProposalSchema = proposalWithArt.schema;
 export const scriptProposalSchema = proposalWithScript.schema;
+export const gameProposalSchema = gameProposal.schema;
 
 export function checkedProposal(value: unknown, state: RecordValue, allowScript = false, allowArtEdit = false): RecordValue {
-    const format = allowScript ? proposalWithScript : allowArtEdit ? proposalWithArt : proposal;
+    const game = nativeGame(state);
+    const format = game ? gameProposal : allowScript ? proposalWithScript : allowArtEdit ? proposalWithArt : proposal;
     if (!format.accepts(value)) throw new AgentError("E_PROTOCOL", "Invalid editor proposal");
     const command = structuredClone((value as { command: RecordValue }).command);
+    if (game) {
+        if (nativeEdits.has(String(command.op))) {
+            if (typeof state.script_draft === "string")
+                throw new AgentError("E_UNSUPPORTED", "게임 코드 탭에서 편집 중인 코드를 먼저 적용하거나 되돌리세요.");
+            if (state.mode !== "stopped" || state.busy !== false)
+                throw new AgentError("E_UNSUPPORTED", "게임을 멈추고 진행 중인 작업을 마친 뒤 변경하세요.");
+        }
+        if (command.op === "game_setting") command.value = checkedGameValue(game, command.key, command.value);
+        if (command.op === "scene" && command.field === "delete" &&
+            Object.values(game.roles).some(role => role.required && role.entity === command.entity))
+            throw new AgentError("E_UNSUPPORTED", "게임 실행에 필요한 오브젝트는 삭제할 수 없습니다.");
+        const history = object(state.history) ? state.history : {};
+        const savedHistory = (command.op === "undo" && Array.isArray(history.draft) && !history.draft.length)
+            || (command.op === "redo" && history.draft_redo === 0);
+        if (!game.trusted && (savedHistory || command.op === "play" || (command.op === "save" && state.dirty === true)))
+            throw new AgentError("E_UNSUPPORTED", "에디터에서 이 프로젝트의 로컬 빌드와 실행을 먼저 허용하세요.");
+    }
     if (command.op === "quick_save" || command.op === "quick_load") {
         const runtime = state.runtime;
         if ((state.mode !== "playing" && state.mode !== "paused") || state.busy !== false
