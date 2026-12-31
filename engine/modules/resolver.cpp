@@ -102,6 +102,20 @@ void reject_link(const std::filesystem::path& path)
     }
 }
 
+void append_file(Sha256& hash, const std::filesystem::path& file, std::uintmax_t size)
+{
+    std::ifstream input(file, std::ios::binary);
+    std::array<char, 65536> buffer;
+    std::uintmax_t bytes_read = 0;
+    while (input.read(buffer.data(), static_cast<std::streamsize>(buffer.size())) || input.gcount() > 0) {
+        const auto length = static_cast<std::size_t>(input.gcount());
+        hash.append({buffer.data(), length});
+        bytes_read += length;
+    }
+    if (!input.eof() || input.bad() || bytes_read != size)
+        throw ValidationError("E_PACKAGE_CONTENT", utf8_path(file), "Cannot read package file consistently");
+}
+
 std::string package_digest(const std::filesystem::path& root)
 {
     try {
@@ -122,22 +136,12 @@ std::string package_digest(const std::filesystem::path& root)
         Sha256 hash;
         hash.append("maha-package-v1");
         hash.append_size(files.size());
-        std::array<char, 65536> buffer{};
         for (const auto& [relative, file] : files) {
             const auto size = std::filesystem::file_size(file);
-            std::ifstream input(file, std::ios::binary);
             hash.append_size(relative.size());
             hash.append(relative);
             hash.append_size(size);
-            std::uint64_t bytes_read = 0;
-            while (input.read(buffer.data(), static_cast<std::streamsize>(buffer.size())) || input.gcount() > 0) {
-                const auto length = static_cast<std::size_t>(input.gcount());
-                hash.append({buffer.data(), length});
-                bytes_read += length;
-            }
-            if (!input.eof() || input.bad() || bytes_read != size) {
-                throw ValidationError("E_PACKAGE_CONTENT", utf8_path(file), "Cannot read package file consistently");
-            }
+            append_file(hash, file, size);
         }
         return hash.finish();
     } catch (const std::filesystem::filesystem_error& error) {
@@ -467,6 +471,17 @@ std::string sha256(std::string_view bytes)
 {
     Sha256 hash;
     hash.append(bytes);
+    return hash.finish();
+}
+
+std::string sha256_file(const std::filesystem::path& file)
+{
+    reject_link(file);
+    std::error_code error;
+    const auto size = std::filesystem::file_size(file, error);
+    if (error) throw ValidationError("E_PACKAGE_CONTENT", utf8_path(file), "Cannot read package file size");
+    Sha256 hash;
+    append_file(hash, file, size);
     return hash.finish();
 }
 

@@ -111,6 +111,20 @@ void expect_error(Run run, std::string_view code, std::string_view path)
     throw std::runtime_error("Expected failure " + std::string(code));
 }
 
+void test_streamed_archive_hash()
+{
+    Fixture fixture;
+    const auto path = fixture.root / "export.zip";
+    expect_error([&] { sha256_file(path); }, "E_PACKAGE_CONTENT", "export.zip");
+    for (auto size : {0, 65536, 131089}) {
+        std::string bytes(size, '\0');
+        for (std::size_t i = 0; i < bytes.size(); ++i)
+            bytes[i] = static_cast<char>((i * 73 + i / 65536) % 256);
+        write_file(path, bytes);
+        check(sha256_file(path) == sha256(bytes), "Archive digest changed across read boundaries");
+    }
+}
+
 void test_closure_and_lock()
 {
     Fixture fixture;
@@ -221,6 +235,7 @@ void test_provider_selection()
 int main()
 {
     try {
+        test_streamed_archive_hash();
         test_closure_and_lock();
         test_dependency_failures();
         test_provider_selection();

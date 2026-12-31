@@ -457,7 +457,7 @@ Json export_game(const fs::path& root, const modules::Catalog& catalog, const Pr
     result["executable"] = path_text(folder / title / exe.filename());
     result["archive"] = path_text(folder / archive);
     result["artifact_sha256"] = binary.hash;
-    result["archive_sha256"] = digest(stage.path / archive);
+    result["archive_sha256"] = modules::sha256_file(stage.path / archive);
     result["asset_count"] = content.assets.size();
     modules::create_file_atomically(stage.path / "export.json", result.dump(2) + "\n");
     const auto lock_hash = sha256(modules::resolve(catalog, active.document).dump());
