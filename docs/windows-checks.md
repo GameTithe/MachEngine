@@ -22,7 +22,7 @@ Node 24 이상과 Visual Studio의 CMake를 사용합니다. `git fetch origin` 
 | transitions, compatibility | 프로필 전환 및 호환성·복구 |
 | gpu | studio_native, studio_parity, studio_verification, studio_jobs, studio_persistence, studio_wiki, studio_play_dx12 |
 
-일반 Windows VM은 `MAHA_TEST_WARP=1`로 소프트웨어 DX12를 사용합니다. 이 모드는 실제 GPU 실행 증거가 되지 않습니다. 기본 62개 중 55개를 일반 VM에서 검사합니다. 실 GPU 7개는 별도 Windows GPU 러너의 레이블을 저장소 변수 `MACH_WINDOWS_GPU_RUNNER`로 지정하면 main의 야간·수동 실행에만 추가됩니다. 미지정 시 plan 요약에 7개를 미실행으로 표시합니다. 공개 PR 코드가 접근 가능한 개인 PC를 러너로 연결하지 마세요. 전용 환경에서는 VS, DX12 디버그 레이어와 데스크톱 세션이 필요합니다.
+일반 Windows VM은 `MAHA_TEST_WARP=1`로 소프트웨어 DX12를 사용합니다. 이 모드는 실제 GPU 실행 증거가 되지 않습니다. 기본 65개 중 58개를 일반 VM에서 검사합니다. 실 GPU 7개는 별도 Windows GPU 러너의 레이블을 저장소 변수 `MACH_WINDOWS_GPU_RUNNER`로 지정하면 main의 야간·수동 실행에만 추가됩니다. 미지정 시 plan 요약에 7개를 미실행으로 표시합니다. 공개 PR 코드가 접근 가능한 개인 PC를 러너로 연결하지 마세요. 전용 환경에서는 VS, DX12 디버그 레이어와 데스크톱 세션이 필요합니다.
 
 ## 실패 대응
 

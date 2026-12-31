@@ -185,6 +185,43 @@ test("CLI accepts just one explicit PNG for ask and checks guards before reading
     assert(!JSON.stringify(missing.rows).includes("없는 파일"));
 });
 
+test("MCP exposes guarded game settings and cannot forward trust or local CLI export", async t => {
+    const {id, requests} = await pipe(t);
+    const edit = {...guard(state),command:{op:"game_setting",key:"round_seconds",value:45}};
+    const script = {...guard(state),command:{op:"game_setting",key:"score_rule",value:"-- 점수\nreturn 42"}};
+    const local = {...guard(state),command:{op:"export_game"}};
+    const {rows} = await app("mcp.ts",id,[],init("2025-11-25")+rpc(2,"tools/list")
+        + tool(3,"studio_state")+tool(4,"studio_action",edit)
+        + tool(5,"studio_action",local)+tool(6,"studio_action",{...guard(state),command:{op:"trust_native"}}));
+    const schema = rows[1].result.tools.find((item:{name:string}) => item.name === "studio_action").inputSchema;
+    assert.match(JSON.stringify(schema),/game_setting/);
+    assert.doesNotMatch(JSON.stringify(schema),/export_game|trust_native/);
+    assert.deepEqual(rows[3].result.structuredContent,accepted);
+    for (const row of rows.slice(4)) assert.equal(row.result.isError,true);
+    for (const input of [script,local]) {
+        const result = await app("cli.ts",id,["action"],JSON.stringify(input));
+        assert.deepEqual(result,{code:0,rows:[{ok:true,result:accepted}]});
+    }
+    assert.deepEqual(requests,[{op:"state"},{op:"action",...edit},{op:"action",...script},{op:"action",...local}]);
+});
+
+test("CLI and MCP accept mesh UUIDs and refuse paths and built-ins before dispatch", async t => {
+    const {id,requests} = await pipe(t);
+    const entity = randomUUID();
+    const input = (value:string) => ({...guard(state),command:{op:"scene",entity,field:"asset_id",value}});
+    const valid = input(randomUUID());
+    const invalid = [input("builtin.cube"),input("assets/mesh.glb"),input("C:\\mesh.glb")];
+    const {rows} = await app("mcp.ts",id,[],init("2025-11-25")+tool(2,"studio_state")
+        + tool(3,"studio_action",valid)+invalid.map((args,i)=>tool(i+4,"studio_action",args)).join(""));
+    assert.deepEqual(rows[2].result.structuredContent,accepted);
+    for (const row of rows.slice(3)) assert.equal(row.result.isError,true);
+    for (const args of [valid,...invalid]) {
+        const reply = await app("cli.ts",id,["action"],JSON.stringify(args));
+        assert.equal(reply.code,args === valid ? 0 : 1);
+    }
+    assert.deepEqual(requests,[{op:"state"},{op:"action",...valid},{op:"action",...valid}]);
+});
+
 test("CLI sends guarded quick save and load without accepting slot paths", async t => {
     const { id, requests } = await pipe(t);
     const commands = [{ op: "quick_save" }, { op: "quick_load" }];

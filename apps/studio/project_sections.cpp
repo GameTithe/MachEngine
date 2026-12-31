@@ -1,4 +1,5 @@
 #include "project_sections.hpp"
+#include "engine/commands/native_game.hpp"
 
 #include <regex>
 
@@ -76,6 +77,7 @@ const ProjectSections& project_sections()
     static const auto registry = [] {
         ProjectSections result;
         result.add("studio.notes", {2, validate_notes, upgrade_notes});
+        result.add("studio.game", {1, commands::validate_game_data, {}});
         return result;
     }();
     return registry;

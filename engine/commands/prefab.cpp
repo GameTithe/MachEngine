@@ -24,6 +24,7 @@ constexpr std::array fields{
     std::pair{"rotation", "/components/transform/rotation"},
     std::pair{"scale", "/components/transform/scale"},
     std::pair{"color", "/components/mesh_renderer/color"},
+    std::pair{"asset_id", "/components/mesh_renderer/asset_id"},
 };
 
 std::string path_of(std::string_view field)

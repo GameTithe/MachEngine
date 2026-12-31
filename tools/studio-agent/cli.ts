@@ -5,7 +5,7 @@ import { AgentError } from "../agent/protocol.ts";
 import { ask, failure } from "./assistant.ts";
 import { editor, utf8 } from "./client.ts";
 import { checkedQuery } from "./wiki/protocol.ts";
-import { checkedAction, checkedJob, checkedLibrary, guard } from "./commands.ts";
+import { checkedCliAction, checkedJob, checkedLibrary, guard } from "./commands.ts";
 
 async function stdin() {
     let bytes = 0;
@@ -72,7 +72,7 @@ async function run() {
         }
         const result = op === "wiki" ? await studio({ op, query: checkedQuery(data) }, stop.signal)
             : op === "asset_library" ? await studio({ ...checkedLibrary(data), op }, stop.signal)
-            : await studio({ op, ...checkedAction(data) }, stop.signal);
+            : await studio({ op, ...checkedCliAction(data) }, stop.signal);
         return { ok: true, result };
     }
     if (op === "state" || op === "commands" || op === "screenshot") {

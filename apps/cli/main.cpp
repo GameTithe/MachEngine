@@ -4,6 +4,7 @@
 #include "engine/commands/combat_script.hpp"
 #include "engine/commands/prefab.hpp"
 #include "engine/commands/launch.hpp"
+#include "engine/commands/native_game.hpp"
 #include "engine/commands/module_settings.hpp"
 #include "engine/commands/movement_speed.hpp"
 #include "engine/commands/project.hpp"
@@ -46,7 +47,7 @@ struct Arguments {
                 continue;
             }
             if (value == L"--json") continue;
-            if (value == L"--headless" || value == L"--gpu-debug" || value == L"--reuse-native" ||
+            if (value == L"--headless" || value == L"--gpu-debug" || value == L"--reuse-native" || value == L"--trust-native" ||
                 value == L"--debug-overlay" || value == L"--software-dx12" ||
                 value == L"--clear-variants" || value == L"--reset") {
                 if (!options.emplace(value, L"true").second) {
@@ -277,6 +278,24 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         std::uint64_t resolved_revision{};
         auto result = resolve_project(args.required_path(L"--project"), catalog, &resolved_revision);
         revision = resolved_revision;
+        return result;
+    }
+    if (command == L"game" && (verb == L"build" || verb == L"export")) {
+        args.check(2, {L"--project", L"--trust-native", L"--gpu-debug", L"--software-dx12"});
+        if (!args.options.contains(L"--trust-native"))
+            throw ValidationError("E_GAME_TRUST", "--trust-native", "Explicit trust is required to execute this project's CMake and C++ code");
+        const auto root = fs::absolute(args.required_path(L"--project")).lexically_normal();
+        const auto active = snapshot_project(root);
+        revision = active.revision;
+        if (!native_game(active.document))
+            throw ValidationError("E_GAME_PROFILE", "--project", "Expected a project with a native game module");
+        const NativeAccess access{true, true, args.options.contains(L"--software-dx12"), args.options.contains(L"--gpu-debug")};
+        if (verb == L"export") return export_game(root, catalog, active, access);
+        const auto lock = resolve(catalog, active.document);
+        auto prepared = prepare_game(root, active.document, lock, active.revision, access);
+        publish_build_receipt(root, catalog, sha256(lock.dump()), prepared.build);
+        Json result{{"build",prepared.build}, {"player",prepared.player}, {"revision",active.revision}};
+        if (catalog_root.empty()) record_game_change(root, catalog, result, "cli_build");
         return result;
     }
     if (command == L"build") {

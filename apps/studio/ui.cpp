@@ -402,6 +402,8 @@ void Editor::toolbar()
             if (ImGui::MenuItem("새 프로젝트", "Ctrl+N", false, available)) pending_new_ = true;
             if (ImGui::MenuItem("기존 프로젝트 열기", "Ctrl+O", false, available)) pending_open_ = true;
             if (ImGui::MenuItem("프로젝트 설정", "Ctrl+,")) submit({{"op","panel"},{"panel","modules"},{"visible",true}});
+            if (native_game() && ImGui::MenuItem("Windows 내보내기", nullptr, false, available))
+                submit({{"op","export_game"}});
             if (ImGui::MenuItem("프로젝트 Wiki")) submit({{"op","panel"},{"panel","wiki"},{"visible",true}});
             if (ImGui::MenuItem("디스크에서 다시 읽기", "Ctrl+Shift+R", false, available)) submit({{"op","refresh"}});
             if (unsaved()) tint(amber,"전환하기 전에 저장하세요.");
@@ -425,7 +427,8 @@ void Editor::toolbar()
             ImGui::EndPopup();
         }
         divider(s);
-        button("save",compact ? "" : "저장",Glyph::save,can_edit() && dirty_,{{"op","save"}},false,0,"저장  Ctrl+S");
+        button("save",compact ? "" : "저장",Glyph::save,(can_edit() && dirty_) || (native_game() && script_changed_ && !busy()),
+            {{"op","save"}},false,0,"저장  Ctrl+S");
         ImGui::SameLine();
         button("undo","",Glyph::undo,can_edit() && document_.can_undo(),{{"op","undo"}},false,0,"실행 취소  Ctrl+Z");
         ImGui::SameLine(0,4*s);
@@ -444,7 +447,23 @@ void Editor::toolbar()
         ImGui::SameLine(0,4*s);
         button("stop","",Glyph::stop,active,{{"op","stop"}},false,34,"정지  Shift+F5");
         const auto remaining = (width - ImGui::GetItemRectMax().x + ImGui::GetWindowPos().x) / s;
-        if (remaining > 96) {
+        if (native_game() && remaining > 155) {
+            const bool full = remaining > 360, build = remaining > 260;
+            ImGui::SameLine(width - (full ? 348 : build ? 246 : 157)*s);
+            button("profile",full ? "프로젝트 설정" : "",Glyph::settings,true,
+                {{"op","panel"},{"panel","modules"},{"visible",true}},false,full ? 133 : 36,"프로젝트 설정  Ctrl+,");
+            if (cancellable() || build) {
+                ImGui::SameLine(0,7*s);
+                if (cancellable())
+                    button("cancel_job","취소",Glyph::cross,true,{{"op","cancel_job"},{"id",job_.at("id")}},false,75);
+                else button("build","빌드",Glyph::build,can_edit(),{{"op","build"}},false,75,"개발용 게임 빌드");
+            }
+            if (build || !cancellable()) {
+                ImGui::SameLine(0,7*s);
+                button("export_game","내보내기",Glyph::folder,can_edit() && !dirty_,{{"op","export_game"}},
+                       false,104,dirty_ ? "내보내기 전에 먼저 저장하세요  Ctrl+S" : "Windows 실행 파일과 ZIP 만들기");
+            }
+        } else if (remaining > 96) {
             const bool full = remaining >= 416, dropdowns = remaining >= 330;
             const bool settings = remaining >= 154;
             ImGui::SameLine(width - (full ? 402 : dropdowns ? 318 : settings ? 140 : 92)*s);
@@ -551,6 +570,10 @@ void Editor::dockspace()
 
 void Editor::shortcuts()
 {
+    if (native_game() && script_changed_ && !popup() && !busy() && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_S)) {
+        submit({{"op","save"}});
+        return;
+    }
     if (ImGui::GetIO().WantTextInput || modifying_ || popup() || ImGui::IsAnyItemActive() ||
         ImGui::IsMouseDown(ImGuiMouseButton_Right)) return;
     const auto pressed = [](ImGuiKeyChord chord) { return ImGui::IsKeyChordPressed(chord); };
@@ -588,6 +611,7 @@ void Editor::dialog()
     current_panel_ = "modal";
     auto center = ImGui::GetMainViewport()->GetCenter();
     project_setup();
+    if (native_game()) native_dialog();
     if (pending_open_) {
         pending_open_ = false;
         scan_projects();
@@ -622,7 +646,8 @@ void Editor::dialog()
             if (button("close.save","저장 후 종료",Glyph::save,true,{},true)) {
                 close_after_job_ = true;
                 ask_stop_.request_stop();
-                if (script_changed_) apply_script();
+                if (native_game()) submit({{"op","save"}});
+                else if (script_changed_) apply_script();
                 else start_work("save");
                 ImGui::CloseCurrentPopup();
             }

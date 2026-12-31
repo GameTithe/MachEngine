@@ -6,7 +6,7 @@ import { report } from "./report.mjs";
 
 test("nightly lanes partition the inventory and never drop missing tools", () => {
   const all = nightly.flatMap(name => select(name).tests);
-  assert.equal(all.length, 62);
+  assert.equal(all.length, 65);
   assert.equal(new Set(all).size, all.length);
   assert.deepEqual(all, inventory);
   assert.throws(() => checkInventory(all.filter(n => n !== "studio_asset_worker"), inventory), /studio_asset_worker/);
@@ -14,6 +14,9 @@ test("nightly lanes partition the inventory and never drop missing tools", () =>
 });
 test("local scope includes only relevant checks, PR always includes core", () => {
   assert.deepEqual(select("local", ["README.md"]).tests, []);
+  for (const name of ["native_game_commands","native_game_content","studio_setup"])
+    assert.ok(select("local", ["apps/player/game_content.cpp"]).tests.includes(name));
+  assert.ok(select("pr", ["engine/script/number_rule.cpp"]).tests.includes("luau_number_rule"));
   assert.deepEqual(select("local", ["tools/ci/report.mjs"]).tests, []);
   assert.equal(select("local", ["tools/ci/report.mjs"]).checks, true);
   assert.ok(select("local", ["apps/studio/editor.cpp"]).tests.includes("studio_setup"));

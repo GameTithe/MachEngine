@@ -11,11 +11,14 @@ target_include_directories(studio_imgui PUBLIC "${imgui}" "${imgui}/backends" "$
 target_compile_definitions(studio_imgui PUBLIC IMGUI_DEFINE_MATH_OPERATORS)
 target_link_libraries(studio_imgui PRIVATE d3d12 dxgi d3dcompiler dwmapi)
 
-add_library(studio_viewport STATIC viewport.cpp ../player/asset_render_session.cpp)
+add_library(maha_game_content STATIC ../player/asset_render_session.cpp ../player/game_content.cpp)
+target_compile_definitions(maha_game_content PRIVATE MAHA_PLAYER_HAS_ANIMATION)
+target_link_libraries(maha_game_content PUBLIC maha_asset_ready maha_world_core
+    maha_module_host maha_resolver MahaModule_maha_dassets MahaModule_maha_danimation maha_animation_core
+    MahaModule_maha_drender_dtoon)
+add_library(studio_viewport STATIC viewport.cpp)
 target_compile_definitions(studio_viewport PRIVATE MAHA_PLAYER_HAS_ANIMATION)
-target_link_libraries(studio_viewport PUBLIC studio_imgui maha_asset_ready maha_world_core maha_camera_view
-    maha_module_host MahaModule_maha_dassets MahaModule_maha_danimation maha_animation_core
-    MahaModule_maha_drender_dpbr MahaModule_maha_drender_dtoon)
+target_link_libraries(studio_viewport PUBLIC studio_imgui maha_game_content maha_camera_view MahaModule_maha_drender_dpbr)
 
 add_subdirectory("${PROJECT_SOURCE_DIR}/engine/save" "${CMAKE_CURRENT_BINARY_DIR}/save")
 add_library(studio_play STATIC play_session.cpp)
@@ -30,7 +33,7 @@ target_link_libraries(studio_compositor PUBLIC studio_imgui MahaModule_maha_dren
     PRIVATE windowscodecs ole32 crypt32 d3dcompiler nlohmann_json::nlohmann_json maha_asset_import)
 
 add_library(studio_editor STATIC document.cpp creation.cpp project_sections.cpp bridge.cpp editor.cpp clipboard_image.cpp ui.cpp panels.cpp setup.cpp
-    wiki.cpp wiki_panel.cpp
+    wiki.cpp wiki_panel.cpp native_settings.cpp
     asset_ui.cpp asset_library_ui.cpp asset_generation_ui.cpp asset_client.cpp)
 target_compile_options(studio_editor PRIVATE /utf-8)
 target_compile_definitions(studio_editor PUBLIC "MAHA_SOURCE_ROOT=\"${PROJECT_SOURCE_DIR}\"")
@@ -119,6 +122,10 @@ if(BUILD_TESTING)
     add_executable(studio_prefab_tests "${PROJECT_SOURCE_DIR}/tests/prefab_tests.cpp")
     target_link_libraries(studio_prefab_tests PRIVATE maha_commands)
     if(TARGET assetcook)
+        add_executable(game_content_tests "${PROJECT_SOURCE_DIR}/tests/game_content_tests.cpp")
+        target_compile_options(game_content_tests PRIVATE /utf-8)
+        target_link_libraries(game_content_tests PRIVATE maha_game_content maha_commands)
+        add_test(NAME native_game_content COMMAND game_content_tests "${PROJECT_SOURCE_DIR}")
         add_executable(studio_character_tests "${PROJECT_SOURCE_DIR}/tests/studio_character.cpp")
         target_compile_options(studio_character_tests PRIVATE /utf-8)
         target_link_libraries(studio_character_tests PRIVATE studio_editor)

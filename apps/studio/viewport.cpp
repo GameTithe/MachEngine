@@ -29,11 +29,13 @@ struct View {
     double yaw{118}, pitch{30}, distance{9};
     double speed{4};
     bool flying{};
+    bool positive_x_right{};
+    double fov{vertical_fov};
     camera::CameraView camera;
     Vec3 right{}, up{}, forward{};
 
     double aspect() const { return size.x / size.y; }
-    double meters_per_pixel(double depth) const { return 2 * depth * std::tan(vertical_fov * 0.5) / size.y; }
+    double meters_per_pixel(double depth) const { return 2 * depth * std::tan(fov * 0.5) / size.y; }
 
     void update(contracts::RenderSnapshot& frame)
     {
@@ -42,9 +44,15 @@ struct View {
         right = {-std::sin(y), std::cos(y), 0};
         up = cross(forward, right);
         const auto eye = target - forward * distance;
-        camera = checked(camera::make_perspective_view(eye, y, p, {vertical_fov, near_m, far_m},
+        camera = checked(camera::make_perspective_view(eye, y, p, {fov, near_m, far_m},
             std::nullopt, 1, static_cast<std::uint32_t>(size.x), static_cast<std::uint32_t>(size.y)));
+        // Some games place positive world X on the right when looking north. Keep picking in the same basis.
+        if (positive_x_right) {
+            for (auto& row : camera.sample.unjittered_view_projection.rows) row[0] *= -1;
+            right = right * -1.0;
+        }
         frame.view_projection = camera.sample.unjittered_view_projection;
+        frame.reflected_view = positive_x_right;
         frame.lighting.eye_m = eye;
     }
 
@@ -55,7 +63,7 @@ struct View {
         for (const auto p : bounds.corners(Mat4::identity())) {
             const auto v = p - target;
             const double extent = std::max(std::abs(dot(v, right)) / aspect(), std::abs(dot(v, up)));
-            distance = std::max(distance, extent / (occupancy * std::tan(vertical_fov * 0.5)) - dot(v, forward));
+            distance = std::max(distance, extent / (occupancy * std::tan(fov * 0.5)) - dot(v, forward));
         }
         distance = std::min(distance, max_distance);
     }
@@ -257,6 +265,7 @@ std::vector<Handle> handles(const Scene& scene, const View& view, std::string_vi
     std::vector<Handle> result;
     result.reserve(4);
     for (int axis = 0; axis < 3; ++axis) {
+        if (scene.items[*index].ground && ((tool == "move" && axis == 2) || (tool == "rotate" && axis != 2))) continue;
         Handle h;
         h.axis = axis;
         h.start = *center;
@@ -408,6 +417,10 @@ struct Drag {
             Vec3 shift;
             if (axis == center_axis) {
                 shift = (view.right * offset.x - view.up * offset.y) * meters_per_pixel;
+                if (scene.items[index].ground) {
+                    if (std::abs(view.forward.z) > 0.1) shift = shift - view.forward * (shift.z / view.forward.z);
+                    shift.z = 0;
+                }
                 shift = {quantize(shift.x, 0.5), quantize(shift.y, 0.5), quantize(shift.z, 0.5)};
             } else {
                 shift = axes[axis] * quantize(motion / rate, 0.5);
@@ -421,9 +434,14 @@ struct Drag {
             if (delta == 0) return {};
             const double multiplier = std::max(0.01, 1 + delta);
             auto scale = original.scale;
-            if (axis == 0 || axis == center_axis) scale.x *= multiplier;
-            if (axis == 1 || axis == center_axis) scale.y *= multiplier;
-            if (axis == 2 || axis == center_axis) scale.z *= multiplier;
+            if (const auto limits = scene.ground_limits(index)) {
+                const double n = std::clamp(scale.x * multiplier, limits->min_scale, limits->max_scale);
+                scale = {n,n,n};
+            } else {
+                if (axis == 0 || axis == center_axis) scale.x *= multiplier;
+                if (axis == 1 || axis == center_axis) scale.y *= multiplier;
+                if (axis == 2 || axis == center_axis) scale.z *= multiplier;
+            }
             event.field = "scale";
             event.value = array(scale);
         } else {
@@ -447,6 +465,7 @@ struct Drag {
 struct Viewport::Impl {
     Scene scene;
     View view;
+    std::optional<View> authored_view;
     bool home{true}, editable{true}, visible{};
     std::string selected, tool;
     std::optional<Drag> drag;
@@ -454,6 +473,14 @@ struct Viewport::Impl {
 
     void frame(std::optional<std::size_t> object)
     {
+        if (!object && authored_view) {
+            const auto origin = view.origin, size = view.size;
+            view = *authored_view;
+            view.origin = origin;
+            view.size = size;
+            view.update(scene.frame);
+            return;
+        }
         Bounds box;
         std::size_t included = 0;
         for (std::size_t i = 0; i < scene.items.size(); ++i) {
@@ -498,14 +525,14 @@ struct Viewport::Impl {
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
             return;
         }
-        view.yaw = std::remainder(view.yaw + delta.x * 0.32, 360);
+        view.yaw = std::remainder(view.yaw + delta.x * (view.positive_x_right ? -0.32 : 0.32), 360);
         view.pitch = std::clamp(view.pitch + delta.y * 0.32, -90.0, 90.0);
         if (!view.flying) return;
 
         // Move the orbit pivot so free look rotates around the eye.
         const auto yaw = kernel::radians_from_degrees(view.yaw);
         const auto forward = camera::forward_from_angles(yaw, kernel::radians_from_degrees(view.pitch));
-        const Vec3 right{-std::sin(yaw), std::cos(yaw), 0};
+        const Vec3 right = Vec3{-std::sin(yaw), std::cos(yaw), 0} * (view.positive_x_right ? -1.0 : 1.0);
         view.target = view.target + (forward - view.forward) * view.distance;
         const auto axis = [](ImGuiKey positive, ImGuiKey negative) {
             return double(ImGui::IsKeyDown(positive)) - double(ImGui::IsKeyDown(negative));
@@ -544,6 +571,24 @@ void Viewport::load(const std::filesystem::path& project, const Json& inspected)
     impl_->hovered.reset();
     if (opened) {
         impl_->selected.clear();
+        impl_->authored_view.reset();
+        const auto& settings = inspected.at("settings");
+        if (settings.contains("project_sections") && settings.at("project_sections").contains("studio.game") &&
+            inspected.at("scene").contains("camera")) {
+            const auto& game = settings.at("project_sections").at("studio.game").at("data");
+            const auto& camera = inspected.at("scene").at("camera");
+            const auto eye = vector3(camera.at("eye")), aim = vector3(camera.at("direction"));
+            const auto distance = std::hypot(aim.x, aim.y, aim.z);
+            if (distance >= min_distance && distance <= max_distance) {
+                auto& first = impl_->authored_view.emplace();
+                first.positive_x_right = game.value("positive_x_right", false);
+                first.fov = kernel::radians_from_degrees(camera.value("fov_degrees", 48.0));
+                first.target = eye + aim;
+                first.distance = distance;
+                first.yaw = std::atan2(aim.y, aim.x) * 180 / std::numbers::pi;
+                first.pitch = std::atan2(-aim.z, std::hypot(aim.x, aim.y)) * 180 / std::numbers::pi;
+            }
+        }
         reset();
     } else impl_->view.update(impl_->scene.frame);
 }
@@ -604,7 +649,7 @@ void Viewport::sync(std::string_view selected, std::string_view tool, bool edita
 
 Json Viewport::state(bool inspect_picks) const
 {
-    const auto& [scene, view, home, editable, visible, selected, tool, drag, hovered] = *impl_;
+    const auto& [scene, view, authored_view, home, editable, visible, selected, tool, drag, hovered] = *impl_;
     const auto controls = editable && visible ? handles(scene, view, selected, tool) : std::vector<Handle>{};
     Json items = Json::array();
     for (std::size_t i = 0; i < scene.items.size(); ++i) {
@@ -623,6 +668,12 @@ Json Viewport::state(bool inspect_picks) const
         {"items", std::move(items)}, {"hovered", hovered ? Json(scene.items[*hovered].id) : Json(nullptr)},
         {"visible", visible}, {"handles", handle_state(controls, view)},
         {"drag_axis", drag ? Json(names[drag->axis]) : Json(nullptr)}, {"preview", std::move(preview)}};
+}
+
+std::optional<GroundLimits> Viewport::ground_limits(std::string_view id) const
+{
+    const auto i = impl_->scene.find(id);
+    return i ? impl_->scene.ground_limits(*i) : std::nullopt;
 }
 
 std::optional<Json> Viewport::ground_position(ImVec2 cursor) const

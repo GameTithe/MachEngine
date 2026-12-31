@@ -14,6 +14,11 @@
 
 namespace maha::studio {
 
+struct GroundLimits {
+    double min_scale;
+    double max_scale;
+};
+
 struct ViewportEvent {
     std::optional<std::string> selection;
     std::string entity;
@@ -38,6 +43,7 @@ public:
     void sync(std::string_view selected, std::string_view tool, bool editable, bool visible);
     nlohmann::json state(bool inspect_picks = false) const;
     std::optional<nlohmann::json> ground_position(ImVec2 cursor) const;
+    std::optional<GroundLimits> ground_limits(std::string_view id) const;
     void set_camera(const nlohmann::json& camera);
     void focus(std::string_view id);
     void reset();

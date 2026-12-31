@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkedAction, checkedLibrary, checkedProposal, guard, proposalSchema, scriptProposalSchema } from "./commands.ts";
+import { checkedAction, checkedCliAction, checkedLibrary, checkedProposal, gameProposalSchema,
+    guard, proposalSchema, scriptProposalSchema } from "./commands.ts";
 
 const entity = "00000000-0000-0000-0000-000000000110";
 const other = "00000000-0000-0000-0000-000000000111";
@@ -184,6 +185,24 @@ test("a script command accepts only a bounded strict module or explicit reset wi
     ]) assert.throws(() => checkedAction(action({ ...command, ...change })), { code: "E_ARGUMENT" });
 });
 
+test("native settings accept bounded scalars and UTF-8 source while export is an explicit local action only", () => {
+    const setting = {op:"game_setting",key:"score_rule",value:"return 2\n"};
+    for (const value of [true, false, -1e9, 1e9, 4.35, setting.value, "한".repeat(2730)+"ab"]) {
+        const input = action({...setting,value});
+        assert.deepEqual(checkedAction(input),input);
+    }
+    for (const value of [null, [], {}, Infinity, NaN, 1e9+1, "", "\0", "\ud800", "한".repeat(2731)])
+        assert.throws(() => checkedAction(action({...setting,value})),{code:"E_ARGUMENT"});
+    for (const key of ["", "_field", "x.y", "../x", "a".repeat(65)])
+        assert.throws(() => checkedAction(action({...setting,key})),{code:"E_ARGUMENT"});
+    const local = action({op:"export_game"});
+    assert.deepEqual(checkedCliAction(local),local);
+    assert.throws(() => checkedAction(local),{code:"E_ARGUMENT"});
+    for (const input of [{command:local.command},action({op:"export_game",path:"path"}),
+        action({op:"trust_native"}),action({...setting,file:"source.luau"})])
+        assert.throws(() => checkedCliAction(input),{code:"E_ARGUMENT"});
+});
+
 test("Codex sees only complete, closed object variants with distinct discriminators", () => {
     const visit = (node: any) => {
         if (!node || typeof node !== "object") return;
@@ -193,7 +212,7 @@ test("Codex sees only complete, closed object variants with distinct discriminat
         }
         Object.values(node).forEach(visit);
     };
-    for (const raw of [proposalSchema, scriptProposalSchema]) {
+    for (const raw of [proposalSchema, scriptProposalSchema, gameProposalSchema]) {
         const schema = JSON.parse(JSON.stringify(raw));
         visit(schema);
         const firstKeys = new Set<string>();
@@ -205,6 +224,11 @@ test("Codex sees only complete, closed object variants with distinct discriminat
             }
         }
         assert.equal(firstKeys.has("opscript"), raw === scriptProposalSchema);
+        assert.equal(firstKeys.has("opgame_setting"), raw === gameProposalSchema);
+        assert(!firstKeys.has("opexport_game"));
+        if (raw === gameProposalSchema)
+            for (const id of ["opcompose","opprofile","opgameplay","opquick_load","opbuild","fieldloadout"])
+                assert(!firstKeys.has(id));
     }
 });
 

@@ -133,7 +133,7 @@ if(WIN32)
 
     add_library(maha_commands STATIC engine/commands/project.cpp engine/commands/launch.cpp engine/commands/authoring.cpp
         engine/commands/prefab.cpp engine/commands/assetdb.cpp engine/commands/combat_script.cpp
-        engine/commands/module_settings.cpp)
+        engine/commands/module_settings.cpp engine/commands/native_game.cpp)
     target_link_libraries(maha_commands PUBLIC maha_journal maha_kernel PRIVATE maha_world_core maha_asset_ready)
     target_compile_options(maha_commands PRIVATE "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
     if(TARGET maha_asset_cook_core)
@@ -156,6 +156,8 @@ if(WIN32)
 
     add_executable(maha apps/cli/main.cpp)
     target_link_libraries(maha PRIVATE maha_commands)
+    # The CLI reads the compiled-in catalog path as UTF-8, just like Studio.
+    target_compile_options(maha PRIVATE "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
     target_compile_definitions(maha PRIVATE "MAHA_SOURCE_ROOT=\"${CMAKE_CURRENT_SOURCE_DIR}\"")
 
     add_executable(maha_foundation_player apps/player/foundation_main.cpp)
@@ -427,6 +429,13 @@ if(BUILD_TESTING)
             endif()
         endif()
         add_executable(luau_tests tests/luau_tests.cpp)
+        add_executable(number_rule_tests tests/number_rule_tests.cpp)
+        add_executable(native_game_tests tests/native_game_tests.cpp)
+        target_compile_options(native_game_tests PRIVATE /utf-8)
+        target_link_libraries(native_game_tests PRIVATE maha_commands)
+        add_test(NAME native_game_commands COMMAND native_game_tests)
+        target_link_libraries(number_rule_tests PRIVATE maha_number_rule)
+        add_test(NAME luau_number_rule COMMAND number_rule_tests)
         target_link_libraries(luau_tests PRIVATE maha_script)
         target_compile_definitions(luau_tests PRIVATE MAHA_HAS_INPUT_TYPES)
         add_test(NAME luau_lifecycle COMMAND luau_tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/foundation/primitive.scene.json")

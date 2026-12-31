@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/modules/catalog.hpp"
+#include "engine/commands/native_game.hpp"
 #include "engine/save/slot.hpp"
 
 #include <cstddef>
@@ -19,7 +20,7 @@ public:
     PlaySession& operator=(const PlaySession&) = delete;
 
     void start(void* parent, const std::filesystem::path& project, const modules::Catalog& catalog,
-               std::uint64_t revision);
+               std::uint64_t revision, commands::NativeAccess access = {});
     void update(int x, int y, int width, int height);
     void pause(bool paused);
     void step();

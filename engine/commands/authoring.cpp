@@ -153,6 +153,8 @@ void edit(Json& entities, const world::AuthoringWorld& scene, const Json& settin
         components.at("transform")[field] = value;
     } else if (field == "color" && components.contains("mesh_renderer")) {
         components.at("mesh_renderer")["color"] = value;
+    } else if (field == "asset_id" && components.contains("mesh_renderer") && value.is_string()) {
+        components.at("mesh_renderer")["asset_id"] = checked(kernel::Uuid::parse(value.get<std::string>())).str();
     } else {
         throw ValidationError("E_ARGUMENT", "--field", "Unsupported scene operation or missing component");
     }
@@ -162,7 +164,14 @@ void edit(Json& entities, const world::AuthoringWorld& scene, const Json& settin
 
 void check_entity_removal(const Json& entities, const Json& settings, const std::string& id)
 {
-    if (references(settings, id) || std::ranges::any_of(entities, [&](const Json& other) {
+    auto references_to_check = settings;
+    if (settings.contains("project_sections") && settings.at("project_sections").contains("studio.game")) {
+        auto& roles = references_to_check.at("project_sections").at("studio.game").at("data").at("roles");
+        // Optional bindings remain in the project so Undo can restore the original role and animation.
+        for (auto& [name, binding] : roles.items())
+            if (binding.at("required") == false && binding.at("entity") == id) binding.erase("entity");
+    }
+    if (references(references_to_check, id) || std::ranges::any_of(entities, [&](const Json& other) {
             return other.at("id") != id && references(other, id);
         })) {
         throw ValidationError("E_ENTITY_REFERENCED", id, "Remove child and gameplay references before deleting");

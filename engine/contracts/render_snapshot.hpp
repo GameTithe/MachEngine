@@ -206,6 +206,8 @@ struct RenderSnapshot {
     std::optional<RenderDebugOverlay> overlay;
     std::vector<RenderVfxBatch> vfx;
     std::vector<RenderVfxLight> vfx_lights;
+    // A reflected view changes front-face winding in the camera pass only.
+    bool reflected_view{};
 };
 
 }

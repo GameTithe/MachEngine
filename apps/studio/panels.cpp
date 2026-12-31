@@ -104,16 +104,19 @@ void Editor::scene()
         const auto mode = runtime_.at("mode").get<std::string>();
         badge(mode == "paused" ? "PAUSED" : mode == "playing" ? "PLAY" : "...", mode == "paused" ? amber : accent);
         ImGui::SameLine();
-        tint(ink, std::format("Tick {}    HP {}    Enemy {}",
+        if (native_game()) tint(ink, "Tick " + runtime_.at("tick").dump());
+        else tint(ink, std::format("Tick {}    HP {}    Enemy {}",
             runtime_.at("tick").get<std::uint64_t>(),runtime_.at("player_hp").get<int>(),runtime_.at("enemy_hp").get<int>()));
         if (region.x > 540*s) {
             ImGui::SameLine();
             tint(muted, "   /   클릭으로 조작  ·  Esc 정지");
         }
-        if (region.x > 420*s) ImGui::SameLine();
-        button("quick_save","게임 저장",Glyph::save,can_configure(),{{"op","quick_save"}},false,0,"현재 진행 상태를 저장합니다");
-        ImGui::SameLine(0,4*s);
-        button("quick_load","불러오기",Glyph::folder,can_configure(),{{"op","quick_load"}},false,0,"저장한 상태로 돌아갑니다");
+        if (!native_game()) {
+            if (region.x > 420*s) ImGui::SameLine();
+            button("quick_save","게임 저장",Glyph::save,can_configure(),{{"op","quick_save"}},false,0,"현재 진행 상태를 저장합니다");
+            ImGui::SameLine(0,4*s);
+            button("quick_load","불러오기",Glyph::folder,can_configure(),{{"op","quick_load"}},false,0,"저장한 상태로 돌아갑니다");
+        }
         const auto p = ImGui::GetCursorScreenPos() + ImVec2(0,4*s);
         const auto size = ImGui::GetContentRegionAvail() - ImVec2(0,4*s);
         if (size.x > 20 && size.y > 20) {
@@ -315,6 +318,9 @@ void Editor::transform_row(const char* label, const char* key, const Json& sourc
 {
     const auto s = theme_.scale;
     auto v = drag_id_ == key ? drag_value_ : to_display(source, std::string_view(key) == "rotation");
+    const auto ground = viewport_.ground_limits(selected());
+    const auto field = std::string_view(key);
+    const bool uniform = ground && field == "scale";
     ImGui::PushID(key);
     ImGui::AlignTextToFramePadding();
     tint(muted,label);
@@ -327,9 +333,13 @@ void Editor::transform_row(const char* label, const char* key, const Json& sourc
         ImGui::PushID(i);
         const auto pos = ImGui::GetCursorScreenPos();
         ImGui::SetNextItemWidth(w);
-        const auto positive = std::string_view(key) == "scale";
-        const bool changed = ImGui::DragFloat("##value",&v[i],speed,positive ? .001f : -100000.f,
-            100000.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+        const bool locked = ground && ((field == "translation" && i == 2) || (field == "rotation" && i != 2));
+        const float low = uniform ? static_cast<float>(ground->min_scale) : field == "scale" ? .001f : -100000.f;
+        const float high = uniform ? static_cast<float>(ground->max_scale) : 100000.f;
+        ImGui::BeginDisabled(locked);
+        const bool changed = ImGui::DragFloat("##value",&v[i],speed,low,high,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+        ImGui::EndDisabled();
+        if (changed && uniform) v[0] = v[1] = v[2] = v[i];
         const auto active = ImGui::IsItemActive();
         const auto finished = ImGui::IsItemDeactivated();
         if (ImGui::IsItemActivated()) {
@@ -342,8 +352,9 @@ void Editor::transform_row(const char* label, const char* key, const Json& sourc
         dl->AddRectFilled(pos + ImVec2(0,5*s),pos + ImVec2(2.5f*s,ImGui::GetFrameHeight()-5*s),colors[i],1*s);
         if (w > 72*s && !active) dl->AddText(pos + ImVec2(6*s,5*s),colors[i],axes[i]);
         record(std::string("transform.") + key + "." + axes[i],std::string(label) + " " + axes[i],
-            can_edit(),{},v[i],"number");
-        tooltip(std::string(axes[i]) + "축  ·  드래그 또는 Ctrl+클릭으로 직접 입력");
+            can_edit() && !locked,{},v[i],"number");
+        tooltip(uniform ? "한 축을 수정하면 모든 축이 함께 바뀝니다." :
+            std::string(axes[i]) + "축  ·  드래그 또는 Ctrl+클릭으로 직접 입력");
         if (changed) {
             drag_value_ = v;
             try {
@@ -431,7 +442,7 @@ void Editor::inspector()
         const bool player = runtime_.at("player_id") == selected();
         const auto& point = runtime_.at(player ? "player_position" : "enemy_position");
         if (point.is_array() && point.size() == 3) tint(amber,
-            std::format("PLAY   HP {}   ·   ({:.2f}, {:.2f}, {:.2f})",runtime_.at(player ? "player_hp" : "enemy_hp").dump(),
+            std::format("PLAY{}   ·   ({:.2f}, {:.2f}, {:.2f})",native_game() ? "" : "   HP " + runtime_.at(player ? "player_hp" : "enemy_hp").dump(),
                 point[0].get<double>(),point[1].get<double>(),point[2].get<double>()));
     }
     ImGui::BeginDisabled(!can_edit());
@@ -463,8 +474,31 @@ void Editor::inspector()
         const auto& mesh = components.at("mesh_renderer");
         ImGui::SeparatorText("Mesh Renderer");
         const auto& asset = mesh.at("asset_id").get_ref<const std::string&>();
-        tint(muted,asset.starts_with("builtin.") ? asset : "Mesh   " + short_id(asset));
-        tooltip(asset);
+        if (native_game() && !asset.starts_with("builtin.")) {
+            const auto& models = document_.saved.at("assets");
+            auto caption = short_id(asset);
+            for (const auto& row : models)
+                if (row.at("asset_id") == asset) caption = document_.asset_name(row);
+            ImGui::SetNextItemWidth(-1);
+            const auto open = ImGui::BeginCombo("##entity-mesh",caption.c_str());
+            record("entity.mesh","모델 교체",can_edit(),{},asset,"choice");
+            if (open) {
+                for (const auto& row : models) {
+                    const auto& id = row.at("asset_id").get_ref<const std::string&>();
+                    ImGui::PushID(id.c_str());
+                    const auto label = document_.asset_name(row) + "   ·   " + short_id(id);
+                    if (ImGui::Selectable(label.c_str(),id == asset,
+                            row.value("stale",false) ? ImGuiSelectableFlags_Disabled : 0) && id != asset)
+                        submit_edit("asset_id",id);
+                    tooltip(row.at("source").get<std::string>());
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
+            }
+        } else {
+            tint(muted,asset.starts_with("builtin.") ? asset : "Mesh   " + short_id(asset));
+            tooltip(asset);
+        }
         color_row(mesh.at("color"));
         const auto& settings = draft().project.at("settings");
         if (components.contains("character_motor") && info.is_null() && settings.contains("character_presentation") &&
@@ -518,7 +552,24 @@ void Editor::inspector()
         tooltip(c.dump(2));
     }
     const auto& actors = draft().project.at("settings").at("combat").at("actors");
-    for (const auto& actor : actors) if (actor.at("id") == selected()) {
+    if (const auto* game = native_game()) {
+        for (const auto& [role, binding] : game->at("roles").items()) {
+            if (binding.at("entity") != selected()) continue;
+            ImGui::SeparatorText("게임 모듈");
+            tint(aqua, role);
+            ImGui::SameLine();
+            tint(muted, binding.at("required") == true ? "필수 오브젝트" : "장면 오브젝트");
+            if (const auto limits = viewport_.ground_limits(selected()))
+                ImGui::TextWrapped("지면 배치  ·  Z축 회전  ·  균일 크기 %.3g ~ %.3g",limits->min_scale,limits->max_scale);
+            if (components.contains("mesh_renderer")) {
+                for (const auto& row : document_.saved.at("assets")) {
+                    if (row.at("asset_id") == components.at("mesh_renderer").at("asset_id") &&
+                        row.at("key") != binding.at("original_key"))
+                        ImGui::TextWrapped("교체한 모델은 관절 동작을 공유하지 않습니다. 원본으로 되돌리면 동작도 복원됩니다.");
+                }
+            }
+        }
+    } else for (const auto& actor : actors) if (actor.at("id") == selected()) {
         ImGui::SeparatorText("Combat");
         ImGui::AlignTextToFramePadding();
         tint(muted,"초기 HP   " + actor.at("health").dump());
@@ -788,6 +839,12 @@ void Editor::assets()
 
 void Editor::vfx_panel()
 {
+    if (native_game()) {
+        strong(theme_, "게임 이펙트");
+        ImGui::TextWrapped("이 프로젝트는 게임 모듈에서 이펙트를 그립니다. 게임 코드 탭에서 C++ 소스 폴더를 여세요.");
+        button("vfx.game","게임 코드",Glyph::file,true,{{"op","panel"},{"panel","script"},{"visible",true}});
+        return;
+    }
     strong(theme_, "AetherFX  ·  실시간 이펙트");
     ImGui::TextWrapped("예제나 참고 자료로 시안을 만들고 미리보기에서 확인한 버전을 등록하세요. 등록 후 목록을 새로고침하고 F5로 게임에서 확인할 수 있습니다.");
     if (vfx_process_ && WaitForSingleObject(static_cast<HANDLE>(vfx_process_), 0) != WAIT_TIMEOUT) {
@@ -1125,6 +1182,7 @@ void Editor::apply_script()
 
 void Editor::script_panel()
 {
+    if (native_game()) return native_sources();
     const auto s = theme_.scale;
     if (button("script.switch",gameplay_tab_ ? "근접 전투 보기" : "플레이어 로직 보기",
                Glyph::none,!busy() && !script_changed_)) {
@@ -1353,9 +1411,11 @@ void Editor::assistant()
     }
     ImGui::BeginDisabled(running || busy());
     model_picker(!running && !busy());
-    if (ImGui::Checkbox("원화·맞춤 효과에 추가 ChatGPT 사용", &allow_art_)) touch();
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pixal3D 원화나 맞춤 그래프가 필요할 때 설명을 ChatGPT로 보내며 구독 사용량이 차감됩니다.\n원화와 4면도 생성 후 칸이 겹치면 4면도만 한 번 더 요청합니다.\n기본 모델과 동작, 이펙트는 명령 해석 후 로컬에서 제작합니다.");
-    record("assistant.allow_art","추가 ChatGPT 사용",!running && !busy(),{},allow_art_,"checkbox");
+    if (!native_game()) {
+        if (ImGui::Checkbox("원화·맞춤 효과에 추가 ChatGPT 사용", &allow_art_)) touch();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pixal3D 원화나 맞춤 그래프가 필요할 때 설명을 ChatGPT로 보내며 구독 사용량이 차감됩니다.\n원화와 4면도 생성 후 칸이 겹치면 4면도만 한 번 더 요청합니다.\n기본 모델과 동작, 이펙트는 명령 해석 후 로컬에서 제작합니다.");
+        record("assistant.allow_art","추가 ChatGPT 사용",!running && !busy(),{},allow_art_,"checkbox");
+    }
     ImGui::EndDisabled();
     if (model_save_failed_) ImGui::TextWrapped("모델과 추론 설정을 저장할 수 없어 이번 실행에만 적용합니다.");
     const auto remaining = ImGui::GetContentRegionAvail().y;
@@ -1364,6 +1424,21 @@ void Editor::assistant()
     const auto top_height = std::max(22*s,remaining - 49*s - prompt_height - attachment_height);
     ImGui::BeginChild("chat",{0,top_height});
     if (last_prompt_.empty()) {
+        if (const auto* game = native_game()) {
+            ImGui::TextWrapped("게임 설정과 장면을 말로 편집하세요.");
+            for (const auto& field : game->at("fields")) {
+                if (field.at("type") != "integer") continue;
+                const auto label = field.at("label").get<std::string>();
+                if (button("prompt.setting",(label + " 변경").c_str(),Glyph::settings,!running)) {
+                    const auto current = game->at("values").at(field.at("key").get<std::string>()).get<int>();
+                    const auto min = field.at("min").get<int>(), max = field.at("max").get<int>();
+                    const auto candidate = std::clamp(45,min,max);
+                    const auto example = candidate != current ? candidate : current == min ? max : min;
+                    prompt_ = label + " 값을 " + std::to_string(example) + "로 바꿔 줘.";
+                }
+                break;
+            }
+        } else {
         ImGui::TextWrapped("모델, 동작, 이펙트와 게임 로직을 한 번에 요청하세요.");
         if (button("prompt.compose","검과 공격 동작 만들기",Glyph::sparkle,!running))
             prompt_ = "청록 수정검을 만들어 로봇 플레이어에게 장착하고 검을 휘두르는 동작을 만들어 줘. 좌클릭하면 청록 검격, 적을 맞히면 금빛 파편이 나오게 해 줘.";
@@ -1371,6 +1446,7 @@ void Editor::assistant()
             prompt_ = "금장 장식이 달린 파란색 보물상자를 만들어 (-2, -1.6, 0)에 배치해 줘.";
         if (button("prompt.effect","타격 효과 만들기",Glyph::sparkle,!running))
             prompt_ = "플레이어가 적을 맞힐 때 적의 위치에 0.6초 동안 푸른 번개가 내리도록 해 줘.";
+        }
         if (e && button("prompt.inspect","이 오브젝트 설명",Glyph::none,!running)) prompt_ = "선택한 오브젝트와 현재 위치를 알려줘.";
         if (e && available() > 244*s) ImGui::SameLine();
         if (button("prompt.create","큐브 만들기",Glyph::none,!running)) prompt_ = "위치 (0, 0, 0.5)에 큐브를 하나 만들어 줘.";

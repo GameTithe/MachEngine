@@ -352,6 +352,52 @@ RenderSnapshot asset_scene(unsigned width, unsigned height)
     return snapshot;
 }
 
+void verify_reflected_view()
+{
+    auto window = checked(Window::create(L"MachEngine DX12 camera winding", 360, 260, false));
+    const auto hwnd = static_cast<HWND>(window.native_handle());
+    const auto [width, height] = client_size(hwnd);
+    auto renderer = checked(maha::dx12_test::create_renderer(hwnd, width, height, true));
+    for (const bool two_sided : {false,true}) {
+        auto snapshot = asset_scene(width,height);
+        snapshot.mesh_draws.pop_back();
+        auto& triangle = snapshot.mesh_draws.front();
+        auto asset = std::make_shared<maha::contracts::RenderAsset>(*triangle.asset);
+        asset->materials.front().double_sided = two_sided;
+        asset->materials.front().receive_shadows = false;
+        asset->primitives.front().indices = {0,2,1};
+        for (auto& vertex : asset->primitives.front().vertices) vertex.normal = {-1,0,0};
+        triangle.asset = asset;
+        snapshot.lighting.light_direction = {-1,0,0};
+        for (const bool mirror_object : {false,true}) {
+            triangle.world.rows[1][1] = mirror_object ? -1 : 1;
+            const auto render = [&] {
+                checked(renderer.draw(snapshot,false));
+                checked(renderer.capture_bmp("dx12-camera-winding.bmp"));
+                return read_bmp("dx12-camera-winding.bmp",width,height);
+            };
+            const auto before = render();
+            for (auto& row : snapshot.view_projection.rows) row[0] *= -1;
+            snapshot.reflected_view = true;
+            const auto after = render();
+            unsigned covered{}, matched{};
+            for (unsigned y = 0; y < height; ++y) for (unsigned x = 0; x < width / 2; ++x) {
+                const auto a = before.at(x,y), b = after.at(width-1-x,y);
+                if (a[0] > 50 && a[1] < 10 && a[2] < 10) {
+                    ++covered;
+                    if (std::abs(int(a[0])-int(b[0])) <= 2 && b[1] < 10 && b[2] < 10) ++matched;
+                }
+            }
+            require(covered > 100 && matched * 100 >= covered * 99,
+                    "Reflected camera changed face culling or double-sided lighting");
+            for (auto& row : snapshot.view_projection.rows) row[0] *= -1;
+            snapshot.reflected_view = false;
+        }
+    }
+    checked(renderer.wait_idle());
+    require(renderer.validation_errors().empty(), "Reflected camera triggered DX12 validation errors");
+}
+
 void verify_scene_graph()
 {
     using namespace maha::render;
@@ -863,6 +909,7 @@ try {
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "--scene-graph") {
+        verify_reflected_view();
         verify_scene_graph();
         verify_skinned_frames();
         verify_builtin_normals();

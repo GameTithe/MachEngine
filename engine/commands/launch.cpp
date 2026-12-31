@@ -1,4 +1,6 @@
 #include "engine/commands/launch.hpp"
+#include "engine/commands/native_game.hpp"
+#include "engine/commands/game_tools.hpp"
 #include "engine/commands/project.hpp"
 #include "engine/commands/movement_speed.hpp"
 #include "engine/modules/parameters.hpp"
@@ -765,6 +767,8 @@ NativeBuildDirectory action_compile_directory(const fs::path& artifact_directory
 Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const ProjectSnapshot& active,
                     const Json& lock, std::string_view configuration, PlayerTarget target, const BuildProgress& progress)
 {
+    if (native_game(active.document))
+        throw ValidationError("E_GAME_RUNTIME", "", "Open this native game in MachStudio to build its Player");
     if (progress) progress(BuildStep::configure);
     const auto mode = build_configuration(configuration, target);
     for (const auto& module : lock.at("modules")) {
@@ -956,12 +960,25 @@ Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active,
 
 }
 
+void game_tools::invoke(const fs::path& executable, const std::vector<std::wstring>& arguments,
+                        const fs::path& directory, const fs::path& log, std::uint32_t timeout_ms,
+                        const StudioRun* studio)
+{
+    require_success(executable, arguments, directory, log, {}, timeout_ms, studio);
+}
+
+void game_tools::stage_assets(const fs::path& root, const fs::path& package, const std::set<std::string>& ids)
+{
+    copy_package_assets(root, package, ids);
+}
+
 BuildInspection inspect_build(const fs::path& project, const ProjectSnapshot& active, const Json& lock,
                               std::string_view verification_inputs)
 {
     // A broken or obsolete receipt should not prevent opening the project to rebuild it.
     BuildInspection result;
     try {
+        if (native_game(active.document)) return inspect_game(project, active, lock);
         if (!fs::is_regular_file(project / ".maha" / "build.json")) return result;
         const auto player = cached_player(project);
         if (!matches_build(player, active, lock)) return result;
@@ -995,6 +1012,8 @@ Json run_player(const fs::path& project, const modules::Catalog& catalog, const 
 {
     const auto root = fs::absolute(project);
     auto active = snapshot_project(root);
+    if (native_game(active.document))
+        throw ValidationError("E_GAME_RUNTIME", "", "Open this native game in MachStudio to play it");
     const auto lock = modules::resolve(catalog, active.document);
     if (options.benchmark_seconds && !modules::is_action_profile(lock.at("project_profile").get_ref<const std::string&>())) {
         throw ValidationError("E_ARGUMENT", "--benchmark", "A benchmark requires an action profile");
@@ -1073,6 +1092,10 @@ void validate_action_candidate(const fs::path& project, const Json& candidate, s
     const auto scene = request_scene(request);
     std::set<std::string> references;
     validate_scene(scene, root, &candidate, verification_inputs ? &references : nullptr);
+    if (const auto* game = native_game(candidate)) {
+        validate_game_data(*game);
+        validate_game_roles(*game, Json::parse(read_all(scene)));
+    }
     if (candidate.at("settings").contains("editor")) {
         validate_prefabs(Json::parse(read_all(scene)), candidate.at("settings"));
     }
@@ -1142,6 +1165,8 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     const auto active = snapshot_project(root);
     const auto lock = modules::resolve(catalog, active.document);
     const auto& profile = lock.at("project_profile").get_ref<const std::string&>();
+    if (native_game(active.document))
+        throw ValidationError("E_GAME_RUNTIME", "", "Use Windows export in MachStudio for this native game");
     if (!modules::is_scene_profile(profile)) {
         throw ValidationError("E_PACKAGE", "", "Packaging requires a scene profile");
     }
@@ -1364,15 +1389,27 @@ Json studio_wiki(Json request)
             const auto root = fs::u8path(request.at("project").get<std::string>());
             proof = nullptr;
             if (fs::is_regular_file(root / ".maha" / "build.json")) {
-                const auto player = cached_player(root);
-                if (fs::is_regular_file(player.directory / "verification.json")) {
-                    const auto active = snapshot_project(root);
-                    std::string inputs;
-                    validate_action_candidate(root, active.document, &inputs);
-                    const auto checked = read_verification(root, player, active, inputs);
-                    if (checked.value("verified",false) && checked.at("revision") == trigger.at("revision")
-                        && checked.at("project_id") == request.at("id")) proof = checked;
+                // Wiki jobs run alongside Play. Never contend for the writer lease or recover a
+                // transaction here. The worker checks the revision, hash and journal again before publishing.
+                const auto manifest = assets::read_file(root / "project.maha.json", 32ull * 1024 * 1024);
+                if (fs::exists(root / ".maha" / "pending.json") || trigger.at("projectHash") != modules::sha256(manifest))
+                    throw ValidationError("E_WIKI_STALE", "", "Project changed before Wiki verification");
+                const ProjectSnapshot active{Json::parse(manifest), trigger.at("revision").get<std::uint64_t>()};
+                Json checked = Json::object();
+                if (native_game(active.document)) {
+                    validate_action_candidate(root, active.document);
+                    const auto lock = modules::resolve(modules::load_catalog(source_root / "modules"), active.document);
+                    checked = inspect_game(root, active, lock).verification;
+                } else {
+                    const auto player = cached_player(root);
+                    if (fs::is_regular_file(player.directory / "verification.json")) {
+                        std::string inputs;
+                        validate_action_candidate(root, active.document, &inputs);
+                        checked = read_verification(root, player, active, inputs);
+                    }
                 }
+                if (checked.value("verified",false) && checked.at("revision") == trigger.at("revision")
+                    && checked.at("project_id") == request.at("id")) proof = std::move(checked);
             }
         } catch (const std::exception&) {
             proof = nullptr;

@@ -43,6 +43,7 @@ public:
            fs::path model_path = fs::u8path(MAHA_SOURCE_ROOT) / "out" / "studio" / "assistant-model.txt",
            Attachment (*read_image)() = clipboard_image);
     ~Editor();
+    void configure_native_session(bool hidden, bool trusted);
     void update(bool minimized);
     void reset_layout() { reset_layout_ = true; }
     void draw();
@@ -66,6 +67,13 @@ private:
     Compositor& compositor_;
     modules::Catalog catalog_;
     Document document_{};
+    bool trust_native_{}, hidden_{}, open_trust_{};
+    Json native_pending_, last_export_;
+    const Json* native_game() const { return commands::native_game(draft().project); }
+    commands::NativeAccess native_access() const;
+    void native_settings(const Json& game);
+    void native_sources();
+    void native_dialog();
     Viewport viewport_;
     PlaySession play_;
     Bridge bridge_;
@@ -151,6 +159,7 @@ private:
     struct ReloadGate;
     std::shared_ptr<ReloadGate> gate_;
     std::string script_text_;
+    std::string native_script_key_;
     bool script_changed_{}, gameplay_tab_{};
     std::future<Document> work_;
     std::shared_ptr<Query> capture_, observation_;

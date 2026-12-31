@@ -46,6 +46,8 @@ add_custom_target(studio_game_version
         "-DHEADER=${game_header}" -P "${CMAKE_CURRENT_LIST_FILE}"
     BYPRODUCTS "${game_header}" VERBATIM)
 add_dependencies(studio_editor studio_game_version)
+add_dependencies(maha_commands studio_game_version)
+target_include_directories(maha_commands PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_sources(studio_editor PRIVATE game_project.cpp)
 target_include_directories(studio_editor PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 if(Git_FOUND)

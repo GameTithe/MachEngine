@@ -12,6 +12,7 @@ export function plain(value: unknown, max = 120): string {
 const code = (value: unknown, max = 120) => value === undefined ? "—" : "`" + plain(value, max) + "`";
 const short = (value?: string) => code(value?.slice(0, 12));
 const labels: Record<string, string> = {
+    "game.target": "C++ 게임 모듈",
     "preset.id": "프리셋", "preset.version": "프리셋 버전", "target": "실행 대상",
     "engine.version": "엔진 버전", "engine.source_revision": "엔진 소스", "engine.engine_api": "엔진 API",
     "engine.source_hash": "엔진 소스 해시", "engine.luau_revision": "Luau 리비전", "engine.toolchain_lock_hash": "도구 버전 해시",
@@ -51,13 +52,17 @@ function list(values: string[], max = 40, budget = 12 << 10) {
     return lines.join("\n");
 }
 
+function fieldName(current: Evidence, key: string) {
+    return plain(current.gameLabels?.[key] ?? (Object.hasOwn(labels,key) ? labels[key] : key), 80);
+}
+
 function summary(current: Evidence, show: RegExp) {
     const lines = Object.entries(current.facts).filter(([k]) => show.test(k))
-        .map(([key, v]) => "| " + (labels[key] ?? "설정") + " | " + code(v) +
+        .map(([key, v]) => "| " + fieldName(current, key) + " | " + code(v) +
             (current.resolved?.includes(key) ? " (모듈 적용값)" : current.disabled?.includes(key) ? " (비활성)" : "") +
             " | " + code(key) + " |");
     if (!lines.length) return "저장한 항목 없음";
-    return ["| 항목 | 저장값 | 대조 키 |", "| --- | --- | --- |", list(lines)].join("\n");
+    return ["| 항목 | 저장값 | 대조 키 |", "| --- | --- | --- |", list(lines, current.gameLabels ? 128 : 40, 32 << 10)].join("\n");
 }
 
 export function systemNotes(current: Evidence): { name: string; body: string }[] {
@@ -68,7 +73,11 @@ export function systemNotes(current: Evidence): { name: string; body: string }[]
     const player = current.facts["player.id"], enemy = current.facts["enemy.id"];
     const roles = new Map<unknown, string>([[player, "플레이어"], [enemy, "적"]]);
     const modules = current.modules.map(m => "- " + code(m.id) + " " + code(m.version) + (m.direct ? " · 직접 선택" : " · 의존성"));
-    const entities = current.entities.map(e => "| " + plain(e.name || roles.get(e.id) || "이름 없음", 64) + " | " +
+    if (current.gameLabels) for (const [key,id] of Object.entries(current.facts)) {
+        if (key.startsWith("game.roles.")) roles.set(id, key.slice("game.roles.".length));
+    }
+    const entities = current.entities.map(e => "| " + plain(e.name || roles.get(e.id) || "이름 없음", 64) +
+        (current.gameLabels && roles.has(e.id) ? " · " + code(roles.get(e.id)) : "") + " | " +
         code(e.id) + " | " + code(e.position) + " | " + code(e.parent) + " | " + code(e.mesh) + " |");
     const events: Record<string, string> = {
         player_slash: "플레이어 검격 신호", player_attack_started: "공격 시작", player_hit: "명중",
@@ -82,9 +91,15 @@ export function systemNotes(current: Evidence): { name: string; body: string }[]
     return [
         note("02 시스템", "모듈과 입력", "[[플레이어와 전투]] · [[장면과 프리팹]]",
             "프로젝트 설정은 `project.maha.json`, 엔진 지정은 `engine.maha.json`을 기준으로 합니다. 표에 없는 모듈 기본값은 엔진 버전에 따라 달라질 수 있습니다.",
-            summary(current, /^(preset\.|target$|engine\.|bindings\.|settings\.(?!combat\.))/),
+            summary(current, /^(preset\.|target$|game\.target$|engine\.|bindings\.|settings\.(?!combat\.))/),
             current.lockHash ? "## 모듈 잠금\n\n`modules.lock.json` · " + short(current.lockHash) :
                 "## 선택한 모듈\n\n잠금 파일이 없어 직접 선택한 모듈만 표시합니다.", list(modules, 128, 32 << 10)),
+        current.gameLabels ? note("02 시스템", "플레이어와 전투", "[[모듈과 입력]] · [[장면과 프리팹]] · [[모델과 연출]]",
+            "게임은 " + code(current.facts["game.target"]) + " 모듈로 실행됩니다. 장면의 이름 옆에 연결된 역할이 표시됩니다.",
+            "## 게임 설정", "`studio.game`에서 저장한 값입니다. 선택지는 0부터 시작하고 색은 RGB 정수입니다.",
+            summary(current, /^game\.values\./),
+            "## Luau 규칙", "규칙이 바뀌면 코드 해시가 갱신됩니다. 원문은 편집기의 게임 코드에서 확인하세요.",
+            summary(current, /^game\.rules\./)) :
         note("02 시스템", "플레이어와 전투", "[[모듈과 입력]] · [[장면과 프리팹]] · [[모델과 연출]]",
             "플레이어는 적을 제외한 캐릭터 모터와 장비의 소유자로 식별합니다. 체력은 저장한 시작값입니다.",
             summary(current, /^(player|enemy|settings\.combat)\./),
@@ -97,9 +112,10 @@ export function systemNotes(current: Evidence): { name: string; body: string }[]
             "## 배치\n\n| 이름 | 객체 ID | 부모 기준 위치 (m) | 부모 ID | 메시 |\n| --- | --- | --- | --- | --- |\n" + list(entities, 96, 40 << 10)),
         note("04 에셋", "모델과 연출", "[[장면과 프리팹]] · [[플레이어와 전투]]",
             "## 동작과 이펙트", summary(current, /^(assets|animation|effects|weapon|avatar)\./),
-            "클립과 손 관절은 `settings.combat.animation`, 이펙트 발동 조건은 `settings.combat.effects`에 저장됩니다.",
-            "모션 세트는 공격, 대기, 걷기, 달리기, 점프 클립을 사용합니다. 제작 설정은 `settings.project_sections`의 `studio.creative` 기록을 따릅니다.",
-            list(effects, 20, 8 << 10), "## 에셋 원본",
+            ...(current.gameLabels ? ["게임 코드로 재생하는 동작과 효과는 플레이 화면에서 확인하세요."] : [
+                "클립과 손 관절은 `settings.combat.animation`, 이펙트 발동 조건은 `settings.combat.effects`에 저장됩니다.",
+                "모션 세트는 공격, 대기, 걷기, 달리기, 점프 클립을 사용합니다. 제작 설정은 `settings.project_sections`의 `studio.creative` 기록을 따릅니다.",
+                list(effects, 20, 8 << 10)]), "## 에셋 원본",
             "`.maha/assets/records`의 등록 정보입니다. 메시와 동작 에셋 ID로 사용처를 찾을 수 있습니다. 파일의 재생 여부는 별도 검증이 필요합니다.",
             list(assets, 96, 32 << 10)),
     ];
@@ -114,7 +130,7 @@ export function describeChanges(current: Evidence, previous?: Evidence): string[
     const keys = new Set([...Object.keys(current.facts), ...Object.keys(previous.facts)]);
     for (const key of keys) {
         const a = previous.facts[key], b = current.facts[key];
-        if (a !== b) changes.push((Object.hasOwn(labels, key) ? labels[key] : plain(key)) + " " + code(a, 40) + " → " + code(b, 40));
+        if (a !== b) changes.push(fieldName(current,key) + " " + code(a, 40) + " → " + code(b, 40));
     }
     const before = new Map(previous.entities.map(e => [e.id, e]));
     for (const e of current.entities) {

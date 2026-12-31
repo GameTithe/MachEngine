@@ -28,7 +28,7 @@ struct Options {
     fs::path workspace;
     fs::path project;
     std::string pipe = std::to_string(GetCurrentProcessId());
-    bool hidden{}, debug{}, reset_layout{};
+    bool hidden{}, debug{}, reset_layout{}, trust_native{};
 };
 
 void parse(Options& options)
@@ -40,13 +40,15 @@ void parse(Options& options)
     for (int i = 1; i < argc; ++i) {
         const std::wstring_view arg = argv[i];
         if (arg == L"--hidden") options.hidden = true;
+        else if (arg == L"--trust-native") options.trust_native = true;
         else if (arg == L"--gpu-debug") options.debug = true;
         else if (arg == L"--reset-layout") options.reset_layout = true;
         else if (arg == L"--workspace" && i + 1 < argc) options.workspace = fs::absolute(argv[++i]);
         else if (arg == L"--project" && i + 1 < argc) options.project = fs::absolute(argv[++i]);
         else if (arg == L"--pipe" && i + 1 < argc) options.pipe = utf8(argv[++i]);
-        else throw std::invalid_argument("MachStudio [--workspace DIR] [--project DIR] [--pipe ID] [--gpu-debug] [--reset-layout]");
+        else throw std::invalid_argument("MachStudio [--workspace DIR] [--project DIR [--trust-native]] [--pipe ID] [--gpu-debug] [--reset-layout]");
     }
+    if (options.trust_native && options.project.empty()) throw std::invalid_argument("--trust-native requires --project");
     if (options.workspace.empty()) {
         PWSTR docs{};
         if (FAILED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docs)))
@@ -173,6 +175,7 @@ int run(HINSTANCE instance, const Options& options)
     } drain{renderer};
     Editor editor(window.hwnd, options.workspace, options.project, options.pipe, theme, renderer, compositor,
                   modules::load_catalog(fs::u8path(MAHA_SOURCE_ROOT) / "modules"));
+    editor.configure_native_session(options.hidden, options.trust_native);
     if (!options.hidden) {
         if (options.reset_layout) editor.reset_layout();
         ShowWindow(window.hwnd, SW_SHOWMAXIMIZED);

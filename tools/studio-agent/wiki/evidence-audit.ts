@@ -11,7 +11,7 @@ function evaluate(evidence: Evidence, rule?: string): Check {
     const review = (reason: string): Check => ({ status: "review", reason });
     if (rule === undefined) return review("직접 확인할 항목입니다. 체크 표시는 자동 판정에 사용하지 않습니다.");
     if (rule === "engine") return { status: "engine", reason: "기획서에서 엔진 공용 기능으로 지정했습니다." };
-    const parsed = /^([a-z][a-z0-9_.]{0,127})\s*=\s*(.{1,512})$/.exec(rule);
+    const parsed = /^([a-z][a-zA-Z0-9_.]{0,127})\s*=\s*(.{1,512})$/.exec(rule);
     if (!parsed) return review("대조 조건 형식을 확인하세요.");
     const [, key, literal] = parsed;
     let expected: unknown;
@@ -19,6 +19,7 @@ function evaluate(evidence: Evidence, rule?: string): Check {
     catch { return review("기대값은 JSON 숫자, 문자열 또는 true와 false로 적어 주세요."); }
 
     if (["entity", "effect", "module", "asset"].includes(key)) {
+        if (key === "effect" && evidence.gameLabels) return review("게임 코드의 효과는 실행 화면에서 확인하세요.");
         if (typeof expected !== "string" || !expected.trim() || expected.length > 256)
             return review("이름이나 식별자를 큰따옴표로 감싸 주세요.");
         if (key === "entity" && !evidence.sceneHash) return review("저장된 장면이 없습니다.");
