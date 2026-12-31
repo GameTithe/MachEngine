@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
+    realpathSync, truncateSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -135,7 +136,42 @@ test("a native game accepts typed CLI and MCP drafts, rejects invalid edits and 
     assert(binding);
     const entity = binding.entity;
     const mesh = (snapshot:typeof start) => snapshot.scene.entities.find((e:{id:string}) => e.id === entity).components;
-    await action({op:"select",entity});
+    const selected = await action({op:"select",entity});
+    const originalMesh = mesh(selected).mesh_renderer;
+    const replacement = selected.assets.find((a:{asset_id:string,stale:boolean}) =>
+        a.stale === false && a.asset_id !== originalMesh.asset_id);
+    if (replacement) {
+        const swap = {op:"scene",entity,field:"asset_id",value:replacement.asset_id};
+        for (const value of ["builtin.cube",replacement.source])
+            await cli("action",{...guard(selected),command:{...swap,value}},"E_ARGUMENT");
+        await cli("action",{...guard(selected),command:{...swap,value:randomUUID()}},"E_ASSET_STALE");
+        const swapped = await action(swap);
+        assert.deepEqual(mesh(swapped).mesh_renderer,{...originalMesh,asset_id:replacement.asset_id});
+        const restored = await action({op:"undo"});
+        assert.deepEqual(mesh(restored),mesh(selected));
+
+        // The file can change after the client observed a ready asset. The editor must recheck the project.
+        const copy = realpathSync(resolve(project,replacement.source));
+        assert(copy.startsWith(realpathSync(join(project,"assets"))+sep));
+        const size = lstatSync(copy).size;
+        try {
+            appendFileSync(copy,"\n");
+            const {rows} = await app("mcp.ts",id,[],init("2025-11-25")+tool(2,"studio_state")
+                + tool(3,"studio_action",{...guard(restored),command:swap}));
+            assert.equal(JSON.parse(rows[2].result.content[0].text).code,"E_ASSET_STALE");
+        } finally {
+            truncateSync(copy,size);
+        }
+        const unchanged = await cli("state");
+        assert.deepEqual(mesh(unchanged),mesh(selected));
+        assert(!unchanged.dirty);
+        const {rows} = await app("mcp.ts",id,[],init("2025-11-25")+tool(2,"studio_state")
+            + tool(3,"studio_action",{...guard(unchanged),command:swap}));
+        assert.equal(rows[2].result.structuredContent?.status,"succeeded");
+        assert.deepEqual(mesh(await cli("state")),mesh(swapped));
+        assert.deepEqual(mesh(await action({op:"undo"})),mesh(selected));
+        t.diagnostic("Reverted CLI and MCP model swaps and rejected stale, missing, path and built-in values");
+    }
     const originalPosition = mesh(start).transform.translation;
     const position = [...originalPosition];
     position[0] += .25;

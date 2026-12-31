@@ -264,6 +264,7 @@ const gameSetting = (value: Field) => shape({
 });
 const gameNumber = range(-1e9, 1e9);
 const gameCode: Field = { schema: { type:"string", minLength:1, maxLength:8192 }, accepts:gameSource };
+const replaceMesh = shape({ field:literals("asset_id"), op:scene, entity, value:entity });
 const localExport = shape({ ...guards, command:shape({ op:literals("export_game") }) });
 export const composeSchema = shape({ ...guards, command: compose }).schema;
 export const jobSchema = shape({ id: entity }).schema;
@@ -273,7 +274,7 @@ export function checkedJob(value: RecordValue): string {
     return value.id as string;
 }
 const action = shape({
-    ...guards, command: oneOf(...commands, gameSetting(oneOf(gameNumber, flag, gameCode)),
+    ...guards, command: oneOf(...commands, replaceMesh, gameSetting(oneOf(gameNumber, flag, gameCode)),
         ...assetActions, camera(true), compose, shape({ op: literals("cancel_job"), id: entity }),
         shape({ op: script, expected_sha256: digest, source }),
         shape({ ...gameplay, expected_sha256: digest }),
@@ -311,7 +312,7 @@ export function guard(state: RecordValue): Guard {
 const replies = [shape({ op: literals("answer"), text: text(512) }), shape({ op: literals("reject") })];
 const choices = [...commands, camera(false), shape({ op: profile, damage: nullable(damage), preset: nullable(preset) }),
     ...replies];
-const gameProposal = shape({ command: oneOf(...editorCommands, camera(false),
+const gameProposal = shape({ command: oneOf(...editorCommands, camera(false), replaceMesh,
     gameSetting(oneOf(gameNumber, flag, colorHex)), ...replies) });
 const nativeEdits = new Set(["game_setting","scene","prefab","asset_reimport","save","play","undo","redo","refresh"]);
 const proposal = shape({ command: oneOf(...choices) });
@@ -406,6 +407,15 @@ export function checkedProposal(value: unknown, state: RecordValue, allowScript 
     const entities = object(state.scene) ? state.scene.entities : null;
     if (ids.some(id => id && (!Array.isArray(entities) || !entities.some(item => object(item) && item.id === id)))) {
         throw new AgentError("E_SELECTION", "Unknown scene entity");
+    }
+    if (command.op === "scene" && command.field === "asset_id") {
+        const target = Array.isArray(entities) && entities.find(item => object(item) && item.id === command.entity);
+        const mesh = object(target) && object(target.components) && target.components.mesh_renderer;
+        if (!object(mesh) || !entity.accepts(mesh.asset_id))
+            throw new AgentError("E_UNSUPPORTED", "교체할 모델이 있는 오브젝트를 선택하세요.");
+        if (!Array.isArray(state.assets) || !state.assets.some(item =>
+            object(item) && item.asset_id === command.value && item.stale === false))
+            throw new AgentError("E_UNSUPPORTED", "이 프로젝트에 등록된 최신 모델을 선택하세요.");
     }
     return command;
 }

@@ -19,7 +19,9 @@ const descriptions = [
     "For native_game use game_setting with a declared key and typed value in range, choice index starting at 0, " +
     "color as an RGB integer or boolean as true/false. For explicit Luau edits only, send the complete text " +
     "(1 to 8192 UTF-8 bytes). This stages one field in the stopped editor. Save checks scripts separately. " +
-    "Use ordinary scene commands for objects. Native projects have their own rules, equipment and saves. " +
+    "To replace a native object's existing non-built-in mesh, use scene field asset_id, entity UUID and " +
+    "value set to a registered asset UUID with stale=false. Replacement can lose original animation. " +
+    "Native projects have their own rules, equipment and saves. " +
     "Avoid profile, compose, gameplay, script and quick saves. Never grant trust or export via MCP. " +
     "Only start generation or visual review with user approval to send the requested art to ChatGPT. " +
     "Confirm destructive edits with the user. For accepted jobs, read studio_state for completion. Never retry blindly.",

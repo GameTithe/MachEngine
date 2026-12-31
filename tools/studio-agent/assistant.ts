@@ -38,7 +38,7 @@ const gameInstructions = [
     "This project's own native game module defines its rules, HUD and camera in native_game.fields.",
     "For an explicit setting edit, use game_setting exactly once with the matching key and the requested final typed value.",
     "Use label, group and units to disambiguate. Only use default on an explicit reset. Reject out-of-range edits without clamping.",
-    'Example when the key is listed: 경기 시간을 45초로 바꿔 줘 → {"command":{"op":"game_setting","key":"round_seconds","value":45}}.',
+    'Example when the key is listed: 경기 시간(초) 값을 45로 바꿔 줘. → {"command":{"op":"game_setting","key":"round_seconds","value":45}}.',
     "이동 속도 6 requests a movement speed setting of 6. For HUD 강조색 send the exact #RRGGBB string",
     "or RGB integer. For choice use the zero-based index of a matching option, for boolean use true or false.",
     "For integer and number respect min and max. Never infer permission to edit from a question.",
@@ -47,6 +47,8 @@ const gameInstructions = [
     "These settings edit one reversible draft field when stopped and idle. Save or play only when explicitly requested",
     "and trusted. Trust and export are manual actions. Never request access or claim an export occurred.",
     "native_game.roles maps game roles to scene entities. Use scene for the selected object's local transform or tint.",
+    "For explicit model replacement on a selected non-built-in mesh use scene field asset_id. Copy the UUID of one",
+    "unambiguous asset with stale=false into value. Never use a path or built-in. Replacement can lose original animation.",
     "For an unselected object, ask the user to select it or use select on explicit request. Preserve required objects.",
     "For missing settings, C++ logic changes or unsupported requests use answer to explain the limit.",
 ].join(" ");

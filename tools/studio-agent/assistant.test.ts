@@ -136,6 +136,7 @@ const setting = (key:string, value:unknown) => ({ op:"game_setting", key, value 
 test("native turns use the game's field definitions, role bindings and selection, even for movement and weapons", async () => {
     for (const [prompt, command] of [
         ["경기 시간 45초로 바꿔줘",setting("round_seconds",45)],
+        ["경기 시간(초) 값을 45로 바꿔 줘.",setting("round_seconds",45)],
         ["이동 속도 6",setting("move_speed",6)],
         ["시작 무기를 대검으로 변경",setting("start_weapon",1)],
         ["조작 안내 숨겨 줘",setting("show_controls",false)],
@@ -147,6 +148,7 @@ test("native turns use the game's field definitions, role bindings and selection
         assert(result.ok);
         assert.deepEqual(run.schema(),gameProposalSchema);
         assert.match(String(run.input()?.instructions),/game_setting/);
+        assert.equal(run.input()?.task,prompt);
         assert.doesNotMatch(JSON.stringify(run.input()),/private-|original_key|gameplay_update/);
         const {native_game:game} = run.input()?.context as {native_game:{fields:unknown[],roles:unknown,positive_x_right:boolean}};
         assert.equal(game.positive_x_right,true);
@@ -156,6 +158,26 @@ test("native turns use the game's field definitions, role bindings and selection
         const expected = command.value === "#32D4AB" ? setting("hud_color",0x32d4ab) : command;
         assert.deepEqual(run.requests,[{op:"state"},{op:"action",...guard(native),command:expected}]);
     }
+});
+
+test("native model replacement requires the selected mesh and a fresh project asset UUID", async () => {
+    const original = "00000000-0000-0000-0000-000000000111";
+    const asset_id = "00000000-0000-0000-0000-000000000112";
+    const project = {
+        ...native, assets:[{asset_id,source:"assets/pillar.glb",stale:false}],
+        scene:{entities:[{id:entity,components:{mesh_renderer:{asset_id:original}}}]},
+    };
+    const command = {op:"scene",field:"asset_id",entity,value:asset_id};
+    const run = session({command},project);
+    const response = await ask(run.studio,{...run.options,prompt:"선택한 모델을 pillar.glb로 교체해 줘."});
+    assert(response.ok);
+    assert.deepEqual(run.requests,[{op:"state"},{op:"action",...guard(project),command}]);
+    assert.match(JSON.stringify(run.input()?.context),/pillar\.glb/);
+    for (const patch of [{assets:[]}, {assets:[{asset_id,stale:true}]}, {assets:[{asset_id}]},
+        {scene:{entities:[{id:entity,components:{mesh_renderer:{asset_id:"builtin.cube"}}}]}}])
+        assert.throws(() => checkedProposal({command},{...project,...patch}),{code:"E_UNSUPPORTED"});
+    assert.throws(() => checkedProposal({command},{...project,selected:null}),{code:"E_SELECTION"});
+    assert.throws(() => checkedProposal({command},state),{code:"E_PROTOCOL"});
 });
 
 test("native proposals only edit declared, in-range values while stopped and preserve the trust boundary", async () => {

@@ -58,6 +58,8 @@ $state.settings.project_sections.'studio.game'.data.fields
 
 게임을 멈춘 상태에서 한 번에 한 항목을 수정한다. `undo`와 `redo`도 새로 조회한 revision과 context를 사용한다. 정수와 실수는 각 필드의 최솟값과 최댓값을 포함한다. 선택 항목은 0부터 시작하는 번호, 스위치는 불리언, 색은 RGB 정수다. 자연어 요청에서는 “HUD 강조색을 #32D4AB로 바꿔 줘”처럼 색을 지정할 수 있다. 오브젝트 위치와 색은 선택한 뒤 `scene` 명령으로 편집한다.
 
+배치한 모델을 교체할 때는 `scene` 명령의 `field`를 `asset_id`로 지정하고 `entity`에 오브젝트 UUID, `value`에 `state.assets`에서 `stale=false`인 모델의 UUID를 넣는다. 내장 도형과 파일 경로는 사용할 수 없다. 교체한 모델은 원래 캐릭터의 관절 애니메이션을 공유하지 않을 수 있다.
+
 네이티브 게임의 `ask`에는 게임 코드 본문을 보내지 않는다. `luau` 필드는 편집기나 직접 호출한 CLI·MCP `game_setting`에서 전체 소스(UTF-8 1~8,192바이트, NUL 제외)로 수정한다. 초안 반영과 저장 시 검증을 구분한다. 신뢰 권한은 사용자가 편집기에서 허용한다. 내보내기는 허용한 게임의 변경 사항을 저장한 뒤 편집기나 로컬 CLI `action`에서 `{"op":"export_game"}`을 명시한다. `ask`와 MCP는 신뢰 승인과 내보내기를 지원하지 않는다.
 
 ## AI 에셋 스튜디오
