@@ -156,6 +156,8 @@ if(WIN32)
 
     add_executable(maha apps/cli/main.cpp)
     target_link_libraries(maha PRIVATE maha_commands)
+    # The CLI reads the compiled-in catalog path as UTF-8, just like Studio.
+    target_compile_options(maha PRIVATE "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
     target_compile_definitions(maha PRIVATE "MAHA_SOURCE_ROOT=\"${CMAKE_CURRENT_SOURCE_DIR}\"")
 
     add_executable(maha_foundation_player apps/player/foundation_main.cpp)
