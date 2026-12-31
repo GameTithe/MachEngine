@@ -182,11 +182,15 @@ test("DX12 evidence expires when the current inspection cannot prove a successfu
     assert.equal((await f.call({op:"open"})).writes,0);
 });
 
+function gitIn(cwd:string) {
+    return (...args:string[]) => execFileSync("git",["-c","core.hooksPath=/dev/null","-c","core.autocrlf=false",
+        "-c","user.name=Fixture","-c","user.email=test@example.invalid",...args],
+        {cwd,windowsHide:true,encoding:"utf8"}).trim();
+}
+
 test("a real Git commit of the Wiki does not cause another tracked change", async t => {
     const f = game(t);
-    const git = (...args:string[]) => execFileSync("git",["-c","core.hooksPath=/dev/null","-c","core.autocrlf=false",
-        "-c","user.name=Fixture","-c","user.email=test@example.invalid",...args],
-        {cwd:f.project,windowsHide:true,encoding:"utf8"}).trim();
+    const git = gitIn(f.project);
     git("init","-q","--initial-branch=main","--template=");
     git("switch","-q","-c","feature/전투");
     await f.attach(true,true);
@@ -207,4 +211,52 @@ test("a real Git commit of the Wiki does not cause another tracked change", asyn
     git("commit","-qm","Plan update","--no-gpg-sign");
     assert.equal((await f.call({op:"sync"})).writes,0);
     assert.equal(git("status","--porcelain"),"");
+});
+
+test("a linked game's Wiki records its own HEAD and reads packed refs without a commit loop", async t => {
+    const f = game(t);
+    const main = gitIn(f.project);
+    main("-c","init.defaultRefFormat=files","init","-q","--initial-branch=main","--template=");
+    main("add",".");
+    main("commit","-qm","Base game","--no-gpg-sign");
+    const project = join(f.root,"게임 작업");
+    const branch = "feature/전투";
+    main("worktree","add","-q","-b",branch,project);
+    const git = gitIn(project);
+    git("commit","-qm","Linked game","--allow-empty","--no-gpg-sign");
+    const first = git("rev-parse","HEAD");
+    assert.notEqual(first,main("rev-parse","HEAD"));
+    const call = (action:RecordValue) => handleWiki({project,id:f.id,trigger:f.trigger,action});
+    const history = async () => (await call({op:"request",query:{op:"history"}})).entries as string[];
+    const overview = () => readFileSync(join(project,"Wiki","MachStudio","프로젝트 지도.md"),"utf8");
+    const attached = await call({op:"attach",automatic:true,share:true,directory:""});
+    assert.equal(attached.git,first);
+    assert(overview().includes("게임 Git " + first.slice(0,12)));
+    const initial = await history();
+    assert.equal(initial.length,1);
+    assert(initial[0].includes("Git " + first.slice(0,12)));
+
+    git("add","Wiki");
+    git("commit","-qm","Record Wiki","--no-gpg-sign");
+    git("pack-refs","--all","--prune");
+    const head = git("rev-parse","HEAD");
+    assert.notEqual(first,head);
+    assert(!existsSync(join(f.project,".git","refs","heads",branch)));
+    assert(readFileSync(join(f.project,".git","packed-refs"),"utf8").includes(head + " refs/heads/" + branch));
+    const status = await call({op:"sync"});
+    assert.equal(status.git,head);
+    assert.equal(status.writes,0);
+    assert.deepEqual(await history(),initial);
+    assert(overview().includes("게임 Git " + first.slice(0,12)));
+    assert.equal(git("status","--porcelain"),"");
+
+    writeFileSync(join(project,"Wiki","01 기획서","게임 기획.md"),"- [ ] 공격력 10\n");
+    assert(Number((await call({op:"sync"})).writes)>0);
+    const updated = await history();
+    assert.equal(updated.length,2);
+    assert(updated[0].includes("Git " + head.slice(0,12)));
+    assert(overview().includes("게임 Git " + head.slice(0,12)));
+    assert.equal(updated[1],initial[0]);
+    assert.equal((await call({op:"sync"})).writes,0);
+    assert.equal(git("rev-parse","HEAD"),head);
 });

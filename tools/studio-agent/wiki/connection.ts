@@ -4,7 +4,7 @@ import {
     renameSync, unlinkSync, writeFileSync, type Stats,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { AgentError, object } from "../../agent/protocol.ts";
 
 export type Binding = {
@@ -142,22 +142,61 @@ export async function locked<T>(store: string, work: () => Promise<T>): Promise<
     }
 }
 
+function gitText(dir: string, file: string, cap = 512) {
+    return readSmall(join(dir, file), cap)?.toString("utf8").trimEnd();
+}
+
+function gitTarget(base: string, path: string | undefined) {
+    if (!path || /[\x00-\x1f]/.test(path) || /^[\\/]{2}/.test(path)) return undefined;
+    if (process.platform === "win32" && /:/.test(path.replace(/^[a-z]:[\\/]/i, ""))) return undefined;
+    return resolve(base, path);
+}
+
+function linkedHead(project: string, marker: string) {
+    const pointer = gitText(project, ".git", 8192);
+    if (!pointer?.startsWith("gitdir: ")) return undefined;
+    const admin = gitTarget(project, pointer.slice(8));
+    if (!admin || basename(dirname(admin)) !== "worktrees") return undefined;
+    const common = dirname(dirname(admin));
+    if (basename(common) !== ".git") return undefined;
+    // An untrusted project cannot redirect the reader through a junction or a different checkout.
+    let dir = parse(admin).root;
+    for (const part of admin.slice(dir.length).split(sep)) {
+        dir = join(dir, part);
+        if (!inspect(dir)?.isDirectory()) return undefined;
+    }
+    const owner = gitTarget(admin, gitText(admin, "gitdir", 8192));
+    const shared = gitTarget(admin, gitText(admin, "commondir", 8192));
+    if (!owner || key(owner) !== key(marker) || !shared || key(shared) !== key(common)) return undefined;
+    return readHead(admin, common);
+}
+
 // Never invoke hooks, a credential helper, or a project-specified Git executable.
 export function gitHead(project: string): string | undefined {
-    const git = join(project, ".git");
-    if (!inspect(git)?.isDirectory()) return undefined;
-    const read = (name: string, cap = 512) => readSmall(join(git, name), cap)?.toString("utf8").trim();
-    let head = read("HEAD");
+    const marker = join(project, ".git");
+    const info = inspect(marker);
+    if (info?.isDirectory()) return readHead(marker, marker);
+    if (!info?.isFile()) return undefined;
+    try {
+        return linkedHead(project, marker);
+    } catch {
+        // A stale or inaccessible worktree registration must not block saving the Wiki.
+        return undefined;
+    }
+}
+
+function readHead(admin: string, common: string) {
+    let head = gitText(admin, "HEAD");
     if (head?.startsWith("ref: ")) {
         const ref = head.slice(5);
         if (!/^refs\/heads\/[\p{L}\p{N}\p{M}_.\-/]+$/u.test(ref) ||
             ref.split("/").some(p => !p || p.startsWith(".") || p.endsWith(".") || p.includes(".."))) return undefined;
-        let parent = git;
+        let parent = common;
         for (const part of ref.split("/").slice(0, -1)) {
             parent = join(parent, part);
             if (inspect(parent) && !inspect(parent)?.isDirectory()) return undefined;
         }
-        head = read(ref) ?? read("packed-refs", 1024 * 1024)?.split(/\r?\n/)
+        head = gitText(common, ref) ?? gitText(common, "packed-refs", 1024 * 1024)?.split(/\r?\n/)
             .find(line => line.endsWith(" " + ref))?.split(" ")[0];
     }
     return head && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head) ? head : undefined;

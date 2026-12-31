@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
     renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
+import { gitHead } from "./wiki/connection.ts";
 import { managedDir, openVault } from "./wiki/vault.ts";
 
 const scope = { code: "E_WIKI_SCOPE" };
@@ -28,6 +29,37 @@ function fixture(t: TestContext) {
     folder(vault, ".obsidian");
     return { tmp, vault, root: folder(vault, "Projects", "달의 기사"), project: randomUUID() };
 }
+
+test("linked HEAD requires reciprocal local pointers and rejects unrelated or redirected metadata", t => {
+    const { tmp, root } = fixture(t);
+    const marker = join(root, ".git");
+    const repo = folder(tmp, "기준 게임");
+    const common = folder(repo, ".git");
+    const admin = folder(common, "worktrees", "편집");
+    const head = "a".repeat(40);
+    const pointTo = (path: string) => writeFileSync(marker, "gitdir: " + relative(root, path) + "\n");
+    pointTo(admin);
+    writeFileSync(join(admin, "HEAD"), head + "\n");
+    writeFileSync(join(admin, "commondir"), "../..\n");
+    writeFileSync(join(admin, "gitdir"), join(tmp, ".git"));
+    assert.equal(gitHead(root), undefined);
+    writeFileSync(join(admin, "gitdir"), relative(admin, marker) + "\n");
+    assert.equal(gitHead(root), head);
+    writeFileSync(join(admin, "commondir"), tmp);
+    assert.equal(gitHead(root), undefined);
+    writeFileSync(join(admin, "commondir"), "../..");
+    writeFileSync(join(admin, "gitdir"), marker);
+    const alias = join(tmp, "alias");
+    symlinkSync(repo, alias, "junction");
+    pointTo(join(alias, ".git", "worktrees", "편집"));
+    assert.equal(gitHead(root), undefined);
+    pointTo(admin);
+    writeFileSync(join(admin, "HEAD"), "ref: refs/heads/../../outside");
+    writeFileSync(join(common, "outside"), head);
+    assert.equal(gitHead(root), undefined);
+    writeFileSync(marker, "gitdir: " + "x".repeat(8193));
+    assert.equal(gitHead(root), undefined);
+});
 
 test("a new game's editable design is seeded once and linked to its generated map", async t => {
     const { root, project } = fixture(t);
