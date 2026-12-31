@@ -1,5 +1,6 @@
 #include "apps/player/frame_timing.hpp"
 #include "apps/player/render_motion.hpp"
+#include "apps/player/frame_pacer.hpp"
 
 #include <cmath>
 #include <iostream>
@@ -25,6 +26,14 @@ try {
     check(FrameRate::parse(L"").fps == 60 && FrameRate::parse(L"invalid").fps == 60 &&
           !FrameRate::parse(L"60").interpolate(), "Default playback should present the latest tick");
     check(FrameRate::parse(L"0").interval() == 0ns && FrameRate::parse(L"0").interpolate(), "Uncapped cadence");
+    runtime::FramePacer uncapped(FrameRate{0});
+    uncapped.wait();
+    const auto before_wait = std::chrono::steady_clock::now();
+    runtime::FramePacer realtime(FrameRate{60});
+    realtime.wait();
+    realtime.wait();
+    check(std::chrono::steady_clock::now() - before_wait >= FrameRate{60}.interval(),
+          "The second frame must wait for the first real-time deadline");
     for (auto rate : {FrameRate{}, FrameRate::parse(L"144")}) {
         kernel::FixedClock clock;
         for (unsigned i = 0; i < rate.fps; ++i) clock.advance(rate.interval()).value();
