@@ -197,8 +197,17 @@ void Draft::place_asset(const Json& value, const Json& assets)
 
 void Draft::change(const fs::path& root, const modules::Catalog& catalog, const Json& command)
 {
+    if (command.at("op") == "game_setting") {
+        const auto key = command.at("key").get<std::string>();
+        commands::edit_game_value(project, key, command.at("value"));
+        label = "게임 설정  /  " + key;
+        return;
+    }
+    const auto* game = commands::native_game(project);
     if (command.at("op") == "project_section") {
         const auto id = command.at("module").get<std::string>();
+        if (id == "studio.game")
+            throw ValidationError("E_GAME_DATA", id, "게임 설정은 game_setting으로 변경하세요.");
         project_sections().set(project.at("settings"), id, command.at("data"));
         label = "프로젝트 데이터 변경  /  " + id;
         return;
@@ -245,6 +254,7 @@ void Draft::change(const fs::path& root, const modules::Catalog& catalog, const 
         return;
     }
     if (command.at("op") == "profile") {
+        if (game) throw ValidationError("E_GAME_PROFILE", "", "게임 모듈의 프로젝트 설정을 사용하세요.");
         if (command.contains("preset")) {
             const auto preset = command.at("preset").get<std::string>();
             const auto plan = modules::read_document(preset_file(preset), modules::DocumentKind::preset);
@@ -266,11 +276,13 @@ void Draft::change(const fs::path& root, const modules::Catalog& catalog, const 
         const auto action = command.at("action").get<std::string>();
         selected = commands::edit_prefab(root, scene, project.at("settings"),
             command.at("entity").get<std::string>(), action, command.value("value", Json(nullptr)));
+        if (const auto* data = commands::native_game(project)) commands::validate_game_roles(*data, scene);
         label = "프리팹  /  " + action;
         return;
     }
     const auto field = command.at("field").get<std::string>();
     if (field == "loadout") {
+        if (game) throw ValidationError("E_GAME_PROFILE", "", "게임 오브젝트의 메시를 편집하세요.");
         const auto id = command.at("entity").get<std::string>();
         set_loadout(root, scene, project.at("settings"), id, command.at("value"));
         selected = id;
@@ -282,6 +294,15 @@ void Draft::change(const fs::path& root, const modules::Catalog& catalog, const 
     const auto id = field == "create" ? kernel::Uuid::generate().str() : command.at("entity").get<std::string>();
     const Json value = field == "duplicate" ? Json(kernel::Uuid::generate().str()) : command.at("value");
     const auto* before = find_entity(scene, id);
+    if (field == "asset_id") {
+        if (!game || !before || !before->at("components").contains("mesh_renderer") || !value.is_string() ||
+            before->at("components").at("mesh_renderer").at("asset_id").get_ref<const std::string&>().starts_with("builtin."))
+            throw ValidationError("E_GAME_DATA", "asset_id", "게임에 배치한 모델만 교체할 수 있습니다.");
+        const auto registry = commands::list_assets(root);
+        if (std::ranges::none_of(registry.at("assets"), [&](const Json& row) {
+                return row.at("asset_id") == value && !row.value("stale", true);
+            })) throw ValidationError("E_ASSET_STALE", "asset_id", "사용할 수 있는 등록 모델을 선택하세요.");
+    }
     const auto original_name = before ? entity_name(*before) : "";
     if (field == "create") {
         scene = commands::edit_scene(root, scene, project.at("settings"), id, field, value);
@@ -296,6 +317,7 @@ void Draft::change(const fs::path& root, const modules::Catalog& catalog, const 
         }
         selected = commands::edit_prefab(root, scene, settings, id, field, value);
     }
+    if (const auto* data = commands::native_game(project)) commands::validate_game_roles(*data, scene);
     label = (original_name.empty() ? entity_name(*find_entity(scene, id)) : original_name) + "  /  " + field;
 }
 
@@ -396,7 +418,7 @@ Json Document::history() const
 }
 
 Document Document::publish(const modules::Catalog& catalog, std::string_view action, const std::string& request_id,
-                           const StagePlayer& stage, const commands::BuildProgress& progress, bool software_dx12) const
+                           const StagePlayer& stage, const commands::BuildProgress& progress, commands::NativeAccess access) const
 {
     const auto fresh = commands::snapshot_project(root);
     if (fresh.revision != base.revision || fresh.document != base.document)
@@ -411,14 +433,25 @@ Document Document::publish(const modules::Catalog& catalog, std::string_view act
             throw ValidationError("E_STALE_REVISION", "", "Project changed before applying this operation");
         commands::apply_change(root, plan, request_id, catalog, nullptr,
             [&](const Json& candidate, const Json& lock, std::uint64_t revision) {
-                auto verified = commands::prepare_action_change(root, catalog, candidate, lock, revision,
-                                                                 software_dx12, commands::PlayerTarget::studio, progress);
+                auto verified = commands::native_game(candidate)
+                    ? commands::prepare_game(root, candidate, lock, revision, access, progress)
+                    : commands::prepare_action_change(root, catalog, candidate, lock, revision,
+                                                       access.software_dx12, commands::PlayerTarget::studio, progress);
                 if (stage) stage(candidate, lock, verified.build);
                 if (progress) progress(commands::BuildStep::publish);
                 return verified;
             });
     } else if (action == "build" || action == "play") {
-        commands::build_player(root, catalog, "development", commands::PlayerTarget::studio, progress);
+        if (commands::native_game(fresh.document)) {
+            const auto lock = modules::resolve(catalog, fresh.document);
+            if (action == "build" || commands::inspect_build(root, fresh, lock, {}).build.is_null()) {
+                const auto prepared = commands::prepare_game(root, fresh.document, lock, fresh.revision, access, progress);
+                if (progress) progress(commands::BuildStep::publish);
+                commands::publish_build_receipt(root, catalog, modules::sha256(lock.dump()), prepared.build);
+            }
+        } else {
+            commands::build_player(root, catalog, "development", commands::PlayerTarget::studio, progress);
+        }
     }
     return load(root, catalog, current.selected);
 }

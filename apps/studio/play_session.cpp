@@ -109,6 +109,7 @@ bool same_state(const detail::Checkpoint& source, const detail::Checkpoint& cand
 struct PlaySession::Project {
     std::filesystem::path root;
     modules::Catalog catalog;
+    commands::NativeAccess access;
 
     Json run(const commands::StudioRun& studio, Binding& identity) const
     {
@@ -121,7 +122,10 @@ struct PlaySession::Project {
         const auto receipt = Json::parse(file);
         // The running Player must not block atomic replacement of the next build receipt on Windows.
         file.close();
-        identity.store(save_identity(active.document, modules::resolve(catalog, active.document), receipt, studio.revision));
+        const auto lock = modules::resolve(catalog, active.document);
+        if (commands::native_game(active.document))
+            return commands::play_game(root, active, lock, receipt, studio, access);
+        identity.store(save_identity(active.document, lock, receipt, studio.revision));
         return commands::run_player(root, catalog, {.studio = &studio});
     }
 };
@@ -215,7 +219,7 @@ PlaySession::PlaySession(save::Slot slot) : slot_(std::move(slot)) {}
 PlaySession::~PlaySession() { stop(); }
 
 void PlaySession::start(void* parent, const std::filesystem::path& project, const modules::Catalog& catalog,
-                        std::uint64_t revision)
+                        std::uint64_t revision, commands::NativeAccess access)
 {
     if (active() || reloading() || persisting()) throw std::logic_error("Play session is already active");
     const auto window = static_cast<HWND>(parent);
@@ -225,7 +229,7 @@ void PlaySession::start(void* parent, const std::filesystem::path& project, cons
     }
     reload_.reset();
     persistence_.reset();
-    project_ = std::make_shared<Project>(project, catalog);
+    project_ = std::make_shared<Project>(project, catalog, access);
     session_ = std::make_unique<Session>(window, revision, [source = project_](const commands::StudioRun& studio, Binding& identity) {
         return source->run(studio, identity);
     }, detail::View{.focus = 1});

@@ -675,6 +675,7 @@ std::string Editor::project_name_error(const std::string& name) const
 
 void Editor::modules_panel()
 {
+    if (const auto* game = native_game()) return native_settings(*game);
     const auto s = theme_.scale;
     const auto& saved = document_.saved;
     const auto& labels = saved.at("labels");

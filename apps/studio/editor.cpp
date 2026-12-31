@@ -61,6 +61,8 @@ std::string describe(const std::exception& e)
         return "저장 기록을 확인할 수 없습니다. .maha를 포함한 폴더 전체를 보존하고 복구 기록을 확인하세요.";
     if (code == "E_FILE_WRITE")
         return "파일을 저장하지 못했습니다. 경로 길이, 쓰기 권한과 다른 프로그램의 파일 사용 여부를 확인하세요.";
+    if (code == "E_PROCESS")
+        return "외부 도구 실행에 실패했습니다. 프로젝트의 .maha/runtime 폴더에서 최근 빌드 로그를 확인하세요.";
     if (dynamic_cast<const Json::exception*>(&e)) return "명령이나 프로젝트 데이터의 형식이 올바르지 않습니다.";
     if (dynamic_cast<const fs::filesystem_error*>(&e)) return "프로젝트 파일에 접근할 수 없습니다.";
     std::string message(e.what());
@@ -100,6 +102,8 @@ Json command_list()
         {"create_project", "Create in this workspace with name, action preset, windows-x64 target, fields and request_id UUID. Optional git and wiki booleans. Wiki uses a project-local directory with sharing off."},
         {"open_project", "Open an absolute project folder or project.maha.json path on a clean stopped editor"},
         {"project_section", "Replace a registered project section with module and data object"},
+        {"game_setting", "Edit one declared native game setting by key and typed value. See settings.project_sections['studio.game'].data.fields"},
+        {"export_game", "Export the clean, trusted native project to a standalone Windows folder and ZIP. Query job for paths"},
         {"cancel_job", "Cancel by id before publishing a project or switching Game sessions"},
         {"profile", "Set preset or fields from parameters. Legacy damage and movement_speed are accepted"},
         {"tool", "Choose select, move, rotate or scale"}, {"panel", "Set panel by id and visible boolean"},
@@ -136,6 +140,9 @@ void validate_shape(const Json& command)
         exact({"path"});
         const auto& path = command.at("path").get_ref<const std::string&>();
         require(path.find('\0') == std::string::npos && fs::u8path(path).is_absolute());
+    } else if (op == "game_setting") {
+        exact({"key","value"});
+        require(command.at("key").is_string());
     } else if (op == "project_section") {
         exact({"module","data"});
         require(command.at("module").is_string() && command.at("data").is_object());
@@ -189,7 +196,7 @@ void validate_shape(const Json& command)
     } else if (op == "scene") {
         const auto field = command.at("field").get<std::string>();
         require(field == "create" || field == "create_asset" || field == "loadout" || field == "duplicate" || field == "parent" || field == "translation" ||
-                field == "rotation" || field == "scale" || field == "name" || field == "delete" || field == "color");
+                field == "rotation" || field == "scale" || field == "name" || field == "delete" || field == "color" || field == "asset_id");
         if (field == "create" || field == "create_asset") exact({"field", "value"});
         else if (field == "duplicate") exact({"field", "entity"});
         else exact({"entity", "field", "value"});
@@ -304,6 +311,18 @@ Editor::Editor(void* window, fs::path workspace, fs::path project, std::string p
     }
 }
 
+void Editor::configure_native_session(bool hidden, bool trusted)
+{
+    hidden_ = hidden;
+    trust_native_ = trusted && !document_.root.empty() && native_game();
+}
+
+commands::NativeAccess Editor::native_access() const
+{
+    const auto stats = renderer_.stats();
+    return {trust_native_, hidden_, stats.software_adapter, stats.debug_layer};
+}
+
 Editor::~Editor()
 {
     ask_stop_.request_stop();
@@ -401,6 +420,8 @@ void Editor::install(Document next)
     const bool dirty = next.dirty();
     load_view(next, next.current);
     if (document_.root != next.root || document_.saved.at("project_id") != next.saved.at("project_id")) {
+        trust_native_ = open_trust_ = false;
+        native_pending_ = last_export_ = nullptr;
         asset_client_.reset(next.root, next.saved.at("project_id").get<std::string>());
         asset_ui_.reset();
         advanced_assets_ = sync_assets_ = false;
@@ -425,6 +446,9 @@ void Editor::install(Document next)
         asset_client_.invalidate();
     }
     document_ = std::move(next);
+    native_script_key_.clear();
+    panel("script").title = native_game() ? "게임 코드###script" : "Luau###script";
+    panel("script").label = native_game() ? "게임 코드" : "Luau";
     asset_client_.reconcile(document_.saved.at("assets"));
     asset_options_ = nullptr;
     dirty_ = dirty;
@@ -482,8 +506,12 @@ void Editor::start_work(std::string op, const fs::path& path, const std::string&
     }
     if (op == "create") pending_creation_ = options ? *options : WikiOptions{};
     work_ = std::async(std::launch::async, [this, op, path, preset, id, initialize_git = pending_creation_.git, arguments = std::move(arguments),
-        gate = gate_, control, doc = std::move(doc), software = renderer_.stats().software_adapter]() mutable {
+        gate = gate_, control, doc = std::move(doc), access = native_access()]() mutable {
         const auto progress = [&](commands::BuildStep step) { control->advance(step); };
+        if (op == "export_game") {
+            doc.saved["export"] = commands::export_game(doc.root, catalog_, doc.base, access, progress);
+            return doc;
+        }
         if (op == "compose") {
             const auto report = [&](std::string message) {
                 std::lock_guard lock(control->progress_lock);
@@ -491,7 +519,7 @@ void Editor::start_work(std::string op, const fs::path& path, const std::string&
             };
             auto summary = compose(doc, catalog_, arguments, control->stop.get_token(), report);
             report({});
-            auto published = doc.publish(catalog_, op, id, {}, progress, software);
+            auto published = doc.publish(catalog_, op, id, {}, progress, access);
             published.saved["production"] = std::move(summary);
             return published;
         }
@@ -529,7 +557,7 @@ void Editor::start_work(std::string op, const fs::path& path, const std::string&
             return updated;
         }
         if (op == "refresh") return Document::load(doc.root, catalog_, doc.current.selected);
-        return doc.publish(catalog_, op, id, {}, progress, software);
+        return doc.publish(catalog_, op, id, {}, progress, access);
     });
     work_control_ = std::move(control);
     begin_job(id, op, play_after_job_ ? "Player 빌드 및 검증 중" : "작업 중");
@@ -586,8 +614,16 @@ void Editor::poll_work()
     try {
         auto result = work_.get();
         if (gate_) play_.commit_reload();
-        install(std::move(result));
-        wiki_installed(op);
+        if (op == "export_game") {
+            last_export_ = result.saved.at("export");
+            job_["export"] = last_export_;
+            log("Windows 내보내기 완료  /  " + last_export_.at("archive").get<std::string>());
+            panel("modules").open = true;
+            focus_panel_ = "modules";
+        } else {
+            install(std::move(result));
+            wiki_installed(op);
+        }
         if (op == "compose") {
             job_["production"] = document_.saved.at("production");
             job_["verification"] = verification();
@@ -628,7 +664,7 @@ void Editor::start_play()
     auto& scene = panel("scene");
     scene.open = true;
     focus_panel_ = scene.id;
-    play_.start(window_, document_.root, catalog_, revision());
+    play_.start(window_, document_.root, catalog_, revision(), native_access());
     log("저장된 장면에서 PlayWorld 시작");
 }
 
@@ -653,6 +689,29 @@ void Editor::apply(const Json& command, bool local)
         if (!can_edit() || assistant_.valid() || send_) reject("E_BUSY", "Stop the Game or finish the current operation");
     } else if (document_.root.empty() && op != "cancel_job") {
         reject("E_PROJECT", "Create or open a project first");
+    }
+    if (native_game()) {
+        if (op == "profile" || op == "gameplay" || op == "script" || op == "compose" ||
+            op == "quick_save" || op == "quick_load")
+            reject("E_GAME_PROFILE", "이 게임은 자체 규칙과 저장 방식을 사용합니다. 프로젝트 설정을 확인하세요.");
+        if (local && script_changed_ && op == "save") {
+            script_changed_ = false;
+            try {
+                apply({{"op","game_setting"},{"key",native_script_key_},{"value",script_text_}}, true);
+            } catch (...) {
+                script_changed_ = true;
+                close_after_job_ = false;
+                throw;
+            }
+        }
+        const bool publish = op == "play" || op == "build" || op == "export_game" || (op == "save" && dirty_) ||
+            (op == "undo" && document_.past.empty()) || (op == "redo" && document_.future.empty());
+        if (publish && !trust_native_) {
+            if (!local) reject("E_GAME_TRUST", "에디터에서 이 프로젝트의 로컬 빌드와 실행을 허용하세요.");
+            native_pending_ = command;
+            open_trust_ = true;
+            return;
+        }
     }
     if (op == "asset_studio") {
         const auto action = command.at("action").get<std::string>();
@@ -772,11 +831,15 @@ void Editor::apply(const Json& command, bool local)
                 request["expected_variants"] = item->at("variants");
                 start_work(op, {}, {}, std::move(request));
             }
+        } else if (op == "export_game") {
+            if (!native_game()) reject("E_GAME_PROFILE", "이 프로젝트는 게임 모듈이 없습니다.");
+            if (dirty_) reject("E_UNSAVED", "내보내기 전에 변경 사항을 저장하세요.");
+            start_work(op);
         } else if (op == "refresh" || op == "build" || op == "play" || op == "save") {
             if (op == "refresh" && dirty_) reject("E_UNSAVED", "Save the draft before refreshing");
             if (op == "save" && !dirty_) return;
             const auto& build = document_.saved.at("build");
-            if (op == "play" && !dirty_ && !build.is_null() && build.at("configuration") == "development" &&
+            if (op == "play" && !native_game() && !dirty_ && !build.is_null() && build.at("configuration") == "development" &&
                 build.at("cmake_config") == "Release" && build.at("studio_ready") == true &&
                 assets::read_vfx_catalog(document_.root, draft().project.at("settings")).effects == document_.saved.at("vfx")) start_play();
             else start_work(op);
@@ -793,7 +856,7 @@ void Editor::apply(const Json& command, bool local)
                 next = history.back();
             } else {
                 require(op == "scene" || op == "profile" || op == "prefab" ||
-                        op == "project_section" || op == "toon_settings");
+                        op == "project_section" || op == "toon_settings" || op == "game_setting");
                 next = draft();
                 next.change(document_.root, catalog_, command);
                 if (next.same_data(draft())) {
@@ -801,7 +864,7 @@ void Editor::apply(const Json& command, bool local)
                     return;
                 }
             }
-            load_view(document_, next);
+            if (op != "game_setting") load_view(document_, next);
             reveal_ = next.selected != selected();
             document_.accept(std::move(next), op);
             dirty_ = document_.dirty();
@@ -905,6 +968,8 @@ Json Editor::state() const
     }
     return {{"registered_models",std::move(models)},{"renderer",std::move(renderer)},{"startup",false},{"project_path",utf8(document_.root)},
         {"settings",project.at("settings")},{"game_project",game_project_},{"wiki",wiki_state()},
+        {"native_game", native_game() ? Json{{"trusted",trust_native_}, {"target",native_game()->at("target")},
+                                              {"last_export",last_export_}} : Json(nullptr)},
         {"creation",creation_context(document_, allow_art_)},
         {"project", project.at("name")}, {"project_id", project.at("project_id")},
         {"preset", project.at("preset").at("id")}, {"revision", revision()}, {"edit_revision", edit_revision_},

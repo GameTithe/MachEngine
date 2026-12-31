@@ -120,6 +120,7 @@ struct Item {
     Bounds bounds;
     std::vector<Vec3> vertices;
     std::vector<std::size_t> indices;
+    std::optional<GroundLimits> ground;
 
     void append(Vec3 p)
     {
@@ -198,6 +199,18 @@ struct Scene {
         throw ValidationError("E_ENTITY", std::string(id), "Unknown viewport entity");
     }
 
+    std::optional<GroundLimits> ground_limits(std::size_t i) const
+    {
+        auto limits = items[i].ground;
+        if (limits && nodes[i].parent) {
+            const auto basis = transform({1,0,0}, world[*nodes[i].parent], 0);
+            const double scale = std::max(1e-9, std::hypot(basis.x, basis.y, basis.z));
+            limits->min_scale /= scale;
+            limits->max_scale /= scale;
+        }
+        return limits;
+    }
+
     void update_world(const std::vector<kernel::TransformNode>& edited)
     {
         auto matrices = checked(kernel::world_matrices(edited));
@@ -247,6 +260,16 @@ struct Scene {
             if (!e.at("parent").is_null()) node.parent = index(e.at("parent").get_ref<const std::string&>());
             nodes.push_back(node);
             items.push_back({e.at("id").get<std::string>(), c.contains("character_motor")});
+        }
+        if (settings.contains("project_sections") && settings.at("project_sections").contains("studio.game")) {
+            const auto& game = settings.at("project_sections").at("studio.game").at("data");
+            for (const auto& binding : game.at("roles")) {
+                if (!binding.contains("ground")) continue;
+                if (const auto i = find(binding.at("entity").get_ref<const std::string&>())) {
+                    const auto& limits = binding.at("ground");
+                    items[*i].ground = GroundLimits{limits.at("min_scale").get<double>(), limits.at("max_scale").get<double>()};
+                }
+            }
         }
         update_world(nodes);
         for (const auto& draw : authored.draws) {

@@ -18,7 +18,7 @@ Windows x64, Visual Studio C++ 데스크톱 개발 도구, CMake와 Windows SDK�
 
 **AI 어시스턴트로 게임 만들기** · 플레이를 멈추고 작업을 저장한 뒤 “흰색 로봇에 청록 수정검을 만들어 장착해 줘. 공격할 때 검을 휘두르고 좌클릭하면 청록 검격, 명중하면 금빛 불꽃을 보여 줘”라고 요청하세요. 캐릭터, 무기, 동작, 효과와 Luau를 한 변경으로 저장하고 **결과 플레이**에서 확인할 수 있습니다. [설치와 제작 예시](docs/creative.md)를 먼저 확인하세요.
 
-[AI 명령과 MCP 연결](tools/studio-agent/README.md) · [실행 상태 이전과 저장](apps/studio/PLAY_MODE.md) · [기존 웹 편집기](apps/editor/README.md)
+[C++ 게임 편집과 Windows 내보내기](docs/native-game-projects.md) · [AI 명령과 MCP 연결](tools/studio-agent/README.md) · [실행 상태 이전과 저장](apps/studio/PLAY_MODE.md) · [기존 웹 편집기](apps/editor/README.md)
 
 ### AetherFX 이펙트 제작
 

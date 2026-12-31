@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/commands/authoring.hpp"
-#include "engine/commands/launch.hpp"
+#include "engine/commands/native_game.hpp"
 #include <deque>
 #include <optional>
 
@@ -43,6 +43,6 @@ struct Document {
     Json history() const;
     Document publish(const modules::Catalog& catalog, std::string_view action, const std::string& request_id,
                      const StagePlayer& stage = {}, const commands::BuildProgress& progress = {},
-                     bool software_dx12 = false) const;
+                     commands::NativeAccess access = {}) const;
 };
 }
