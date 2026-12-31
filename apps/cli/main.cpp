@@ -294,7 +294,9 @@ Json dispatch(const Arguments& args, Json& revision, const std::string& request_
         const auto lock = resolve(catalog, active.document);
         auto prepared = prepare_game(root, active.document, lock, active.revision, access);
         publish_build_receipt(root, catalog, sha256(lock.dump()), prepared.build);
-        return {{"build",prepared.build}, {"player",prepared.player}, {"revision",active.revision}};
+        Json result{{"build",prepared.build}, {"player",prepared.player}, {"revision",active.revision}};
+        if (catalog_root.empty()) record_game_change(root, catalog, result, "cli_build");
+        return result;
     }
     if (command == L"build") {
         args.check(1, {L"--project", L"--configuration"});

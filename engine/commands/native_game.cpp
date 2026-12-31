@@ -386,12 +386,16 @@ BuildInspection inspect_game(const fs::path& root, const ProjectSnapshot& active
     if (!assets::ordinary_path(report, false) || receipt.at("report_sha256") != digest(report)) return out;
     const auto record = Json::parse(assets::read_file(report, 65536));
     if (record.value("software_adapter", true) || record.at("errors") != 0 ||
-        record.value("submitted_frames", 0) < 1 || record.at("revision") != active.revision ||
+        record.value("submitted_frames", 0) != 2 || record.value("adapter", "").empty() ||
+        record.at("revision") != active.revision ||
         record.at("project_id") != active.document.at("project_id") || record.at("content_sha256") != content.hash)
         return out;
+    // Each native build receipt has its own smoke run, even when the binary is reused.
     out.verification = {{"verified", true}, {"target", "windows-x64"}, {"revision", active.revision},
         {"project_id", active.document.at("project_id")}, {"profile", active.document.at("preset").at("id")},
         {"build_id", receipt.at("build_id")}, {"engine_build_id", receipt.at("engine_build_id")},
+        {"run_id", receipt.at("build_id")}, {"lock_sha256", receipt.at("lock_sha256")},
+        {"software_adapter", false}, {"errors", 0},
         {"adapter", record.at("adapter")}, {"submitted_frames", record.at("submitted_frames")}};
     return out;
 }
