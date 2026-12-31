@@ -12,7 +12,7 @@ type GameField = { key: string; label: string; group: string } & (
 type Game = {
     target: string; trusted: boolean; positive_x_right?: boolean;
     fields: GameField[];
-    roles: Record<string, { entity: string; required: boolean }>;
+    roles: Record<string, { entity: string; required: boolean; ground?: { min_scale:number; max_scale:number } }>;
 };
 
 function invalid(): never {
@@ -90,7 +90,15 @@ export function nativeGame(state: RecordValue): Game | undefined {
         if (!roleName.test(name) || !object(item) || typeof item.entity !== "string" ||
             !uuid.test(item.entity) || entities.has(item.entity) || typeof item.required !== "boolean") invalid();
         entities.add(item.entity);
-        return [name, { entity:item.entity, required:item.required }] as const;
+        const role: Game["roles"][string] = { entity:item.entity, required:item.required };
+        if (item.ground !== undefined) {
+            if (!object(item.ground)) invalid();
+            const { min_scale, max_scale } = item.ground;
+            if (typeof min_scale !== "number" || typeof max_scale !== "number" ||
+                !(0.001 <= min_scale && min_scale < max_scale && max_scale <= 100000)) invalid();
+            role.ground = { min_scale, max_scale };
+        }
+        return [name, role] as const;
     });
     return { target, trusted:game.trusted, positive_x_right, fields:editable, roles:Object.fromEntries(bindings) };
 }

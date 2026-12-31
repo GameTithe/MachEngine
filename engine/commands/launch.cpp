@@ -1,4 +1,6 @@
 #include "engine/commands/launch.hpp"
+#include "engine/commands/native_game.hpp"
+#include "engine/commands/game_tools.hpp"
 #include "engine/commands/project.hpp"
 #include "engine/commands/movement_speed.hpp"
 #include "engine/modules/parameters.hpp"
@@ -765,6 +767,8 @@ NativeBuildDirectory action_compile_directory(const fs::path& artifact_directory
 Json prepare_player(const fs::path& root, const modules::Catalog& catalog, const ProjectSnapshot& active,
                     const Json& lock, std::string_view configuration, PlayerTarget target, const BuildProgress& progress)
 {
+    if (native_game(active.document))
+        throw ValidationError("E_GAME_RUNTIME", "", "Open this native game in MachStudio to build its Player");
     if (progress) progress(BuildStep::configure);
     const auto mode = build_configuration(configuration, target);
     for (const auto& module : lock.at("modules")) {
@@ -956,12 +960,25 @@ Json launch_prepared_player(const fs::path& root, const ProjectSnapshot& active,
 
 }
 
+void game_tools::invoke(const fs::path& executable, const std::vector<std::wstring>& arguments,
+                        const fs::path& directory, const fs::path& log, std::uint32_t timeout_ms,
+                        const StudioRun* studio)
+{
+    require_success(executable, arguments, directory, log, {}, timeout_ms, studio);
+}
+
+void game_tools::stage_assets(const fs::path& root, const fs::path& package, const std::set<std::string>& ids)
+{
+    copy_package_assets(root, package, ids);
+}
+
 BuildInspection inspect_build(const fs::path& project, const ProjectSnapshot& active, const Json& lock,
                               std::string_view verification_inputs)
 {
     // A broken or obsolete receipt should not prevent opening the project to rebuild it.
     BuildInspection result;
     try {
+        if (native_game(active.document)) return inspect_game(project, active, lock);
         if (!fs::is_regular_file(project / ".maha" / "build.json")) return result;
         const auto player = cached_player(project);
         if (!matches_build(player, active, lock)) return result;
@@ -995,6 +1012,8 @@ Json run_player(const fs::path& project, const modules::Catalog& catalog, const 
 {
     const auto root = fs::absolute(project);
     auto active = snapshot_project(root);
+    if (native_game(active.document))
+        throw ValidationError("E_GAME_RUNTIME", "", "Open this native game in MachStudio to play it");
     const auto lock = modules::resolve(catalog, active.document);
     if (options.benchmark_seconds && !modules::is_action_profile(lock.at("project_profile").get_ref<const std::string&>())) {
         throw ValidationError("E_ARGUMENT", "--benchmark", "A benchmark requires an action profile");
@@ -1073,6 +1092,10 @@ void validate_action_candidate(const fs::path& project, const Json& candidate, s
     const auto scene = request_scene(request);
     std::set<std::string> references;
     validate_scene(scene, root, &candidate, verification_inputs ? &references : nullptr);
+    if (const auto* game = native_game(candidate)) {
+        validate_game_data(*game);
+        validate_game_roles(*game, Json::parse(read_all(scene)));
+    }
     if (candidate.at("settings").contains("editor")) {
         validate_prefabs(Json::parse(read_all(scene)), candidate.at("settings"));
     }
@@ -1142,6 +1165,8 @@ Json package_player(const fs::path& project, const modules::Catalog& catalog, co
     const auto active = snapshot_project(root);
     const auto lock = modules::resolve(catalog, active.document);
     const auto& profile = lock.at("project_profile").get_ref<const std::string&>();
+    if (native_game(active.document))
+        throw ValidationError("E_GAME_RUNTIME", "", "Use Windows export in MachStudio for this native game");
     if (!modules::is_scene_profile(profile)) {
         throw ValidationError("E_PACKAGE", "", "Packaging requires a scene profile");
     }

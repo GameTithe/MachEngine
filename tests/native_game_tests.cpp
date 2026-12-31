@@ -82,6 +82,8 @@ void schema()
     check(native_game(manifest) == &sections.at("studio.game").at("data"), "Game lookup returned wrong section");
     auto data = *native_game(manifest);
     validate_game_data(data);
+    data["roles"]["hero"]["ground"] = {{"min_scale", 0.5}, {"max_scale", 2.0}};
+    validate_game_data(data);
     for (bool right : {true, false}) {
         data["positive_x_right"] = right;
         validate_game_data(data);
@@ -125,6 +127,10 @@ void schema()
     invalid("/roles/prop.0/required", 0);
     invalid("/roles/prop.0/original_key", std::string(64, 'g'));
     invalid("/roles/prop.0/extra", 1);
+    invalid("/roles/hero/ground/min_scale", 0);
+    invalid("/roles/hero/ground/max_scale", 0.25);
+    invalid("/roles/hero/ground/unknown", true);
+    invalid("/roles/hero/ground", nullptr);
     auto missing = data;
     missing["values"].erase("time");
     missing["values"]["other"] = 5;
