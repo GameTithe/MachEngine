@@ -52,6 +52,7 @@ struct View {
             right = right * -1.0;
         }
         frame.view_projection = camera.sample.unjittered_view_projection;
+        frame.reflected_view = positive_x_right;
         frame.lighting.eye_m = eye;
     }
 

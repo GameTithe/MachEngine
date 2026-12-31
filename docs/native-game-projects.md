@@ -28,6 +28,7 @@ MachStudio에서 기존 게임의 장면과 설정을 편집하고 실제 게임
 ```
 
 - `fields`는 최대 128개입니다. 수치형 `integer`와 `number`는 최솟값·최댓값, `choice`는 0부터 시작하는 인덱스와 `options`가 필요합니다. `boolean`, 24비트 RGB 정수 `color`, 8 KiB 이내의 UTF-8 소스 `luau`도 지원합니다. 실제 게임이 값의 의미와 규칙 평가 방식을 정의합니다. 선택 항목 `positive_x_right`는 게임과 장면 뷰의 가로 방향을 맞춥니다.
+- 게임 카메라가 뷰 행렬의 한 축을 반전하면 `RenderSnapshot::reflected_view`도 `true`로 설정하세요. 렌더러가 화면의 앞면 판정과 양면 조명을 보정합니다. 모델의 인덱스 순서는 유지하며 그림자 패스에는 카메라 반전을 적용하지 않습니다.
 - `roles`는 이름을 키로 사용합니다. 각 값에 장면 UUID `entity`, 삭제 가능 여부를 결정하는 `required`, 원본 모델의 AssetDB 키 `original_key`를 넣습니다. 같은 엔티티를 중복 연결할 수 없습니다. 선택 항목 `ground`에 `min_scale`, `max_scale`을 지정하면 편집기는 지면 이동, Z축 회전, 균일 크기로 조작합니다. 게임은 부모 변환을 포함한 실제 월드 값과 충돌 조건을 검증해야 합니다.
 - 게임의 CMake가 전달된 `MAHA_ENGINE_ROOT`를 사용해 `<target>PIE`와 `<target>` 두 프로그램을 Release x64로 만듭니다. 두 프로그램이 같은 게임 코드와 `maha_game_content`를 사용하고, 편집기용 실행 파일은 [native_studio.hpp](../apps/player/native_studio.hpp)로 입력·틱·캡처와 창을 연결합니다. SDK의 `maha_number_rule`로 제한된 Luau 수치 함수를 평가할 수 있습니다.
 - [GameContent](../apps/player/game_content.hpp)는 `--mach-content`로 받은 문서를 읽습니다. 배포 시에는 실행 파일 옆의 문서를 사용합니다. 필수 모델, 종속 자식, 일반 배경과 프로젝트 값을 게임에 전달합니다. 게임은 `--hidden --frames 2 --capture … --mach-report …`에서 실제 화면과 실행 결과를 기록해야 합니다. 장면과 설정이 같아도 빌드 입력이 바뀌면 다시 컴파일합니다. 자동 추적하는 경로는 `src`, `include`, `Audio`, `cmake`, 최상위 `CMakeLists.txt`, `CMakePresets.json`과 `engine.maha.json`입니다.

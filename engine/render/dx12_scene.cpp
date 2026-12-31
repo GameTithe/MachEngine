@@ -138,7 +138,8 @@ void verify_shader(ID3DBlob* bytecode, bool vertex, bool require_full_input, uns
 struct Programs {
     CompiledGraph graph;
     ComPtr<ID3D12RootSignature> material_root, resolve_root, skin_root;
-    std::array<ComPtr<ID3D12PipelineState>, 3> geometry, shadow;
+    std::array<ComPtr<ID3D12PipelineState>, 4> geometry;
+    std::array<ComPtr<ID3D12PipelineState>, 3> shadow;
     ComPtr<ID3D12PipelineState> resolve, skin;
     bool requires_ibl{};
     bool requires_toon{};
@@ -265,7 +266,7 @@ std::shared_ptr<Programs> create_programs(ID3D12Device* device, const RenderGrap
     // At grazing angles the depth at a texel center can differ from the receiver on the same plane.
     shadow.RasterizerState.SlopeScaledDepthBias = 1.0f;
     shadow.RasterizerState.DepthBiasClamp = 0.006f;
-    for (unsigned i = 0; i < result->geometry.size(); ++i) {
+    for (unsigned i = 0; i < result->shadow.size(); ++i) {
         scene.RasterizerState.CullMode = shadow.RasterizerState.CullMode = i == 0 ? D3D12_CULL_MODE_NONE : D3D12_CULL_MODE_BACK;
         scene.RasterizerState.FrontCounterClockwise = shadow.RasterizerState.FrontCounterClockwise = i == 2;
         check(device, device->CreateGraphicsPipelineState(&scene, IID_PPV_ARGS(&result->geometry[i])),
@@ -273,6 +274,11 @@ std::shared_ptr<Programs> create_programs(ID3D12Device* device, const RenderGrap
         check(device, device->CreateGraphicsPipelineState(&shadow, IID_PPV_ARGS(&result->shadow[i])),
             "create shadow graphics pipeline", "E_DX12_PSO");
     }
+    // SV_IsFrontFace controls lighting even when both faces are visible.
+    scene.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    scene.RasterizerState.FrontCounterClockwise = TRUE;
+    check(device, device->CreateGraphicsPipelineState(&scene, IID_PPV_ARGS(&result->geometry[3])),
+        "create reflected double-sided scene pipeline", "E_DX12_PSO");
 
     const D3D12_DESCRIPTOR_RANGE resolve_inputs{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, resolve_srv_count, 0, 0, 0};
     std::array<D3D12_ROOT_PARAMETER, 2> resolve_parameters{};
@@ -358,7 +364,7 @@ using GeometryCache = std::map<GeometryKey, Geometry>;
 
 struct GpuDraw {
     Resource vertices, indices, constants, palette, skinned;
-    unsigned vertex_count{}, index_count{}, rasterizer{};
+    unsigned vertex_count{}, index_count{}, rasterizer{}, shadow_rasterizer{};
     bool visible{}, cast_shadows{};
 };
 
@@ -709,7 +715,8 @@ struct Dx12Scene::State {
                 draw.vertex_count * static_cast<UINT>(sizeof(RenderVertex)), sizeof(RenderVertex)};
             const D3D12_INDEX_BUFFER_VIEW indices{draw.indices->GetGPUVirtualAddress(),
                 draw.index_count * static_cast<UINT>(sizeof(std::uint32_t)), DXGI_FORMAT_R32_UINT};
-            commands->SetPipelineState((shadow ? work.programs->shadow : work.programs->geometry)[draw.rasterizer].Get());
+            commands->SetPipelineState(shadow ? work.programs->shadow[draw.shadow_rasterizer].Get()
+                                              : work.programs->geometry[draw.rasterizer].Get());
             commands->SetGraphicsRootConstantBufferView(0, draw.constants->GetGPUVirtualAddress());
             commands->SetGraphicsRootDescriptorTable(1, gpu_descriptor(device, work.srvs.Get(), i * srv_per_draw));
             commands->SetGraphicsRootDescriptorTable(2, gpu_descriptor(device, work.samplers.Get(), i * samplers_per_draw));
@@ -982,7 +989,9 @@ std::shared_ptr<Dx12Scene::Work> Dx12Scene::prepare(const RenderSnapshot& snapsh
         auto& result = work->draws[i];
         result.vertex_count = static_cast<unsigned>(primitive.vertices.size());
         result.index_count = static_cast<unsigned>(primitive.indices.size());
-        result.rasterizer = material.double_sided ? 0 : mirrored ? 2 : 1;
+        result.shadow_rasterizer = material.double_sided ? 0 : mirrored ? 2 : 1;
+        result.rasterizer = material.double_sided ? (snapshot.reflected_view ? 3 : 0)
+                                                : (mirrored != snapshot.reflected_view ? 2 : 1);
         result.visible = draw.visible;
         result.cast_shadows = draw.casts_shadow && material.cast_shadows;
         if (!geometry.vertices) {
