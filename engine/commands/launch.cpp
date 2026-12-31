@@ -1389,15 +1389,27 @@ Json studio_wiki(Json request)
             const auto root = fs::u8path(request.at("project").get<std::string>());
             proof = nullptr;
             if (fs::is_regular_file(root / ".maha" / "build.json")) {
-                const auto player = cached_player(root);
-                if (fs::is_regular_file(player.directory / "verification.json")) {
-                    const auto active = snapshot_project(root);
-                    std::string inputs;
-                    validate_action_candidate(root, active.document, &inputs);
-                    const auto checked = read_verification(root, player, active, inputs);
-                    if (checked.value("verified",false) && checked.at("revision") == trigger.at("revision")
-                        && checked.at("project_id") == request.at("id")) proof = checked;
+                // Wiki jobs run alongside Play. Never contend for the writer lease or recover a
+                // transaction here. The worker checks the revision, hash and journal again before publishing.
+                const auto manifest = assets::read_file(root / "project.maha.json", 32ull * 1024 * 1024);
+                if (fs::exists(root / ".maha" / "pending.json") || trigger.at("projectHash") != modules::sha256(manifest))
+                    throw ValidationError("E_WIKI_STALE", "", "Project changed before Wiki verification");
+                const ProjectSnapshot active{Json::parse(manifest), trigger.at("revision").get<std::uint64_t>()};
+                Json checked = Json::object();
+                if (native_game(active.document)) {
+                    validate_action_candidate(root, active.document);
+                    const auto lock = modules::resolve(modules::load_catalog(source_root / "modules"), active.document);
+                    checked = inspect_game(root, active, lock).verification;
+                } else {
+                    const auto player = cached_player(root);
+                    if (fs::is_regular_file(player.directory / "verification.json")) {
+                        std::string inputs;
+                        validate_action_candidate(root, active.document, &inputs);
+                        checked = read_verification(root, player, active, inputs);
+                    }
                 }
+                if (checked.value("verified",false) && checked.at("revision") == trigger.at("revision")
+                    && checked.at("project_id") == request.at("id")) proof = std::move(checked);
             }
         } catch (const std::exception&) {
             proof = nullptr;
